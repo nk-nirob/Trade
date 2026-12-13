@@ -276,16 +276,12 @@ interface TradeMark {
 export default function Trade({
   onGoHome,
   initialPair,
-  onGoAdmin,
 }: {
   onGoHome: () => void
   /** OTC pair to open pre-selected (e.g. from the Home page OTC list). */
   initialPair?: OtcPair
-  /** Navigate to the Admin Panel (admin users only; Navbar hides the link otherwise). */
-  onGoAdmin?: () => void
 }) {
   const { user, profile, signOut } = useAuth()
-  const isAdmin = profile?.role === 'admin'
   /**
    * The engine runs under the signed-in user's real Firebase uid with
    * Firestore-backed persistence. App.tsx only renders Trade when a
@@ -1832,7 +1828,8 @@ export default function Trade({
           in the app, so none is added here — Deposit stays a notice
           only, as before. The old Navbar (Home/Trade links, Sign out,
           Back to home) is replaced by this bar: Home is the logo button,
-          Admin (admins only) and Sign out sit beside Deposit. */}
+          Sign out sits beside Deposit. (Admin lives at /nkadmin only —
+          no Admin button in the user UI.) */}
       <header className="hidden shrink-0 items-center gap-2 border-b border-white/10 bg-ink-950 px-3 py-2 md:flex">
         <button
           type="button"
@@ -1898,15 +1895,6 @@ export default function Trade({
             <span className="font-mono text-sm font-bold whitespace-nowrap text-white">{formatUsd(balance)}</span>
             <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
           </button>
-          {isAdmin && onGoAdmin && (
-            <button
-              type="button"
-              onClick={onGoAdmin}
-              className="rounded-lg border border-white/15 px-3 py-1.5 text-sm font-semibold whitespace-nowrap text-white hover:border-white/30"
-            >
-              Admin
-            </button>
-          )}
           <button
             type="button"
             onClick={() => void signOut()}

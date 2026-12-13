@@ -15,7 +15,8 @@
  * NIrob signs in as a normal user, then his `users/{uid}` document's
  * `role` field is set to `admin` in the Firebase console (Firestore
  * Database → users → his uid). He then signs in with that same
- * email/password and opens this panel. See `src/services/admin.ts`.
+ * email/password and opens https://nstrade.vercel.app/nkadmin — the
+ * panel has no button or link in the user UI. See `src/services/admin.ts`.
  *
  * This page is exported only — the coordinator wires the route and
  * the navbar link. It also renders the NKB market controls
@@ -47,9 +48,12 @@ const inputClassName =
 export default function Admin({
   onGoHome,
   onGoTrade,
+  onGoSignIn,
 }: {
   onGoHome: () => void
   onGoTrade: () => void
+  /** Open Sign In — the denied screen offers it so a signed-out visitor can sign in as the admin account. */
+  onGoSignIn: () => void
 }) {
   const { user, loading: authLoading } = useAuth()
   const [gate, setGate] = useState<'checking' | 'admin' | 'denied'>('checking')
@@ -146,8 +150,15 @@ export default function Admin({
           <div className="mt-6 flex flex-wrap justify-center gap-2">
             <button
               type="button"
-              onClick={onGoTrade}
+              onClick={onGoSignIn}
               className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              onClick={onGoTrade}
+              className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
             >
               Go to Trade
             </button>

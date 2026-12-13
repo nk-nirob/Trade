@@ -13,17 +13,18 @@ import type { OtcPair } from './types'
 export type Page = 'home' | 'trade' | 'signin' | 'signup' | 'admin'
 
 /**
- * Fallback route for the Navbar's Admin link on pages that cannot
- * pass an onGoAdmin prop (Trade.tsx is owned by another worker, so
- * it renders <Navbar> without one): the Navbar dispatches this
- * window event instead, and App navigates to the admin page.
- * Home passes onGoAdmin directly, so it never needs this path.
+ * The Admin Panel lives at its own URL, /nkadmin — there is NO Admin
+ * button or link anywhere in the user UI. A direct visit (or refresh)
+ * on /nkadmin opens the Admin page; every other path opens Home.
+ * vercel.json rewrites /nkadmin to index.html so the SPA boots.
  */
-const GO_ADMIN_EVENT = 'nk-trader:go-admin'
+const ADMIN_PATH = '/nkadmin'
 
 function AppContent() {
   const { loading, user } = useAuth()
-  const [page, setPage] = useState<Page>('home')
+  const [page, setPage] = useState<Page>(() =>
+    typeof window !== 'undefined' && window.location.pathname === ADMIN_PATH ? 'admin' : 'home',
+  )
   const [tradePair, setTradePair] = useState<OtcPair | undefined>(undefined)
 
   /** Go to the Trade page, optionally with a specific OTC pair selected. */
@@ -52,12 +53,18 @@ function AppContent() {
     return () => stopNkbScheduler()
   }, [loading])
 
-  // Navbar Admin-link fallback (see GO_ADMIN_EVENT above).
+  // Keep the URL in sync with the page without a router: entering
+  // Admin shows /nkadmin, and leaving Admin (in-app navigation, e.g.
+  // the denied screen's Go home / Go to Trade buttons) resets the URL
+  // to '/' so a later refresh does not reopen the panel.
   useEffect(() => {
-    const onGoAdmin = () => setPage('admin')
-    window.addEventListener(GO_ADMIN_EVENT, onGoAdmin)
-    return () => window.removeEventListener(GO_ADMIN_EVENT, onGoAdmin)
-  }, [])
+    const path = window.location.pathname
+    if (page === 'admin' && path !== ADMIN_PATH) {
+      window.history.replaceState(null, '', ADMIN_PATH)
+    } else if (page !== 'admin' && path === ADMIN_PATH) {
+      window.history.replaceState(null, '', '/')
+    }
+  }, [page])
 
   /**
    * Trade is open to everyone — there is no login gate. Visitors are
@@ -98,20 +105,20 @@ function AppContent() {
 
   if (page === 'admin') {
     // Admin gates itself: non-admins get its access-denied screen.
-    return <Admin onGoHome={() => setPage('home')} onGoTrade={() => goTrade()} />
+    return (
+      <Admin
+        onGoHome={() => setPage('home')}
+        onGoTrade={() => goTrade()}
+        onGoSignIn={() => setPage('signin')}
+      />
+    )
   }
 
   if (page === 'trade') {
-    return <Trade onGoHome={() => setPage('home')} initialPair={tradePair} onGoAdmin={() => setPage('admin')} />
+    return <Trade onGoHome={() => setPage('home')} initialPair={tradePair} />
   }
 
-  return (
-    <Home
-      onGoTrade={goTrade}
-      onGoSignIn={() => setPage('signin')}
-      onGoAdmin={() => setPage('admin')}
-    />
-  )
+  return <Home onGoTrade={goTrade} onGoSignIn={() => setPage('signin')} />
 }
 
 export default function App() {

@@ -27,11 +27,9 @@ const STEPS = [
 export default function Home({
   onGoTrade,
   onGoSignIn,
-  onGoAdmin,
 }: {
   onGoTrade?: (pair?: OtcPair) => void
   onGoSignIn?: () => void
-  onGoAdmin?: () => void
 }) {
   const { user } = useAuth()
 
@@ -50,7 +48,7 @@ export default function Home({
 
   return (
     <div id="top" className="min-h-screen bg-ink-950 text-slate-200">
-      <Navbar page="home" onGoTrade={onGoTrade} onGoSignIn={onGoSignIn} onGoAdmin={onGoAdmin} />
+      <Navbar page="home" onGoTrade={onGoTrade} onGoSignIn={onGoSignIn} />
       <MarketTicker />
 
       {/* Hero */}

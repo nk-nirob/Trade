@@ -14,36 +14,17 @@ export interface NavbarProps {
   onGoHome?: () => void
   onGoTrade?: () => void
   onGoSignIn?: () => void
-  onGoAdmin?: () => void
 }
-
-/**
- * Window event the Admin link dispatches when no onGoAdmin prop was
- * passed (Trade.tsx renders <Navbar> without one — it is owned by
- * another worker). App.tsx listens for it and navigates to the admin
- * page. Home passes onGoAdmin directly.
- */
-export const GO_ADMIN_EVENT = 'nk-trader:go-admin'
 
 export default function Navbar({
   page = 'home',
   onGoHome,
   onGoTrade,
   onGoSignIn,
-  onGoAdmin,
 }: NavbarProps) {
   const [open, setOpen] = useState(false)
-  const { user, profile, signOut } = useAuth()
+  const { user, signOut } = useAuth()
   const userLabel = user?.displayName?.trim() || user?.email || 'Trader'
-  const isAdmin = profile?.role === 'admin'
-
-  const goAdmin = () => {
-    if (onGoAdmin) {
-      onGoAdmin()
-    } else {
-      window.dispatchEvent(new Event(GO_ADMIN_EVENT))
-    }
-  }
 
   return (
     <header className="sticky top-0 z-50 border-b border-white/10 bg-ink-950/90 backdrop-blur">
@@ -102,15 +83,6 @@ export default function Navbar({
                 Trade
               </button>
             </>
-          )}
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={goAdmin}
-              className="text-sm font-semibold whitespace-nowrap text-slate-300 transition-colors hover:text-white"
-            >
-              Admin
-            </button>
           )}
         </nav>
 
@@ -221,18 +193,6 @@ export default function Navbar({
                   Trade
                 </button>
               </>
-            )}
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false)
-                  goAdmin()
-                }}
-                className="rounded-lg px-3 py-3 text-left text-sm font-semibold text-slate-200 hover:bg-white/5"
-              >
-                Admin
-              </button>
             )}
             {page === 'home' && (
               <button
