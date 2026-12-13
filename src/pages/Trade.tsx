@@ -73,8 +73,9 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, GraduationCap, History, LifeBuoy, LogOut, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, History, LifeBuoy, LogOut, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
 import SiteLogo from '../components/SiteLogo'
+import AccountDropdown from '../components/AccountDropdown'
 import PairBadges from '../components/PairBadges'
 import {
   AccountModal,
@@ -3064,21 +3065,21 @@ export default function Trade({
               </span>
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setPanel('account')}
-            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 hover:bg-white/5"
-            aria-label="Account"
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-slate-200">
-              <GraduationCap className="h-5 w-5" />
-            </span>
-            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-slate-300 uppercase">
-              {accountMode === 'real' ? 'Real' : 'Demo'}
-            </span>
-            <span className="font-mono text-sm font-bold whitespace-nowrap text-white">{formatUsd(balance)}</span>
-            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
-          </button>
+          {/* Quotex-style account pill + dropdown (2026-12-13): black pill,
+              green paper plane, "LIVE/DEMO ACCOUNT" over the balance,
+              chevron toggles the dropdown. */}
+          <AccountDropdown
+            accountMode={accountMode}
+            demoBalanceUsd={demoBalance}
+            realBalanceUsd={realBalance}
+            email={profile?.email || user?.email || ''}
+            accountId={user?.uid ?? ''}
+            align="right"
+            onSelectMode={applyAccountMode}
+            onDeposit={() => setShowDepositNotice(true)}
+            onOpenPanel={(p) => setPanel(p)}
+            onSignOut={() => void signOut()}
+          />
           <button
             type="button"
             onClick={() => void signOut()}
@@ -3106,21 +3107,20 @@ export default function Trade({
       <div className="flex h-dvh flex-col overflow-hidden bg-ink-950 overscroll-none md:hidden">
         {/* Compact top bar: DEMO balance, bell, Deposit */}
         <header className="z-40 flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-ink-950/95 px-3 py-1.5 backdrop-blur">
-          <button
-            type="button"
-            onClick={() => setPanel('account')}
-            className="flex min-w-0 items-center gap-1.5"
-            aria-label="Account"
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-slate-200">
-              <GraduationCap className="h-5 w-5" />
-            </span>
-            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-slate-300 uppercase">
-              {accountMode === 'real' ? 'Real' : 'Demo'}
-            </span>
-            <span className="truncate font-mono text-sm font-bold text-white">{formatUsd(balance)}</span>
-            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
-          </button>
+          {/* Quotex-style account pill + dropdown (2026-12-13) — same as
+              desktop, left-aligned so the panel fits a phone screen. */}
+          <AccountDropdown
+            accountMode={accountMode}
+            demoBalanceUsd={demoBalance}
+            realBalanceUsd={realBalance}
+            email={profile?.email || user?.email || ''}
+            accountId={user?.uid ?? ''}
+            align="left"
+            onSelectMode={applyAccountMode}
+            onDeposit={() => setShowDepositNotice(true)}
+            onOpenPanel={(p) => setPanel(p)}
+            onSignOut={() => void signOut()}
+          />
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
@@ -4495,6 +4495,10 @@ export default function Trade({
           realBalanceUsd={realBalance}
           accountMode={accountMode}
           onSelectMode={applyAccountMode}
+          onDeposit={() => {
+            setPanel(null)
+            setShowDepositNotice(true)
+          }}
           accountId={user?.uid ?? ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
           email={profile?.email || user?.email || ''}

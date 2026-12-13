@@ -679,6 +679,7 @@ export function AccountModal({
   realBalanceUsd,
   accountMode,
   onSelectMode,
+  onDeposit,
   accountId,
   displayName,
   email,
@@ -698,6 +699,8 @@ export function AccountModal({
   accountMode: AccountMode
   /** Called when the Demo or Real row is tapped — switches the active account. */
   onSelectMode: (mode: AccountMode) => void
+  /** Opens the existing deposit notice (the "Deposit Now" link under Real). */
+  onDeposit: () => void
   accountId: string
   /** Real display name from the signed-in Firebase profile. */
   displayName: string
@@ -824,11 +827,19 @@ export function AccountModal({
                 {formatUsd(realBalanceUsd)}
               </dd>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-              Real balance is edited from the Admin Panel only. When Real is the active
-              account, trading uses this balance — and Real trading is blocked while it
-              is below the minimum trade (Real a trad kora jabe na, dollar nai).
-            </p>
+            {/* Deposit Now is the ONLY line under the Real row (2026-12-13):
+                no "edited from the Admin Panel only" note in the switcher
+                UI. Admin Real-balance editing itself is unchanged. */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onDeposit()
+              }}
+              className="mt-1.5 text-xs font-semibold text-sky-400 hover:text-sky-300"
+            >
+              Deposit Now
+            </button>
           </div>
         )}
       </dl>
