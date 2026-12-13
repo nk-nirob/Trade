@@ -298,6 +298,34 @@ export function saveIndicatorToggles(toggles: Record<string, boolean>): void {
 }
 
 /**
+ * Eye-hidden indicators (2026-12-13): ids the user hid from the
+ * on-chart legend's eye toggle. A hidden indicator stays toggled ON
+ * in the Indicators panel but is not drawn on the chart until shown
+ * again — hiding is not the same as turning it off.
+ */
+const HIDDEN_INDICATORS_KEY = 'nk-trader:indicators:hidden'
+
+export function loadHiddenIndicatorIds(): string[] {
+  try {
+    const raw = localStorage.getItem(HIDDEN_INDICATORS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((v): v is string => typeof v === 'string')
+  } catch {
+    return []
+  }
+}
+
+export function saveHiddenIndicatorIds(ids: string[]): void {
+  try {
+    localStorage.setItem(HIDDEN_INDICATORS_KEY, JSON.stringify(ids))
+  } catch {
+    // Storage unavailable: hidden state applies for the session only.
+  }
+}
+
+/**
  * Effective visibility: admin must not have disabled it AND the user
  * must have explicitly toggled it on. Absent / false means OFF — a
  * fresh user sees no indicator until they turn one on.

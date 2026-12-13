@@ -55,7 +55,7 @@
  *   across devices. Trading requires a signed-in Firebase account —
  *   the engine runs under the user's real uid, never a shared demo id.
  */
-import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import {
   AreaSeries,
   BarSeries,
@@ -72,7 +72,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, History, LifeBuoy, LogOut, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, Eye, EyeOff, History, LifeBuoy, LogOut, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
 import SiteLogo from '../components/SiteLogo'
 import AccountDropdown from '../components/AccountDropdown'
 import PairBadges from '../components/PairBadges'
@@ -102,7 +102,9 @@ import {
   indicatorColor,
   isIndicatorVisible,
   isOscillator,
+  loadHiddenIndicatorIds,
   loadIndicatorToggles,
+  saveHiddenIndicatorIds,
   saveIndicatorToggles,
   type IndicatorDef,
 } from '../services/indicators'
@@ -400,19 +402,24 @@ function indicatorLinePoints(times: number[], values: (number | null)[]) {
 }
 
 /**
- * Convert a pointer position on a chart container to a (time, price)
+ * Convert a client (viewport) position on a chart to a (time, price)
  * point for the drawing tools, or null when the position is off-chart
- * (e.g. past the last candle or outside the price range).
+ * (e.g. past the last candle or outside the price range). Takes the
+ * chart CONTAINER's rect — never `e.currentTarget`'s: pointer events
+ * on the SVG overlay's shapes report the shape as currentTarget, whose
+ * rect is not the chart's.
  */
-function pointFromPointerEvent(
+function pointFromClientCoords(
   chart: IChartApi | null,
   series: ChartSeries | null,
-  e: ReactPointerEvent,
+  container: HTMLElement | null,
+  clientX: number,
+  clientY: number,
 ): DrawingPoint | null {
-  if (!chart || !series) return null
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  const x = e.clientX - rect.left
-  const y = e.clientY - rect.top
+  if (!chart || !series || !container) return null
+  const rect = container.getBoundingClientRect()
+  const x = clientX - rect.left
+  const y = clientY - rect.top
   try {
     const time = chart.timeScale().coordinateToTime(x)
     const price = series.coordinateToPrice(y)
@@ -427,6 +434,71 @@ function pointFromPointerEvent(
     return { time: timeSec, price }
   } catch {
     return null
+  }
+}
+
+/**
+ * Apply one move/resize step to a drawing, computed from the points
+ * snapshotted at press time plus the pointer's time/price delta (or,
+ * for a rectangle corner, the pointer's current point). Pure — the
+ * caller maps the result back into state. Returns null when the step
+ * would collapse the drawing (rectangle corner dragged onto the
+ * opposite edge); the drag simply skips that frame.
+ */
+function applyDrawingEdit(
+  handle: {
+    kind: 'move' | 'point' | 'hline' | 'vline' | 'rect-corner'
+    index?: number
+    timeSide?: 'min' | 'max'
+    priceSide?: 'min' | 'max'
+  },
+  startPoints: DrawingPoint[],
+  dTime: number,
+  dPrice: number,
+  current: DrawingPoint,
+): DrawingPoint[] | null {
+  if (startPoints.length === 0) return null
+  switch (handle.kind) {
+    case 'move':
+      return startPoints.map((q) => ({ time: q.time + dTime, price: q.price + dPrice }))
+    case 'point': {
+      const index = handle.index ?? 0
+      if (!startPoints[index]) return null
+      const next = startPoints.map((q) => ({ ...q }))
+      next[index] = {
+        time: startPoints[index].time + dTime,
+        price: startPoints[index].price + dPrice,
+      }
+      return next
+    }
+    case 'hline': {
+      const next = startPoints.map((q) => ({ ...q }))
+      next[0] = { time: next[0].time, price: startPoints[0].price + dPrice }
+      return next
+    }
+    case 'vline': {
+      const next = startPoints.map((q) => ({ ...q }))
+      next[0] = { time: startPoints[0].time + dTime, price: startPoints[0].price }
+      return next
+    }
+    case 'rect-corner': {
+      if (startPoints.length < 2) return null
+      const times = startPoints.map((q) => q.time)
+      const prices = startPoints.map((q) => q.price)
+      const minTime = Math.min(...times)
+      const maxTime = Math.max(...times)
+      const minPrice = Math.min(...prices)
+      const maxPrice = Math.max(...prices)
+      const newMinTime = handle.timeSide === 'min' ? current.time : minTime
+      const newMaxTime = handle.timeSide === 'max' ? current.time : maxTime
+      const newMinPrice = handle.priceSide === 'min' ? current.price : minPrice
+      const newMaxPrice = handle.priceSide === 'max' ? current.price : maxPrice
+      if (newMinTime >= newMaxTime || newMinPrice >= newMaxPrice) return null
+      return startPoints.map((q) => ({
+        time: q.time === minTime ? newMinTime : newMaxTime,
+        price: q.price === minPrice ? newMinPrice : newMaxPrice,
+      }))
+    }
   }
 }
 
@@ -777,6 +849,24 @@ export default function Trade({
   const [indicatorToggles, setIndicatorToggles] = useState<Record<string, boolean>>(() =>
     loadIndicatorToggles(),
   )
+  /**
+   * Eye-hidden indicators (2026-12-13): ids hidden from the on-chart
+   * legend's eye toggle. They stay toggled ON in the Indicators panel
+   * but are not drawn until shown again. Persisted in localStorage.
+   */
+  const [hiddenIndicatorIds, setHiddenIndicatorIds] = useState<string[]>(() =>
+    loadHiddenIndicatorIds(),
+  )
+  const toggleHiddenIndicator = (id: string) => {
+    setHiddenIndicatorIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id]
+      saveHiddenIndicatorIds(next)
+      return next
+    })
+  }
+  /** An indicator is drawn only when toggled on AND not eye-hidden. */
+  const isIndicatorDrawn = (def: IndicatorDef) =>
+    isIndicatorVisible(def, indicatorToggles) && !hiddenIndicatorIds.includes(def.id)
   const [indicatorPanelOpen, setIndicatorPanelOpen] = useState(false)
   const overlaySeriesRef = useRef(
     new Map<string, { chart: IChartApi; series: ISeriesApi<'Line'> }>(),
@@ -804,6 +894,49 @@ export default function Trade({
   } | null>(null)
   const [textDraftValue, setTextDraftValue] = useState('')
   const drawingDragRef = useRef<{ start: DrawingPoint; current: DrawingPoint } | null>(null)
+  /**
+   * Move/resize drag of a PLACED drawing (2026-12-13): while one is
+   * active the chart must not pan/zoom under it (same lock as the
+   * active tool — see the effect below). The ref holds the snapshot
+   * taken at press time plus the press position, so every move is
+   * computed from the original points, never from an already-moved
+   * one; `moved` separates a tap (select) from a drag (edit).
+   */
+  const [drawingEditActive, setDrawingEditActive] = useState(false)
+  const drawingEditRef = useRef<{
+    isMobile: boolean
+    drawingId: string
+    handle: DrawingEditHandle
+    startPoint: DrawingPoint
+    startClient: { x: number; y: number }
+    startPoints: DrawingPoint[]
+    moved: boolean
+  } | null>(null)
+  /** Window-level pointer listeners for the placement / edit drags. */
+  const placementWindowListenersRef = useRef<{
+    move: (e: PointerEvent) => void
+    up: () => void
+  } | null>(null)
+  const editWindowListenersRef = useRef<{
+    move: (e: PointerEvent) => void
+    up: () => void
+  } | null>(null)
+  /**
+   * When a tap selects a drawing, its delete badge pops up under the
+   * finger — on touch the tap's own click event then lands on the
+   * badge (its X icon) and deletes the drawing just selected. So the
+   * badge stays pointer-dead for 600ms after each selection (long
+   * enough to outlast the tap's click, which on mobile can trail the
+   * touch by ~300ms); a deliberate tap on it afterwards still
+   * deletes. The onClick time-guard below is a second layer.
+   */
+  const lastDrawingSelectAtRef = useRef(0)
+  const [deleteBadgeArmed, setDeleteBadgeArmed] = useState(false)
+  useEffect(() => {
+    if (selectedDrawingId === null) return
+    const timer = window.setTimeout(() => setDeleteBadgeArmed(true), 600)
+    return () => window.clearTimeout(timer)
+  }, [selectedDrawingId])
   /** `${symbol}:${timeframe}` the loaded `drawings` belong to — the save effect skips until a load has run, so it never clobbers stored drawings with the initial empty list. */
   const drawingsLoadedKeyRef = useRef<string | null>(null)
 
@@ -834,13 +967,15 @@ export default function Trade({
   }, [drawings, pair?.symbol, timeframeSeconds])
 
   /**
-   * While a drawing tool is active the charts must not pan/zoom under
-   * the finger — dragging draws instead. Restored when the tool is
-   * put away. (A chart rebuilt while a tool is active reads
-   * `drawingToolRef` in `build()` so it starts in the same state.)
+   * While a drawing tool is active — or a placed drawing is being
+   * moved/resized — the charts must not pan/zoom under the finger:
+   * dragging draws/edits instead. Restored when the tool is put away
+   * or the edit drag ends. (A chart rebuilt while a tool is active
+   * reads `drawingToolRef` in `build()` so it starts in the same
+   * state; an edit drag never spans a rebuild.)
    */
   useEffect(() => {
-    const drawing = drawingTool !== null
+    const drawing = drawingTool !== null || drawingEditActive
     for (const chart of [chartRef.current, mobileChartRef.current]) {
       if (!chart) continue
       try {
@@ -862,7 +997,7 @@ export default function Trade({
         /* chart already removed */
       }
     }
-  }, [drawingTool])
+  }, [drawingTool, drawingEditActive])
   /**
    * Entry-price lines drawn on the charts, one per open trade, keyed by
    * position id. Each entry remembers which series it belongs to, so a
@@ -1467,12 +1602,13 @@ export default function Trade({
         `${d.id}|${d.kind}|${d.period ?? ''}|${d.fast ?? ''}|${d.slow ?? ''}|${d.signal ?? ''}|${d.stdDev ?? ''}|${d.enabled ? 1 : 0}`,
     ),
     `toggles:${JSON.stringify(indicatorToggles)}`,
+    `hidden:${JSON.stringify(hiddenIndicatorIds)}`,
   ].join(';')
   const visibleOverlays = allIndicators.filter(
-    (d) => !isOscillator(d) && isIndicatorVisible(d, indicatorToggles),
+    (d) => !isOscillator(d) && isIndicatorDrawn(d),
   )
   const visibleOscillators = allIndicators.filter(
-    (d) => isOscillator(d) && isIndicatorVisible(d, indicatorToggles),
+    (d) => isOscillator(d) && isIndicatorDrawn(d),
   )
   useEffect(() => {
     const candles = candlesRef.current
@@ -1681,13 +1817,42 @@ export default function Trade({
   /* Drawing tools                                                     */
   /* ---------------------------------------------------------------- */
 
+  /**
+   * How a press on a placed drawing edits it (2026-12-13):
+   * - `move`: drag the body — the whole drawing shifts by the same
+   *   time/price delta (trend/ray/rect/text, and hline/vline bodies
+   *   use the axis-only kinds below instead).
+   * - `point`: drag one endpoint (trend/ray) to move/resize it.
+   * - `hline`: price only — the line body or either end handle.
+   * - `vline`: time only — the line body or either end handle.
+   * - `rect-corner`: drag one of the 4 corners; the corner's time and
+   *   price sides say which stored bounds move.
+   */
+  type DrawingEditHandle =
+    | { kind: 'move' }
+    | { kind: 'point'; index: number }
+    | { kind: 'hline' }
+    | { kind: 'vline' }
+    | { kind: 'rect-corner'; timeSide: 'min' | 'max'; priceSide: 'min' | 'max' }
+
   /** Pointer → (time, price) on one chart instance, or null when off-chart. */
-  const drawingPointFor = (isMobile: boolean, e: ReactPointerEvent) =>
-    pointFromPointerEvent(
+  const drawingPointFromClient = (isMobile: boolean, clientX: number, clientY: number) =>
+    pointFromClientCoords(
       isMobile ? mobileChartRef.current : chartRef.current,
       isMobile ? mobileSeriesRef.current : seriesRef.current,
-      e,
+      isMobile ? mobileChartContainerRef.current : chartContainerRef.current,
+      clientX,
+      clientY,
     )
+
+  const drawingPointFor = (isMobile: boolean, e: ReactPointerEvent) =>
+    drawingPointFromClient(isMobile, e.clientX, e.clientY)
+
+  /** Remove one drawing (also clears the selection when it was selected). */
+  const deleteDrawing = (id: string) => {
+    setDrawings((prev) => prev.filter((d) => d.id !== id))
+    setSelectedDrawingId((prev) => (prev === id ? null : prev))
+  }
 
   const commitDrawing = (tool: DrawingTool, points: DrawingPoint[], text?: string) => {
     if (tool === 'trend' || tool === 'ray' || tool === 'rect') {
@@ -1698,6 +1863,11 @@ export default function Trade({
     setDrawings((prev) => [...prev, { id: newDrawingId(), tool, points, text }])
   }
 
+  /**
+   * Single-use tools (2026-12-13): selecting a tool places that thing
+   * ONE time, then the tool puts itself away and the chart goes back
+   * to Select/Pan mode. To place it again, select the tool again.
+   */
   const onChartPointerDown = (isMobile: boolean, e: ReactPointerEvent) => {
     if (!drawingTool) return
     const point = drawingPointFor(isMobile, e)
@@ -1705,13 +1875,43 @@ export default function Trade({
     setSelectedDrawingId(null)
     if (drawingTool === 'hline' || drawingTool === 'vline') {
       commitDrawing(drawingTool, [point])
+      setDrawingTool(null)
     } else if (drawingTool === 'text') {
       setTextDraft({ point, isMobile })
       setTextDraftValue('')
     } else {
       drawingDragRef.current = { start: point, current: point }
       setDrawingDraft({ tool: drawingTool, points: [point, point] })
+      // Window-level listeners: a drag that starts on top of an
+      // existing drawing (SVG overlay) never reaches the chart
+      // container's own move/up handlers, so the draft would freeze.
+      const tool = drawingTool
+      const move = (ev: PointerEvent) => {
+        const drag = drawingDragRef.current
+        if (!drag) return
+        const p = drawingPointFromClient(isMobile, ev.clientX, ev.clientY)
+        if (!p) return
+        drag.current = p
+        setDrawingDraft({ tool, points: [drag.start, p] })
+      }
+      const up = () => {
+        removePlacementWindowListeners()
+        onChartPointerUp()
+      }
+      placementWindowListenersRef.current = { move, up }
+      window.addEventListener('pointermove', move)
+      window.addEventListener('pointerup', up)
+      window.addEventListener('pointercancel', up)
     }
+  }
+
+  const removePlacementWindowListeners = () => {
+    const listeners = placementWindowListenersRef.current
+    if (!listeners) return
+    placementWindowListenersRef.current = null
+    window.removeEventListener('pointermove', listeners.move)
+    window.removeEventListener('pointerup', listeners.up)
+    window.removeEventListener('pointercancel', listeners.up)
   }
 
   const onChartPointerMove = (isMobile: boolean, e: ReactPointerEvent) => {
@@ -1729,11 +1929,18 @@ export default function Trade({
     drawingDragRef.current = null
     commitDrawing(drawingTool, [drag.start, drag.current])
     setDrawingDraft(null)
+    // Single-use: the tool puts itself away after one placement, so
+    // the next tap/drag on the chart pans instead of drawing again.
+    setDrawingTool(null)
+    removePlacementWindowListeners()
   }
 
   const cancelDrawingDrag = () => {
     drawingDragRef.current = null
     setDrawingDraft(null)
+    // A cancelled placement attempt still uses the tool up.
+    setDrawingTool(null)
+    removePlacementWindowListeners()
   }
 
   /** Commit the pending text label (Enter / ✓), or dismiss it (Esc / ✕). */
@@ -1742,6 +1949,103 @@ export default function Trade({
     commitDrawing('text', [textDraft.point], textDraftValue.trim() || 'Text')
     setTextDraft(null)
     setTextDraftValue('')
+    setDrawingTool(null)
+  }
+
+  /** Dismiss the pending text label without placing it (Esc / ✕). */
+  const cancelTextDraft = () => {
+    setTextDraft(null)
+    setTextDraftValue('')
+    setDrawingTool(null)
+  }
+
+  /**
+   * Move/resize a PLACED drawing (2026-12-13). Pressing a drawing (or
+   * one of its handles) starts an edit drag: window-level pointer
+   * listeners drive it, so the pointer can leave the shape and the
+   * chart still never pans under it (the overlay is a sibling of the
+   * chart container, and the pan lock effect also disables
+   * handleScroll/handleScale while the drag runs). A press that moves
+   * less than ~6px and releases is a tap — it only selects the
+   * drawing; further movement edits it live, and the save effect
+   * persists every step to the same localStorage key.
+   */
+  const beginDrawingEdit = (
+    isMobile: boolean,
+    e: ReactPointerEvent,
+    drawing: ChartDrawing,
+    handle: DrawingEditHandle,
+  ) => {
+    // A tool still wins: pressing a drawing while a tool is active
+    // places with the tool instead of editing.
+    if (drawingTool) {
+      onChartPointerDown(isMobile, e)
+      return
+    }
+    const point = drawingPointFromClient(isMobile, e.clientX, e.clientY)
+    if (!point) return
+    e.stopPropagation()
+    e.preventDefault()
+    setSelectedDrawingId(drawing.id)
+    // The pointer event's own timestamp (same time origin as the
+    // badge click's) — avoids an impure Date.now() call here.
+    lastDrawingSelectAtRef.current = e.timeStamp
+    setDeleteBadgeArmed(false)
+    drawingEditRef.current = {
+      isMobile,
+      drawingId: drawing.id,
+      handle,
+      startPoint: point,
+      startClient: { x: e.clientX, y: e.clientY },
+      startPoints: drawing.points.map((p) => ({ ...p })),
+      moved: false,
+    }
+    setDrawingEditActive(true)
+    const move = (ev: PointerEvent) => {
+      const edit = drawingEditRef.current
+      if (!edit) return
+      const p = drawingPointFromClient(edit.isMobile, ev.clientX, ev.clientY)
+      if (!p) return
+      if (
+        !edit.moved &&
+        Math.max(
+          Math.abs(ev.clientX - edit.startClient.x),
+          Math.abs(ev.clientY - edit.startClient.y),
+        ) > 6
+      ) {
+        edit.moved = true
+      }
+      if (!edit.moved) return
+      const next = applyDrawingEdit(
+        edit.handle,
+        edit.startPoints,
+        p.time - edit.startPoint.time,
+        p.price - edit.startPoint.price,
+        p,
+      )
+      if (!next) return
+      setDrawings((prev) =>
+        prev.map((d) => (d.id === edit.drawingId ? { ...d, points: next } : d)),
+      )
+    }
+    const up = () => {
+      removeEditWindowListeners()
+      drawingEditRef.current = null
+      setDrawingEditActive(false)
+    }
+    editWindowListenersRef.current = { move, up }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+  }
+
+  const removeEditWindowListeners = () => {
+    const listeners = editWindowListenersRef.current
+    if (!listeners) return
+    editWindowListenersRef.current = null
+    window.removeEventListener('pointermove', listeners.move)
+    window.removeEventListener('pointerup', listeners.up)
+    window.removeEventListener('pointercancel', listeners.up)
   }
 
   /** One drawing converted to screen coordinates for the SVG overlay. */
@@ -1755,6 +2059,9 @@ export default function Trade({
     x2: number
     y2: number
     text?: string
+    /** Screen positions of the STORED points (for a ray, the second
+        is the direction point, not the rendered edge extension). */
+    points: Array<{ x: number; y: number }>
     /** Anchor for the selected-drawing delete badge. */
     anchorX: number
     anchorY: number
@@ -1786,7 +2093,8 @@ export default function Trade({
       points: DrawingPoint[]
       isDraft: boolean
     }> = [
-      ...drawings.map((d) => ({ d, points: d.points, isDraft: false })),
+      // Eye-hidden drawings stay listed in the legend but are not drawn.
+      ...drawings.filter((d) => !d.hidden).map((d) => ({ d, points: d.points, isDraft: false })),
       ...(drawingDraft
         ? [
             {
@@ -1812,6 +2120,7 @@ export default function Trade({
           y1: y,
           x2: width,
           y2: y,
+          points: [{ x: toX(a.time) ?? width / 2, y }],
           anchorX: width - 10,
           anchorY: y,
         })
@@ -1826,6 +2135,7 @@ export default function Trade({
           y1: 0,
           x2: x,
           y2: height,
+          points: [{ x, y: toY(a.price) ?? height / 2 }],
           anchorX: x,
           anchorY: 10,
         })
@@ -1842,6 +2152,7 @@ export default function Trade({
           x2: x,
           y2: y,
           text: d.text ?? '',
+          points: [{ x, y }],
           anchorX: x,
           anchorY: y,
         })
@@ -1861,6 +2172,10 @@ export default function Trade({
             y1,
             x2,
             y2,
+            points: [
+              { x: x1, y: y1 },
+              { x: x2, y: y2 },
+            ],
             anchorX: (x1 + x2) / 2,
             anchorY: (y1 + y2) / 2,
           })
@@ -1889,6 +2204,10 @@ export default function Trade({
             y1,
             x2: ex,
             y2: ey,
+            points: [
+              { x: x1, y: y1 },
+              { x: x2, y: y2 },
+            ],
             anchorX: (x1 + x2) / 2,
             anchorY: (y1 + y2) / 2,
           })
@@ -1908,6 +2227,10 @@ export default function Trade({
           y1: Math.min(y1, y2),
           x2: Math.max(x1, x2),
           y2: Math.max(y1, y2),
+          points: [
+            { x: x1, y: y1 },
+            { x: x2, y: y2 },
+          ],
           anchorX: (x1 + x2) / 2,
           anchorY: Math.min(y1, y2),
         })
@@ -1918,11 +2241,14 @@ export default function Trade({
 
   /**
    * SVG overlay for one chart: the saved drawings + the in-progress
-   * draft. Tap a drawing to select it (a delete badge appears on it);
-   * the panel's Clear-all button removes every drawing for this
-   * market + timeframe. Rendered below the chips/marks so it never
-   * covers them, and pointer-transparent except on the shapes
-   * themselves so chart panning still works around them.
+   * draft. Press a drawing to select it (a delete badge appears on
+   * it); dragging the selected drawing (or one of its handles) moves
+   * or resizes it — see `beginDrawingEdit`. A press under ~6px is a
+   * tap and only selects; further movement edits. The panel's
+   * Clear-all button removes every drawing for this market +
+   * timeframe. Rendered below the chips/marks so it never covers
+   * them, and pointer-transparent except on the shapes themselves
+   * so chart panning still works around them.
    * z-10 (2026-12-13): the chart canvas paints at z-index 1 over an
    * opaque background, so without this the overlay — and every placed
    * drawing — sat underneath the canvas and was invisible, and taps
@@ -1932,14 +2258,50 @@ export default function Trade({
     const selected = shapes.find(
       (s) => s.drawing !== null && s.drawing.id === selectedDrawingId,
     )
-    const deleteDrawing = (id: string) => {
-      setDrawings((prev) => prev.filter((d) => d.id !== id))
-      setSelectedDrawingId(null)
+    /** Handles for the selected drawing: position + edit handle. */
+    const selectedHandles: Array<{
+      x: number
+      y: number
+      handle: DrawingEditHandle
+    }> = []
+    if (selected && selected.drawing && !selected.isDraft) {
+      const d = selected.drawing
+      if (d.tool === 'hline') {
+        selectedHandles.push(
+          { x: selected.x1, y: selected.y1, handle: { kind: 'hline' } },
+          { x: selected.x2, y: selected.y2, handle: { kind: 'hline' } },
+        )
+      } else if (d.tool === 'vline') {
+        selectedHandles.push(
+          { x: selected.x1, y: selected.y1, handle: { kind: 'vline' } },
+          { x: selected.x2, y: selected.y2, handle: { kind: 'vline' } },
+        )
+      } else if (d.tool === 'trend' || d.tool === 'ray') {
+        selected.points.forEach((p, i) =>
+          selectedHandles.push({ x: p.x, y: p.y, handle: { kind: 'point', index: i } }),
+        )
+      } else if (d.tool === 'rect') {
+        // Screen top = higher price, screen left = earlier time.
+        selectedHandles.push(
+          { x: selected.x1, y: selected.y1, handle: { kind: 'rect-corner', timeSide: 'min', priceSide: 'max' } },
+          { x: selected.x2, y: selected.y1, handle: { kind: 'rect-corner', timeSide: 'max', priceSide: 'max' } },
+          { x: selected.x1, y: selected.y2, handle: { kind: 'rect-corner', timeSide: 'min', priceSide: 'min' } },
+          { x: selected.x2, y: selected.y2, handle: { kind: 'rect-corner', timeSide: 'max', priceSide: 'min' } },
+        )
+      }
+      // Text/labels have no handles — drag the label itself to move it.
+    }
+    /** Body-drag handle for a drawing, by tool. */
+    const bodyHandle = (d: ChartDrawing): DrawingEditHandle => {
+      if (d.tool === 'hline') return { kind: 'hline' }
+      if (d.tool === 'vline') return { kind: 'vline' }
+      return { kind: 'move' }
     }
     return (
       <>
         <svg
           className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+          style={{ touchAction: 'none' }}
           aria-hidden
           focusable={false}
         >
@@ -1948,24 +2310,37 @@ export default function Trade({
             const isSelected =
               s.drawing !== null && s.drawing.id === selectedDrawingId
             const stroke = s.isDraft ? '#f0b90b' : isSelected ? '#f0b90b' : 'rgba(255,255,255,0.8)'
-            const onSelect = (e: ReactMouseEvent) => {
-              e.stopPropagation()
-              if (s.drawing) setSelectedDrawingId(s.drawing.id)
+            const onPress = (e: ReactPointerEvent) => {
+              if (s.drawing) beginDrawingEdit(isMobile, e, s.drawing, bodyHandle(s.drawing))
             }
             if (s.kind === 'text') {
+              const label = s.text ?? ''
               return (
-                <text
-                  key={key}
-                  x={s.x1}
-                  y={s.y1 - 4}
-                  onClick={onSelect}
-                  className="pointer-events-auto cursor-pointer"
-                  fill={stroke}
-                  fontSize={12}
-                  fontWeight={700}
-                >
-                  {s.text}
-                </text>
+                <g key={key}>
+                  {/* Wide invisible hit area so a small label is easy to grab. */}
+                  <rect
+                    x={s.x1 - 4}
+                    y={s.y1 - 18}
+                    width={Math.max(24, label.length * 7.5 + 8)}
+                    height={22}
+                    fill="transparent"
+                    onPointerDown={onPress}
+                    className="pointer-events-auto cursor-pointer"
+                    style={{ touchAction: 'none' }}
+                  />
+                  <text
+                    x={s.x1}
+                    y={s.y1 - 4}
+                    onPointerDown={onPress}
+                    className="pointer-events-auto cursor-pointer"
+                    style={{ touchAction: 'none' }}
+                    fill={stroke}
+                    fontSize={12}
+                    fontWeight={700}
+                  >
+                    {label}
+                  </text>
+                </g>
               )
             }
             if (s.kind === 'rect') {
@@ -1980,8 +2355,9 @@ export default function Trade({
                     stroke={stroke}
                     strokeWidth={isSelected ? 2 : 1.5}
                     strokeDasharray={s.isDraft ? '5 4' : undefined}
-                    onClick={onSelect}
+                    onPointerDown={onPress}
                     className="pointer-events-auto cursor-pointer"
+                    style={{ touchAction: 'none' }}
                   />
                 </g>
               )
@@ -1996,8 +2372,9 @@ export default function Trade({
                   y2={s.y2}
                   stroke="transparent"
                   strokeWidth={14}
-                  onClick={onSelect}
+                  onPointerDown={onPress}
                   className="pointer-events-auto cursor-pointer"
+                  style={{ touchAction: 'none' }}
                 />
                 <line
                   x1={s.x1}
@@ -2012,14 +2389,52 @@ export default function Trade({
               </g>
             )
           })}
+          {/* Selection handles on the selected drawing: a visible
+              circle plus a larger invisible hit area (~28px) so the
+              handle is grabbable on a phone. */}
+          {selected &&
+            selected.drawing &&
+            selectedHandles.map((h, i) => (
+              <g key={`handle-${i}`}>
+                <circle
+                  cx={h.x}
+                  cy={h.y}
+                  r={14}
+                  fill="transparent"
+                  onPointerDown={(e) => beginDrawingEdit(isMobile, e, selected.drawing!, h.handle)}
+                  className="pointer-events-auto cursor-grab"
+                  style={{ touchAction: 'none' }}
+                />
+                <circle
+                  cx={h.x}
+                  cy={h.y}
+                  r={6}
+                  fill="#f0b90b"
+                  stroke="#ffffff"
+                  strokeWidth={1.5}
+                  className="pointer-events-none"
+                />
+              </g>
+            ))}
         </svg>
         {selected && selected.drawing && (
           <button
             type="button"
-            onClick={() => deleteDrawing(selected.drawing!.id)}
+            onClick={(e) => {
+              // Ignore the selecting tap's own click (see
+              // `lastDrawingSelectAtRef`): on touch it lands on this
+              // badge, which pops up under the finger.
+              if (e.timeStamp - lastDrawingSelectAtRef.current < 500) return
+              deleteDrawing(selected.drawing!.id)
+            }}
             aria-label="Delete selected drawing"
+            aria-disabled={!deleteBadgeArmed}
             className="absolute z-20 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-down text-white shadow-lg"
-            style={{ left: selected.anchorX, top: selected.anchorY }}
+            style={{
+              left: selected.anchorX,
+              top: selected.anchorY,
+              pointerEvents: deleteBadgeArmed ? 'auto' : 'none',
+            }}
           >
             <X className="h-4 w-4" />
           </button>
@@ -2032,10 +2447,7 @@ export default function Trade({
             value={textDraftValue}
             onChange={setTextDraftValue}
             onCommit={commitTextDraft}
-            onCancel={() => {
-              setTextDraft(null)
-              setTextDraftValue('')
-            }}
+            onCancel={cancelTextDraft}
           />
         )}
       </>
@@ -2125,11 +2537,12 @@ export default function Trade({
         {drawingTool !== null && (
           <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
             {drawingTool === 'hline' || drawingTool === 'vline'
-              ? 'Tap the chart to place the line.'
+              ? 'Tap the chart to place the line once.'
               : drawingTool === 'text'
                 ? 'Tap the chart, type a label, press Enter.'
                 : 'Drag on the chart from start to end.'}{' '}
-            Tap the tool again to put it away — chart panning is off while a tool is active.
+            The tool puts itself away after one use — tap it again to place another. Drag a placed
+            drawing to move it, or drag its handles to resize it.
           </p>
         )}
         <button
@@ -2144,6 +2557,103 @@ export default function Trade({
           <Trash2 className="h-3.5 w-3.5" /> Clear all drawings ({drawings.length})
         </button>
       </>
+    )
+  }
+
+  /**
+   * On-chart legend (2026-12-13): a compact row over the chart listing
+   * every drawing placed on this market + timeframe and every indicator
+   * currently turned on, by name — so what is on the chart is always
+   * visible without opening a menu. Each pill has an eye (hide/show
+   * without deleting — a hidden drawing stays listed but is not drawn;
+   * a hidden indicator stays ON in the panel but is not drawn) and an
+   * X (delete the drawing / turn the indicator off). It sits below the
+   * desktop Indicators button, and on phones beside the briefcase +
+   * 3-dot buttons, so it never covers the candles, the candle-close
+   * chip, or those buttons; it scrolls sideways when many items are
+   * listed. Derived from state, so it stays in sync with placements,
+   * deletes, toggles and reloads.
+   */
+  const renderObjectLegend = (isMobile: boolean) => {
+    const drawingName = (d: ChartDrawing) =>
+      d.tool === 'text'
+        ? `Text: ${d.text ?? 'Text'}`
+        : (DRAWING_TOOLS.find((t) => t.tool === d.tool)?.label ?? d.tool)
+    const visibleIndicators = allIndicators.filter((def) =>
+      isIndicatorVisible(def, indicatorToggles),
+    )
+    if (drawings.length === 0 && visibleIndicators.length === 0) return null
+    return (
+      <div
+        data-testid="object-legend"
+        className={`absolute z-20 flex gap-1 overflow-x-auto ${
+          isMobile
+            ? 'top-2 right-2 left-12'
+            : 'top-12 left-2 max-w-[calc(100%-8rem)]'
+        }`}
+      >
+        {drawings.map((d) => (
+          <span
+            key={`drawing-${d.id}`}
+            data-testid={`legend-drawing-${d.id}`}
+            className={`flex shrink-0 items-center gap-1 rounded-full bg-black/60 px-2 py-1 text-[10px] font-bold whitespace-nowrap text-slate-200 backdrop-blur ${
+              d.hidden ? 'opacity-50' : ''
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() =>
+                setDrawings((prev) =>
+                  prev.map((x) => (x.id === d.id ? { ...x, hidden: !x.hidden } : x)),
+                )
+              }
+              aria-label={d.hidden ? `Show ${drawingName(d)}` : `Hide ${drawingName(d)}`}
+              className="flex items-center text-slate-300 hover:text-white"
+            >
+              {d.hidden ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+            </button>
+            <span className="max-w-28 truncate">{drawingName(d)}</span>
+            <button
+              type="button"
+              onClick={() => deleteDrawing(d.id)}
+              aria-label={`Delete ${drawingName(d)}`}
+              className="flex items-center text-slate-300 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </span>
+        ))}
+        {visibleIndicators.map((def) => {
+          const hidden = hiddenIndicatorIds.includes(def.id)
+          return (
+            <span
+              key={`indicator-${def.id}`}
+              data-testid={`legend-indicator-${def.id}`}
+              className={`flex shrink-0 items-center gap-1 rounded-full bg-black/60 px-2 py-1 text-[10px] font-bold whitespace-nowrap text-slate-200 backdrop-blur ${
+                hidden ? 'opacity-50' : ''
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => toggleHiddenIndicator(def.id)}
+                aria-label={hidden ? `Show ${def.name}` : `Hide ${def.name}`}
+                className="flex items-center text-slate-300 hover:text-white"
+              >
+                {hidden ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+              </button>
+              <span className="max-w-28 truncate">{def.name}</span>
+              <button
+                type="button"
+                onClick={() => toggleIndicator(def.id)}
+                aria-label={`Turn off ${def.name}`}
+                className="flex items-center text-slate-300 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )
+        })}
+      </div>
     )
   }
 
@@ -3170,6 +3680,7 @@ export default function Trade({
             onPointerCancel={cancelDrawingDrag}
           />
           {renderDrawingOverlay(true, mobileDrawingShapes)}
+          {renderObjectLegend(true)}
           {/* Candle countdown — "Candle closes mm:ss", pinned beside
               the live candle on the current-price line (see
               `candleCloseChipPosition`). When the live candle is
@@ -3890,6 +4401,7 @@ export default function Trade({
                   onPointerCancel={cancelDrawingDrag}
                 />
                 {renderDrawingOverlay(false, desktopDrawingShapes)}
+                {renderObjectLegend(false)}
                 {/* Indicators + drawing tools (desktop/tablet): the
                     Indicator option on the left side of the chart. */}
                 <div className="absolute top-2 left-2 z-20">

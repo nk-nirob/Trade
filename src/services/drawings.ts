@@ -28,6 +28,9 @@ export interface ChartDrawing {
   points: DrawingPoint[]
   /** Label text (text tool only). */
   text?: string
+  /** Hidden via the on-chart legend's eye toggle: kept (and listed)
+      but not drawn. Persisted in the same localStorage record. */
+  hidden?: boolean
 }
 
 export const DRAWING_TOOLS: Array<{ tool: DrawingTool; label: string }> = [
@@ -63,6 +66,7 @@ function isDrawing(value: unknown): value is ChartDrawing {
   if (!Array.isArray(d.points) || d.points.length === 0) return false
   if (!d.points.every(isDrawingPoint)) return false
   if (d.text !== undefined && typeof d.text !== 'string') return false
+  if (d.hidden !== undefined && typeof d.hidden !== 'boolean') return false
   return true
 }
 
