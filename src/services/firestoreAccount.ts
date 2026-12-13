@@ -171,6 +171,35 @@ export async function seedTradingAccountIfNeeded(
 }
 
 /**
+ * Synchronous, mirror-only version of `seedTradingAccountIfNeeded`:
+ * writes the starting-balance mirror when this user has none yet, and
+ * does nothing otherwise. No network, never blocks render, never
+ * overwrites. Used at AuthContext init (the immediate local guest)
+ * and when Trade re-keys its engine to a newly landed Firebase user:
+ * the Trade engine is constructed during the first render, so the
+ * mirror must already exist by then — the async seed above (which
+ * waits up to 3s on a Firestore hydrate) is too late for it. A real
+ * server state still wins later: the mirror's `updatedAt` is 0, so
+ * the next hydrate adopts the server copy.
+ */
+export function seedTradingAccountMirrorIfNeeded(
+  userId: string,
+  balanceUsd: number,
+  startingBalanceUsd: number,
+): void {
+  if (readMirror(userId)) return
+  writeMirror({
+    version: 1,
+    userId,
+    balanceUsd,
+    positions: [],
+    history: [],
+    startingBalanceUsd,
+    updatedAt: 0,
+  })
+}
+
+/**
  * Wipe a user's trading state and restart it at `balanceUsd` — used
  * when an anonymous guest upgrades to a registered account (fresh
  * registered account: $0, no positions, no history). Writes the mirror

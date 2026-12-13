@@ -5,7 +5,6 @@ import SignIn from './pages/SignIn'
 import SignUp from './pages/SignUp'
 import Admin from './pages/Admin'
 import { AuthProvider, useAuth } from './context/AuthContext'
-import SiteLogo from './components/SiteLogo'
 import { startPresence, stopPresence } from './services/presence'
 import { startNkbScheduler, stopNkbScheduler } from './services/nkbScheduler'
 import type { OtcPair } from './types'
@@ -21,7 +20,9 @@ export type Page = 'home' | 'trade' | 'signin' | 'signup' | 'admin'
 const ADMIN_PATH = '/nkadmin'
 
 function AppContent() {
-  const { loading, user } = useAuth()
+  // No loading gate: AuthContext provides an immediate local-guest
+  // user at init, so Home/Trade render on the very first frame.
+  const { user } = useAuth()
   const [page, setPage] = useState<Page>(() =>
     typeof window !== 'undefined' && window.location.pathname === ADMIN_PATH ? 'admin' : 'home',
   )
@@ -42,16 +43,17 @@ function AppContent() {
     return () => stopPresence()
   }, [user])
 
-  // NKB scheduler: start once auth has loaded, so the in-app
-  // scheduler runs on every client and claims due NKB events.
-  // NOTE: this runs in the browser, not on a server — true
-  // server-side execution needs Cloud Functions + the Blaze plan
-  // (not built here). See src/services/nkbScheduler.ts.
+  // NKB scheduler: start once a user is present (the immediate local
+  // guest counts — the scheduler runs on every client), restart if
+  // the session upgrades to a Firebase user. NOTE: this runs in the
+  // browser, not on a server — true server-side execution needs Cloud
+  // Functions + the Blaze plan (not built here). See
+  // src/services/nkbScheduler.ts.
   useEffect(() => {
-    if (loading) return
+    if (!user) return
     startNkbScheduler()
     return () => stopNkbScheduler()
-  }, [loading])
+  }, [user])
 
   // Keep the URL in sync with the page without a router: entering
   // Admin shows /nkadmin, and leaving Admin (in-app navigation, e.g.
@@ -67,22 +69,12 @@ function AppContent() {
   }, [page])
 
   /**
-   * Trade is open to everyone — there is no login gate. Visitors are
-   * signed in anonymously by the AuthContext (or fall back to a
-   * local-only guest when Anonymous Auth is not enabled), so the Trade
-   * page always has a user. Sign In / Sign Up stay available for users
-   * who want a registered account.
+   * Trade is open to everyone — there is no login gate and no loading
+   * screen. Visitors start as an immediate local guest (AuthContext)
+   * and are upgraded to a Firebase anonymous user in the background
+   * when auth lands, so the Trade page always has a user. Sign In /
+   * Sign Up stay available for users who want a registered account.
    */
-
-  if (loading) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-ink-950">
-        <SiteLogo className="h-16 w-16 rounded-2xl" />
-        <p className="text-sm font-semibold text-slate-400">Loading NS Trader…</p>
-      </div>
-    )
-  }
-
   if (page === 'signin') {
     return (
       <SignIn

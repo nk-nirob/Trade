@@ -12,7 +12,9 @@ rules_version = '2';
 //    at signup) can never be changed by any client; live balance
 //    changes go through an admin balance adjustment (see
 //    `src/services/admin.ts`), which writes the live state in
-//    `demoAccount/state` plus an `adminAudit` record.
+//    `demoAccount/state` plus an `adminAudit` record. `realBalanceUsd`
+//    (default $0, never used for trading) can only be changed by an
+//    admin through `adjustRealBalance` — never by the profile owner.
 //  - Admin checks are defense in depth: the admin service checks the
 //    caller's role in code, and these rules enforce it server-side.
 //
@@ -32,16 +34,17 @@ rules_version = '2';
 //   (Anonymous profiles are created only by an anonymous Auth user.)
 //
 // Collections:
-//  users/{uid}                   — profile (+ lastSeen / isOnline)
+//  users/{uid}                   — profile (+ lastSeen / isOnline, realBalanceUsd)
 //  users/{uid}/demoAccount/state — live demo trading state / balance
 //  users/{uid}/positions/{id} | trades/{id} | holdings/{symbol}
-//  adminAudit/{id}               — balance_adjust / role_change records
+//  adminAudit/{id}               — balance_adjust / real_balance_adjust / role_change / indicator_change records
 //  markets/nkb                   — NKB market document
 //  markets/nkb/state             — NKB simulated market state
 //  markets/nkb/events/{id}       — scheduled NKB UP/DOWN events
 //  markets/nkb/executions/{id}    — NKB event execution records
 //  markets/config                — market configuration
 //  settings/branding             — site logo override (logoUrl); admin-write, signed-in read
+//  settings/indicators           — chart indicator list (admin-managed); admin-write, signed-in read
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -106,6 +109,18 @@ service cloud.firestore {
         && (d.role == 'user' || d.role == 'admin');
     }
 
+    // An admin real-balance change: only the `realBalanceUsd` field
+    // may change, to a finite number in range. The owner can never
+    // write this field (validOwnerProfileUpdate above excludes it),
+    // and it never affects trading.
+    function validAdminRealBalanceUpdate() {
+      let d = request.resource.data;
+      return d.diff(resource.data).changedKeys().hasOnly(['realBalanceUsd'])
+        && d.realBalanceUsd is number
+        && d.realBalanceUsd >= 0
+        && d.realBalanceUsd <= 1000000;
+    }
+
     // ---- Live demo balance (admin adjustments) -------------------
 
     // An admin balance change may touch only `balanceUsd` (a finite
@@ -135,7 +150,8 @@ service cloud.firestore {
       let d = request.resource.data;
       return d.adminUid == request.auth.uid
         && d.createdAt == request.time
-        && (d.type == 'balance_adjust' || d.type == 'role_change')
+        && (d.type == 'balance_adjust' || d.type == 'real_balance_adjust'
+          || d.type == 'role_change' || d.type == 'indicator_change')
         && d.keys().hasAll(['type', 'targetUid', 'adminUid', 'createdAt']);
     }
 
@@ -189,9 +205,11 @@ service cloud.firestore {
       // Owners read their own profile; admins read all profiles (user list).
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid) && (validRegisteredProfile(uid) || validAnonymousProfile(uid));
-      // Owner edits (incl. presence) OR an admin role change — never both.
+      // Owner edits (incl. presence) OR an admin role change OR an
+      // admin real-balance change — never more than one of these.
       allow update: if (isOwner(uid) && validOwnerProfileUpdate())
-        || (isAdmin() && validAdminRoleUpdate(uid));
+        || (isAdmin() && validAdminRoleUpdate(uid))
+        || (isAdmin() && validAdminRealBalanceUpdate());
       allow delete: if false;
 
       // Live demo trading state (balance, open positions, history,
@@ -269,6 +287,17 @@ service cloud.firestore {
     // read it (every logo on the site subscribes to it); only admins
     // may write it.
     match /settings/branding {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---- Chart indicators -----------------------------------------
+    // Admin-managed indicator list for the Trade chart (see
+    // `src/services/indicatorSettings.ts` and the Admin Panel
+    // Indicators section). Any signed-in user may read it (the Trade
+    // chart subscribes to it); only admins may write it. The Trade
+    // chart falls back to built-in defaults when no document exists.
+    match /settings/indicators {
       allow read: if isSignedIn();
       allow write: if isAdmin();
     }

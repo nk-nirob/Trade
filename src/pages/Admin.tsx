@@ -36,6 +36,7 @@ import {
 } from '../services/admin'
 import AuditLog from '../components/admin/AuditLog'
 import BrandingControls from '../components/admin/BrandingControls'
+import IndicatorControls from '../components/admin/IndicatorControls'
 import NkbControls from '../components/admin/NkbControls'
 import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
@@ -55,7 +56,12 @@ export default function Admin({
   /** Open Sign In — the denied screen offers it so a signed-out visitor can sign in as the admin account. */
   onGoSignIn: () => void
 }) {
-  const { user, loading: authLoading } = useAuth()
+  // `authResolved` (not `loading` — the app has no loading screen):
+  // the gate must not judge the placeholder local guest, or an admin
+  // opening /nkadmin directly would flash "Access denied" before
+  // Firebase lands. While auth is unresolved the panel stays on
+  // "Checking access…".
+  const { user, authResolved } = useAuth()
   const [gate, setGate] = useState<'checking' | 'admin' | 'denied'>('checking')
   const [stats, setStats] = useState<UserStats | null>(null)
   const [users, setUsers] = useState<AdminUserRow[]>([])
@@ -68,8 +74,10 @@ export default function Admin({
 
   // Verify the role ourselves, from a fresh profile read — never trust
   // a cached/stale value when deciding whether to show admin data.
+  // Waits for `authResolved` so the placeholder local guest is never
+  // judged (see above).
   useEffect(() => {
-    if (authLoading) return
+    if (!authResolved) return
     if (!user) {
       setGate('denied')
       return
@@ -86,7 +94,7 @@ export default function Admin({
     return () => {
       cancelled = true
     }
-  }, [authLoading, user])
+  }, [authResolved, user])
 
   const refresh = useCallback(async () => {
     if (!user || gate !== 'admin') return
@@ -129,7 +137,7 @@ export default function Admin({
 
   const selectedUser = users.find((u) => u.uid === selectedUid) ?? null
 
-  if (authLoading || gate === 'checking') {
+  if (!authResolved || gate === 'checking') {
     return (
       <div className="mx-auto flex min-h-[60vh] w-full max-w-6xl items-center justify-center px-4 py-10">
         <p className="text-sm text-slate-400">Checking access…</p>
@@ -355,9 +363,21 @@ export default function Admin({
       </section>
 
       <section className="mt-8">
+        <h2 className="text-lg font-bold text-white">Indicators</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          Chart indicators for the Trade page — add new ones, or enable, disable and remove
+          the current ones. Changes apply to every user&apos;s chart live.
+        </p>
+        <div className="mt-3">
+          <IndicatorControls adminUid={user.uid} />
+        </div>
+      </section>
+
+      <section className="mt-8">
         <h2 className="text-lg font-bold text-white">Audit log</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Every balance adjustment and role change, latest first.
+          Every balance adjustment, real-balance change, role change and indicator change,
+          latest first.
         </p>
         <div className="mt-3">
           <AuditLog records={audit} />

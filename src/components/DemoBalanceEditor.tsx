@@ -12,7 +12,7 @@
  * instance and is not edited by this change. It is only rendered for
  * anonymous users — see `AccountModal` in `TradePanels.tsx`.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAuth } from '../context/AuthContext'
 import {
   DEMO_BALANCE_MAX_USD,
@@ -32,6 +32,23 @@ export default function DemoBalanceEditor({
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  /**
+   * Keep the input showing the LIVE balance: the modal can open before
+   * the Trade snapshot has loaded (balance still $0 at mount), which
+   * would leave a stale $0 in the box even after the real balance
+   * arrives. Sync whenever the live balance changes — but only while
+   * the user has not typed a different value, so typing is never
+   * clobbered mid-edit.
+   */
+  const lastSyncedRef = useRef(Math.round(currentBalanceUsd))
+  useEffect(() => {
+    const live = Math.round(currentBalanceUsd)
+    if (Number(amount) === lastSyncedRef.current) {
+      setAmount(String(live))
+    }
+    lastSyncedRef.current = live
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentBalanceUsd])
 
   const save = () => {
     if (saving) return

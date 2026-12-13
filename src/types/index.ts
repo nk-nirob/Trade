@@ -155,6 +155,14 @@ export interface UserProfile {
    * trading balance lives in `demoAccount/state`.
    */
   demoBalanceUsd: number
+  /**
+   * Real balance, in USD. Never used for trading (demo trading uses
+   * the demo balance only) and never editable by the user: only an
+   * admin can change it, from the Admin Panel (see
+   * `adjustRealBalance` in `src/services/admin.ts`). Default $0 when
+   * absent (older profiles predate the field).
+   */
+  realBalanceUsd?: number
   /** 'user' for every new signup; 'admin' is set only from the backend. */
   role?: 'user' | 'admin'
   /** True for anonymous guest profiles (no email/password account). */

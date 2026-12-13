@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ShieldAlert, Wallet, X } from 'lucide-react'
 import { formatUsd } from '../../lib/format'
-import { adjustUserBalance, setUserRole, type AdminUserRow } from '../../services/admin'
+import { adjustRealBalance, adjustUserBalance, setUserRole, type AdminUserRow } from '../../services/admin'
 import { formatExactTime, formatRelativeTime } from './format'
 
 const inputClassName =
@@ -27,6 +27,16 @@ export default function UserDetailPanel({
   const [balanceBusy, setBalanceBusy] = useState(false)
   const [balanceMsg, setBalanceMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
+  // Real balance (profile field, admin-only, never used for trading):
+  // same reason-required flow as the demo balance, separate form state.
+  const [realBalanceInput, setRealBalanceInput] = useState(String(user.realBalanceUsd))
+  const [realReason, setRealReason] = useState('')
+  const [confirmRealBalance, setConfirmRealBalance] = useState(false)
+  const [realBalanceBusy, setRealBalanceBusy] = useState(false)
+  const [realBalanceMsg, setRealBalanceMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null,
+  )
+
   const [roleInput, setRoleInput] = useState<'user' | 'admin'>(user.role)
   const [confirmRole, setConfirmRole] = useState(false)
   const [roleBusy, setRoleBusy] = useState(false)
@@ -38,10 +48,14 @@ export default function UserDetailPanel({
     setReason('')
     setConfirmBalance(false)
     setBalanceMsg(null)
+    setRealBalanceInput(String(user.realBalanceUsd))
+    setRealReason('')
+    setConfirmRealBalance(false)
+    setRealBalanceMsg(null)
     setRoleInput(user.role)
     setConfirmRole(false)
     setRoleMsg(null)
-  }, [user.uid, user.liveBalanceUsd, user.role])
+  }, [user.uid, user.liveBalanceUsd, user.realBalanceUsd, user.role])
 
   const submitBalance = async () => {
     if (balanceBusy) return
@@ -69,6 +83,35 @@ export default function UserDetailPanel({
       })
     } finally {
       setBalanceBusy(false)
+    }
+  }
+
+  const submitRealBalance = async () => {
+    if (realBalanceBusy) return
+    const parsed = Number(realBalanceInput)
+    setRealBalanceMsg(null)
+    setRealBalanceBusy(true)
+    try {
+      const { oldBalance, newBalance } = await adjustRealBalance(
+        user.uid,
+        parsed,
+        realReason,
+        adminUid,
+      )
+      setRealBalanceMsg({
+        kind: 'ok',
+        text: `Real balance updated: ${formatUsd(oldBalance)} → ${formatUsd(newBalance)}.`,
+      })
+      setConfirmRealBalance(false)
+      setRealReason('')
+      onChanged()
+    } catch (err) {
+      setRealBalanceMsg({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Real balance update failed.',
+      })
+    } finally {
+      setRealBalanceBusy(false)
     }
   }
 
@@ -117,6 +160,10 @@ export default function UserDetailPanel({
         <div className="rounded-xl bg-ink-950 p-3">
           <dt className="text-xs text-slate-400">Live balance</dt>
           <dd className="mt-1 font-mono font-bold text-white">{formatUsd(user.liveBalanceUsd)}</dd>
+        </div>
+        <div className="rounded-xl bg-ink-950 p-3">
+          <dt className="text-xs text-slate-400">Real balance</dt>
+          <dd className="mt-1 font-mono font-bold text-white">{formatUsd(user.realBalanceUsd)}</dd>
         </div>
         <div className="rounded-xl bg-ink-950 p-3">
           <dt className="text-xs text-slate-400">Status</dt>
@@ -208,6 +255,95 @@ export default function UserDetailPanel({
               className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
             >
               Update balance
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Adjust real balance — profile field, admin-only. Never used
+          for trading: demo trading always uses the demo balance. */}
+      <div className="mt-5 border-t border-ink-700 pt-4">
+        <h4 className="flex items-center gap-2 text-sm font-bold text-white">
+          <Wallet className="h-4 w-4 text-accent" /> Adjust real balance
+        </h4>
+        <p className="mt-1 text-xs text-slate-400">
+          Sets the user&apos;s real balance (shown in their Account panel). It does not affect
+          trading. The change is recorded in the audit log below.
+        </p>
+        <div className="mt-3 space-y-3">
+          <div>
+            <label
+              htmlFor="admin-real-balance"
+              className="mb-1 block text-xs font-semibold text-slate-300"
+            >
+              New real balance (USD)
+            </label>
+            <input
+              id="admin-real-balance"
+              type="number"
+              min={0}
+              max={1_000_000}
+              step="0.01"
+              inputMode="decimal"
+              value={realBalanceInput}
+              onChange={(e) => setRealBalanceInput(e.target.value)}
+              disabled={realBalanceBusy}
+              className={inputClassName}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="admin-real-balance-reason"
+              className="mb-1 block text-xs font-semibold text-slate-300"
+            >
+              Reason (required)
+            </label>
+            <input
+              id="admin-real-balance-reason"
+              type="text"
+              placeholder="e.g. Real balance top-up"
+              value={realReason}
+              onChange={(e) => setRealReason(e.target.value)}
+              disabled={realBalanceBusy}
+              className={inputClassName}
+            />
+          </div>
+          {realBalanceMsg && (
+            <p
+              className={`text-xs font-semibold ${realBalanceMsg.kind === 'ok' ? 'text-up' : 'text-down'}`}
+            >
+              {realBalanceMsg.text}
+            </p>
+          )}
+          {confirmRealBalance ? (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={submitRealBalance}
+                disabled={realBalanceBusy}
+                className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
+              >
+                {realBalanceBusy
+                  ? 'Saving…'
+                  : `Confirm: set real balance to ${formatUsd(Number(realBalanceInput) || 0)}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmRealBalance(false)}
+                disabled={realBalanceBusy}
+                className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmRealBalance(true)}
+              disabled={realBalanceBusy || !realReason.trim()}
+              className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
+            >
+              Update real balance
             </button>
           )}
         </div>

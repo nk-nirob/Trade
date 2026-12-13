@@ -26,6 +26,12 @@
  * Balance adjustments update the live state AND write an audit record
  * to `adminAudit` in a single atomic batch, so the two can never drift
  * apart. All amounts are demo (play-money) values, never real money.
+ *
+ * Real balance: the profile field `realBalanceUsd` (default $0) is a
+ * separate, admin-only value that never affects trading. It is changed
+ * only through `adjustRealBalance` below, which also writes an audit
+ * record (`real_balance_adjust`). Users can never write it themselves
+ * (enforced by `firestore.rules`).
  */
 import {
   collection,
@@ -54,6 +60,8 @@ export interface AdminUserRow {
   demoBalanceUsd: number
   /** Live demo trading balance from `demoAccount/state` (falls back to the profile grant when the user has never traded). */
   liveBalanceUsd: number
+  /** Real balance from the profile (admin-only field; $0 when absent). Never used for trading. */
+  realBalanceUsd: number
   role: 'user' | 'admin'
   isAnonymous: boolean
   lastSeenMs: number | null
@@ -66,7 +74,11 @@ export interface UserStats {
   offline: number
 }
 
-export type AdminAuditType = 'balance_adjust' | 'role_change'
+export type AdminAuditType =
+  | 'balance_adjust'
+  | 'real_balance_adjust'
+  | 'role_change'
+  | 'indicator_change'
 
 export interface AdminAuditRecord {
   id: string
@@ -113,6 +125,10 @@ function toAdminUserRow(
         : typeof data.demoBalanceUsd === 'number' && Number.isFinite(data.demoBalanceUsd)
           ? data.demoBalanceUsd
           : 0,
+    realBalanceUsd:
+      typeof data.realBalanceUsd === 'number' && Number.isFinite(data.realBalanceUsd)
+        ? data.realBalanceUsd
+        : 0,
     role: data.role === 'admin' ? 'admin' : 'user',
     isAnonymous: data.isAnonymous === true,
     lastSeenMs,
@@ -260,6 +276,48 @@ export async function adjustUserBalance(
 }
 
 /**
+ * Set a user's REAL balance (profile field `realBalanceUsd`) and write
+ * an audit record, atomically (one batch). Caller must be an admin.
+ * The real balance never affects trading — demo trading uses the demo
+ * balance only — and the user has no way to change it themselves
+ * (Firestore rules forbid owner writes to this field). Same
+ * reason-required flow as the demo-balance adjustment.
+ */
+export async function adjustRealBalance(
+  uid: string,
+  newBalanceUsd: number,
+  reason: string,
+  adminUid: string,
+): Promise<{ oldBalance: number; newBalance: number }> {
+  const newBalance = validateBalance(newBalanceUsd)
+  if (!uid) throw new Error('Missing user id.')
+  if (!reason || !reason.trim()) throw new Error('A reason is required for a balance change.')
+  await requireAdmin(adminUid)
+
+  const { db } = getFirebase()
+  const targetRef = doc(db, 'users', uid)
+  const targetSnap = await getDoc(targetRef)
+  if (!targetSnap.exists()) throw new Error('User not found.')
+  const stored = targetSnap.data().realBalanceUsd
+  const oldBalance =
+    typeof stored === 'number' && Number.isFinite(stored) ? stored : 0
+
+  const batch = writeBatch(db)
+  batch.update(targetRef, { realBalanceUsd: newBalance })
+  batch.set(doc(collection(db, 'adminAudit')), {
+    type: 'real_balance_adjust' as const,
+    targetUid: uid,
+    adminUid,
+    oldBalance,
+    newBalance,
+    reason: reason.trim(),
+    createdAt: serverTimestamp(),
+  })
+  await batch.commit()
+  return { oldBalance, newBalance }
+}
+
+/**
  * Change a user's role and write an audit record, atomically.
  * Caller must be an admin. An admin cannot change their OWN role
  * (rules enforce this too), so the panel can never lock out its last
@@ -312,9 +370,17 @@ export async function listAuditLog(
   )
   return snap.docs.map((d) => {
     const data = d.data()
+    const type: AdminAuditType =
+      data.type === 'role_change'
+        ? 'role_change'
+        : data.type === 'real_balance_adjust'
+          ? 'real_balance_adjust'
+          : data.type === 'indicator_change'
+            ? 'indicator_change'
+            : 'balance_adjust'
     return {
       id: d.id,
-      type: data.type === 'role_change' ? 'role_change' : 'balance_adjust',
+      type,
       targetUid: typeof data.targetUid === 'string' ? data.targetUid : '',
       adminUid: typeof data.adminUid === 'string' ? data.adminUid : '',
       oldBalance: typeof data.oldBalance === 'number' ? data.oldBalance : undefined,

@@ -104,6 +104,12 @@ function toUserProfile(uid: string, data: DocumentData): UserProfile {
       typeof data.demoBalanceUsd === 'number'
         ? data.demoBalanceUsd
         : REGISTERED_STARTING_BALANCE_USD,
+    // Real balance: admin-only field, $0 when absent (older profiles
+    // predate it). Never used for trading.
+    realBalanceUsd:
+      typeof data.realBalanceUsd === 'number' && Number.isFinite(data.realBalanceUsd)
+        ? data.realBalanceUsd
+        : 0,
     role: data.role === 'admin' ? 'admin' : 'user',
     isAnonymous: data.isAnonymous === true,
   }
@@ -155,6 +161,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
       email: user.email ?? '',
       createdAt: serverTimestamp(),
       demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
+      realBalanceUsd: 0,
       role: 'user' as const,
       isAnonymous: false,
     }
@@ -165,6 +172,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
       email: data.email,
       createdAt: Date.now(),
       demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
+      realBalanceUsd: 0,
       role: 'user' as const,
       isAnonymous: false,
     }
@@ -191,6 +199,7 @@ export async function ensureAnonymousProfile(user: User): Promise<UserProfile> {
       email: '',
       createdAt: serverTimestamp(),
       demoBalanceUsd: ANONYMOUS_DEMO_BALANCE_USD,
+      realBalanceUsd: 0,
       role: 'user' as const,
       isAnonymous: true,
     }
@@ -201,6 +210,7 @@ export async function ensureAnonymousProfile(user: User): Promise<UserProfile> {
       email: data.email,
       createdAt: Date.now(),
       demoBalanceUsd: ANONYMOUS_DEMO_BALANCE_USD,
+      realBalanceUsd: 0,
       role: 'user' as const,
       isAnonymous: true,
     }

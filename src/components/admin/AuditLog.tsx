@@ -6,7 +6,8 @@ export default function AuditLog({ records }: { records: AdminAuditRecord[] }) {
   if (records.length === 0) {
     return (
       <div className="rounded-2xl border border-ink-700 bg-ink-900 px-4 py-8 text-center text-sm text-slate-400">
-        No admin actions recorded yet. Balance and role changes will appear here.
+        No admin actions recorded yet. Balance, real-balance, role and indicator changes will
+        appear here.
       </div>
     )
   }
@@ -29,14 +30,31 @@ export default function AuditLog({ records }: { records: AdminAuditRecord[] }) {
                   className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
                     record.type === 'balance_adjust'
                       ? 'bg-accent/15 text-accent'
-                      : 'bg-up/15 text-up'
+                      : record.type === 'real_balance_adjust'
+                        ? 'bg-amber-400/15 text-amber-300'
+                        : record.type === 'indicator_change'
+                          ? 'bg-violet-400/15 text-violet-300'
+                          : 'bg-up/15 text-up'
                   }`}
                 >
-                  {record.type === 'balance_adjust' ? 'Balance adjust' : 'Role change'}
+                  {record.type === 'balance_adjust'
+                    ? 'Balance adjust'
+                    : record.type === 'real_balance_adjust'
+                      ? 'Real balance'
+                      : record.type === 'indicator_change'
+                        ? 'Indicators'
+                        : 'Role change'}
                 </span>
               </td>
               <td className="px-4 py-3 text-slate-300">
-                {record.type === 'balance_adjust' ? (
+                {record.type === 'indicator_change' ? (
+                  <>
+                    <span className="font-mono text-xs break-all">{record.targetUid}</span>
+                    {record.reason && (
+                      <div className="mt-0.5 text-xs text-slate-400">{record.reason}</div>
+                    )}
+                  </>
+                ) : record.type === 'balance_adjust' || record.type === 'real_balance_adjust' ? (
                   <>
                     <span className="font-mono text-xs break-all">{record.targetUid}</span>
                     <div className="mt-0.5">

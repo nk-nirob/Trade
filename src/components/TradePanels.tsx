@@ -655,13 +655,17 @@ export function SupportModal({ onClose }: { onClose: () => void }) {
 
 export function AccountModal({
   balanceUsd,
+  realBalanceUsd,
   accountId,
   displayName,
   email,
   createdAt,
   onClose,
 }: {
+  /** Live demo (practice) balance from the Trade snapshot — shown automatically, never typed in. */
   balanceUsd: number
+  /** Real balance from the profile (admin-only field; $0.00 when absent). Shown on expand; never editable here and never used for trading. */
+  realBalanceUsd: number
   accountId: string
   /** Real display name from the signed-in Firebase profile. */
   displayName: string
@@ -672,6 +676,8 @@ export function AccountModal({
 }) {
   /** Anonymous guests can edit their $10,000 demo balance (see below). */
   const { isAnonymous } = useAuth()
+  /** Real-balance row is collapsed until the chevron beside Demo is tapped. */
+  const [showReal, setShowReal] = useState(false)
   const rows: Array<[string, string]> = [
     ['Username', displayName],
     ['Account ID', accountId],
@@ -684,7 +690,6 @@ export function AccountModal({
         year: 'numeric',
       }),
     ],
-    ['Balance', formatUsd(balanceUsd)],
     ['Account type', 'Practice — simulated, no real money'],
   ]
   return (
@@ -708,6 +713,41 @@ export function AccountModal({
             <dd className="min-w-0 text-right font-mono font-semibold break-all text-white">{value}</dd>
           </div>
         ))}
+        {/* Demo balance — the live value from the Trade snapshot, shown
+            automatically on open. The chevron expands the Real row below. */}
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-ink-850 px-4 py-3 text-sm">
+          <dt className="shrink-0 text-slate-400">Demo</dt>
+          <dd className="flex min-w-0 items-center gap-1">
+            <span className="text-right font-mono font-semibold text-white">
+              {formatUsd(balanceUsd)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowReal((v) => !v)}
+              aria-label={showReal ? 'Hide real balance' : 'Show real balance'}
+              aria-expanded={showReal}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <ChevronRight
+                className={`h-4 w-4 transition-transform ${showReal ? 'rotate-90' : ''}`}
+              />
+            </button>
+          </dd>
+        </div>
+        {showReal && (
+          <div className="rounded-lg border border-white/10 bg-ink-850 px-4 py-3 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <dt className="shrink-0 text-slate-400">Real</dt>
+              <dd className="min-w-0 text-right font-mono font-semibold text-white">
+                {formatUsd(realBalanceUsd)}
+              </dd>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+              Real balance is edited from the Admin Panel only. It is not used for trading —
+              demo trading uses the Demo balance above.
+            </p>
+          </div>
+        )}
       </dl>
       {/* Anonymous guests only: edit the $10,000 demo balance again and again. */}
       {isAnonymous && (

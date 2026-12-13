@@ -316,7 +316,7 @@ export function liveCandle(
 
 /**
  * `count` fully-closed candles ending at `lastBucketStartSec`
- * (inclusive), oldest first. Used for history windows — e.g. the 400
+ * (inclusive), oldest first. Used for history windows — e.g. the 2000
  * candles behind the live one.
  */
 export function closedCandles(

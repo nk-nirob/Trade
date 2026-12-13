@@ -30,7 +30,7 @@
  *   trade $0.40, maximum trade $3,000.00, unlimited number of trades.
  * - Phones: the portrait view is exactly one screen high (100dvh, no
  *   page scroll) with the chart taking all remaining height, and the
- *   chart is pannable — drag left/right through 400 candles of history
+ *   chart is pannable — drag left/right through 2000 candles of history
  *   with kinetic scrolling; a "Go to live" button returns to real time.
  * - The newest candle sits near the middle of the chart with a large
  *   empty space on the right for future candles (right offset ~35–40%
@@ -50,21 +50,24 @@
  *   across devices. Trading requires a signed-in Firebase account —
  *   the engine runs under the user's real uid, never a shared demo id.
  */
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import {
   AreaSeries,
   BarSeries,
   CandlestickSeries,
   createChart,
+  HistogramSeries,
+  LineSeries,
   LineStyle,
   type CandlestickData,
   type IChartApi,
+  type IPaneApi,
   type IPriceLine,
   type ISeriesApi,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import { ArrowDown, ArrowUp, Bell, Briefcase, CandlestickChart, ChevronDown, Clock, Ellipsis, GraduationCap, History, LifeBuoy, LogOut, Menu, Minus, Plus, RotateCcw, TrendingDown, TrendingUp, Trophy, User, X } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, GraduationCap, History, LifeBuoy, LogOut, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
 import SiteLogo from '../components/SiteLogo'
 import PairBadges from '../components/PairBadges'
 import {
@@ -79,6 +82,33 @@ import {
   type SidebarSelection,
   type TradePanelId,
 } from '../components/TradePanels'
+import {
+  DEFAULT_INDICATORS,
+  MACD_SIGNAL_COLOR,
+  RSI_OVERBOUGHT,
+  RSI_OVERSOLD,
+  computeBollinger,
+  computeEMA,
+  computeMACD,
+  computeRSI,
+  computeSMA,
+  indicatorColor,
+  isIndicatorVisible,
+  isOscillator,
+  loadIndicatorToggles,
+  saveIndicatorToggles,
+  type IndicatorDef,
+} from '../services/indicators'
+import { subscribeIndicatorSettings } from '../services/indicatorSettings'
+import {
+  DRAWING_TOOLS,
+  loadDrawings,
+  newDrawingId,
+  saveDrawings,
+  type ChartDrawing,
+  type DrawingPoint,
+  type DrawingTool,
+} from '../services/drawings'
 import { demoPriceProvider } from '../services/DemoPriceProvider'
 import {
   buildChartCandles,
@@ -115,20 +145,27 @@ import {
   type ChartType,
 } from '../services/otcPairs'
 import { TradeEngine, type SettledTrade, type TradeSnapshot } from '../services/TradeEngine'
-import { FirestoreAccountPersistence } from '../services/firestoreAccount'
+import { FirestoreAccountPersistence, seedTradingAccountMirrorIfNeeded } from '../services/firestoreAccount'
 import { useAuth } from '../context/AuthContext'
 import { nextAmountDown, nextAmountUp, percentAmount } from '../services/amountStep'
 import { MAX_TRADE_USD, MIN_TRADE_USD } from '../services/TradingService'
-import { DEMO_STARTING_BALANCE_USD } from '../services/WalletService'
+import {
+  ANONYMOUS_DEMO_BALANCE_USD,
+  DEMO_STARTING_BALANCE_USD,
+  REGISTERED_STARTING_BALANCE_USD,
+} from '../services/WalletService'
 import type { BinaryOutcome, Direction, NkbEvent, OtcPair } from '../types'
 import { formatClock, formatUsd } from '../lib/format'
 
 /**
- * Candles kept per timeframe (seeded + live ticks). 400 gives a long
- * history to pan back through on phones — e.g. ~33 min at 5s candles,
- * ~6.5 h at 1m — instead of only the ~90 most recent candles.
+ * Candles kept per timeframe (seeded + live ticks). 2000 gives a long
+ * history to pan back through on phones — e.g. ~2.8 h at 5s candles,
+ * ~33 h at 1m, ~5.5 years at 1d — instead of only the ~90 most
+ * recent candles. First build at 1d costs ~2s (34.5M knot evaluations,
+ * cached in-memory afterwards — see deterministicPrice.ts); every
+ * smaller timeframe builds in under ~100ms.
  */
-const SEED_CANDLES = 400
+const SEED_CANDLES = 2000
 
 /**
  * Local-time trades always plan against the 1-minute local candle
@@ -211,6 +248,79 @@ function formatCountdown(ms: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
+/**
+ * Candle-close chip width in px ("Candle closes 00:59" + clock icon),
+ * used to clamp the chip inside the chart so it never slides under
+ * the price axis or out of the container.
+ */
+const CANDLE_CLOSE_CHIP_WIDTH_PX = 152
+
+/**
+ * Candle-close chip position — pinned beside the live (newest) candle,
+ * on the current-price line, like the reference screenshots: the chip
+ * sits just right of the live candle, not in a chart corner.
+ *
+ * ROOT CAUSE (mobile, 2026-12-13): the old code fell back to the
+ * top-right corner (`{ top: 8, right: 8 }`) whenever the coordinates
+ * were null — and `timeToCoordinate(lastCandle.time)` legitimately
+ * returns null as soon as the live candle is panned off-screen (and
+ * `priceToCoordinate` returns null when the price leaves the visible
+ * range), so anyone panning through history saw the chip jump to the
+ * corner instead of staying beside the candle. The old mobile chip
+ * also had no "Candle closes" label, so the bare countdown was not
+ * recognisable as the candle-close chip. The fix: when the live
+ * candle is panned off-screen the chip stays visible pinned to the
+ * right edge ON THE SAME price line (never the top corner), the
+ * last-known position is remembered so a transient null never flings
+ * the chip to a corner, and the chip is clamped vertically so it is
+ * never half-clipped when the price line sits near the chart edge.
+ * Returns null only when no price coordinate has ever been known
+ * (chart not built yet) — the caller hides the chip until then
+ * instead of parking it in a corner.
+ */
+function candleCloseChipPosition(
+  chart: IChartApi | null,
+  series: ChartSeries | null,
+  lastCandle: Candle | null,
+  currentPrice: number | null,
+  containerWidth: number | null,
+  containerHeight: number | null,
+  lastKnown: { current: { x: number; y: number } | null },
+): { left: number; top: number } | null {
+  let x: number | null = null
+  let y: number | null = null
+  if (chart !== null && lastCandle !== null) {
+    try {
+      x = chart.timeScale().timeToCoordinate(lastCandle.time as UTCTimestamp) ?? null
+    } catch {
+      x = null
+    }
+  }
+  if (series !== null && currentPrice !== null) {
+    try {
+      y = series.priceToCoordinate(currentPrice) ?? null
+    } catch {
+      y = null
+    }
+  }
+  if (x !== null && y !== null) {
+    lastKnown.current = { x, y }
+  } else if (lastKnown.current !== null) {
+    x ??= lastKnown.current.x
+    y ??= lastKnown.current.y
+  }
+  if (y === null) return null
+  const width = containerWidth ?? 0
+  const height = containerHeight ?? 0
+  // Live candle panned off-screen (x null): right edge, same price line.
+  const rightEdgeLeft = Math.max(2, width - CANDLE_CLOSE_CHIP_WIDTH_PX - 6)
+  const left = x === null ? rightEdgeLeft : Math.max(2, Math.min(x + 10, rightEdgeLeft))
+  // Half the chip height (~13px) from the top/bottom so the price line
+  // can never clip it when it sits near the chart edge.
+  const top = height > 0 ? Math.max(13, Math.min(y, height - 13)) : y
+  return { left, top }
+}
+
 /** Format a trade duration as HH:MM:SS for the mobile Timer box, e.g. 60 -> "00:01:00". */
 function formatDurationHms(totalSeconds: number): string {
   const total = Math.max(0, Math.floor(totalSeconds))
@@ -241,6 +351,132 @@ function MarketKindTag({ kind }: { kind: OtcPair['kind'] }) {
  */
 function rightOffsetBars(containerWidth: number): number {
   return Math.max(8, Math.round(containerWidth / 22))
+}
+
+/** One oscillator sub-pane (RSI or MACD) on one chart instance. */
+interface OscPaneEntry {
+  chart: IChartApi
+  pane: IPaneApi<Time>
+  rsiLine?: ISeriesApi<'Line'>
+  macdLine?: ISeriesApi<'Line'>
+  signalLine?: ISeriesApi<'Line'>
+  histogram?: ISeriesApi<'Histogram'>
+}
+
+/** Line-series points from closes: {time, value} for every non-null value. */
+function indicatorLinePoints(times: number[], values: (number | null)[]) {
+  const out: Array<{ time: UTCTimestamp; value: number }> = []
+  for (let i = 0; i < times.length; i++) {
+    const v = values[i]
+    if (v !== null && Number.isFinite(v)) out.push({ time: times[i] as UTCTimestamp, value: v })
+  }
+  return out
+}
+
+/**
+ * Convert a pointer position on a chart container to a (time, price)
+ * point for the drawing tools, or null when the position is off-chart
+ * (e.g. past the last candle or outside the price range).
+ */
+function pointFromPointerEvent(
+  chart: IChartApi | null,
+  series: ChartSeries | null,
+  e: ReactPointerEvent,
+): DrawingPoint | null {
+  if (!chart || !series) return null
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  const x = e.clientX - rect.left
+  const y = e.clientY - rect.top
+  try {
+    const time = chart.timeScale().coordinateToTime(x)
+    const price = series.coordinateToPrice(y)
+    if (time === null || price === null) return null
+    const timeSec =
+      typeof time === 'number'
+        ? time
+        : typeof time === 'string'
+          ? Math.floor(new Date(time).getTime() / 1000)
+          : null
+    if (timeSec === null || !Number.isFinite(timeSec)) return null
+    return { time: timeSec, price }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Inline label editor for the Text drawing tool: an input pinned to
+ * the tapped point on the chart. Enter commits the label, Escape
+ * cancels it.
+ */
+function TextDraftInput({
+  point,
+  chart,
+  series,
+  value,
+  onChange,
+  onCommit,
+  onCancel,
+}: {
+  point: DrawingPoint
+  chart: IChartApi | null
+  series: ChartSeries | null
+  value: string
+  onChange: (value: string) => void
+  onCommit: () => void
+  onCancel: () => void
+}) {
+  let x: number | null = null
+  let y: number | null = null
+  if (chart !== null && series !== null) {
+    try {
+      x = chart.timeScale().timeToCoordinate(point.time as UTCTimestamp)
+    } catch {
+      x = null
+    }
+    try {
+      y = series.priceToCoordinate(point.price)
+    } catch {
+      y = null
+    }
+  }
+  if (x === null || y === null) return null
+  return (
+    <div
+      className="absolute z-30 flex items-center gap-1"
+      style={{ left: x, top: y, transform: 'translate(-50%, -140%)' }}
+    >
+      <input
+        autoFocus
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') onCommit()
+          if (e.key === 'Escape') onCancel()
+        }}
+        placeholder="Label…"
+        aria-label="Drawing label"
+        className="w-32 rounded-lg border border-accent/60 bg-ink-900 px-2 py-1.5 text-xs font-bold text-white outline-none"
+      />
+      <button
+        type="button"
+        onClick={onCommit}
+        aria-label="Add label"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-sm font-bold text-ink-950"
+      >
+        <Check className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={onCancel}
+        aria-label="Cancel label"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-ink-800 text-sm font-bold text-slate-200"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  )
 }
 
 /** The most recently settled trade — its result is shown as a pill on
@@ -283,13 +519,42 @@ export default function Trade({
 }) {
   const { user, profile, signOut } = useAuth()
   /**
-   * The engine runs under the signed-in user's real Firebase uid with
-   * Firestore-backed persistence. App.tsx only renders Trade when a
-   * user is signed in, so `user` is non-null here; the '' fallback
-   * only guards the type and can never hold a real account.
+   * The engine runs under the signed-in user's uid with
+   * Firestore-backed persistence. AuthContext provides an immediate
+   * local-guest user at first render (never null), so the first engine
+   * is built for the local guest; when Firebase auth lands and the
+   * session upgrades to a real Firebase user, the engine is re-keyed
+   * to that uid (see the effect below) — otherwise admin balance
+   * adjustments (which target the Firebase uid) would never reach the
+   * live session, and a guest who signs up would keep trading on the
+   * local-guest account instead of the registered $0 account.
    */
   const [persistence] = useState(() => new FirestoreAccountPersistence())
-  const [engine] = useState(() => new TradeEngine(user?.uid ?? '', persistence))
+  const [engine, setEngine] = useState(() => new TradeEngine(user?.uid ?? '', persistence))
+  /**
+   * Uid the current engine belongs to. When `user.uid` changes (local
+   * guest → Firebase anonymous/registered user on auth landing, or
+   * registered → guest on sign-out), the engine is rebuilt for the
+   * new uid so trading, persistence and admin adjustments all target
+   * the same account. The new account is seeded synchronously first
+   * (mirror-only, never overwriting — registered $0, guest $10,000)
+   * so the fresh engine loads the right starting balance; the
+   * Firestore hydrate effect below still adopts a newer server state
+   * afterwards. Trades placed in the brief window before Firebase
+   * lands stay under the local-guest account and are not migrated.
+   */
+  const engineUidRef = useRef(user?.uid ?? '')
+  useEffect(() => {
+    if (!user || user.uid === engineUidRef.current) return
+    if (!persistence.loadAccount(user.uid)) {
+      const starting = user.isAnonymous
+        ? ANONYMOUS_DEMO_BALANCE_USD
+        : REGISTERED_STARTING_BALANCE_USD
+      seedTradingAccountMirrorIfNeeded(user.uid, starting, starting)
+    }
+    engineUidRef.current = user.uid
+    setEngine(new TradeEngine(user.uid, persistence))
+  }, [user, persistence])
   const [snapshot, setSnapshot] = useState<TradeSnapshot | null>(null)
   /** Active market tabs — add with +, remove with the X on any tab, any time. */
   const [activePairs, setActivePairs] = useState<OtcPair[]>(() => {
@@ -326,6 +591,7 @@ export default function Trade({
       setNkbEvents(events)
     })
   }, [])
+
   /** Which sidebar panel/modal is open (null = the Trade view itself). */
   const [panel, setPanel] = useState<TradePanelId | null>(null)
   /** Desktop/tablet: the hamburger in the top bar collapses the left sidebar. */
@@ -445,6 +711,111 @@ export default function Trade({
   const [desktopPannedAway, setDesktopPannedAway] = useState(false)
   const mobileAtLiveRef = useRef(true)
   const desktopAtLiveRef = useRef(true)
+  /** Last-known candle-close chip position per chart (see
+      `candleCloseChipPosition`): a transient null coordinate never
+      flings the chip to a chart corner. */
+  const mobileChipPosRef = useRef<{ x: number; y: number } | null>(null)
+  const desktopChipPosRef = useRef<{ x: number; y: number } | null>(null)
+
+  /**
+   * Indicators: the admin-managed list from Firestore (null = not
+   * loaded yet → the built-in defaults), the user's own on/off
+   * toggles (localStorage), and the desktop panel open state.
+   * Overlay line series and oscillator sub-panes are tracked per
+   * chart instance (keyed `d|m:<defId>…`); each entry remembers its
+   * chart, so a chart rebuild drops stale series/panes instead of
+   * updating a removed chart.
+   */
+  const [indicatorDefs, setIndicatorDefs] = useState<IndicatorDef[] | null>(null)
+  const [indicatorToggles, setIndicatorToggles] = useState<Record<string, boolean>>(() =>
+    loadIndicatorToggles(),
+  )
+  const [indicatorPanelOpen, setIndicatorPanelOpen] = useState(false)
+  const overlaySeriesRef = useRef(
+    new Map<string, { chart: IChartApi; series: ISeriesApi<'Line'> }>(),
+  )
+  const oscPaneRef = useRef(new Map<string, OscPaneEntry>())
+
+  /**
+   * Drawing tools: the active tool (null = none — chart pans normally),
+   * the drawings for the current market + timeframe (localStorage,
+   * keyed by symbol + timeframe), the selected drawing, the
+   * in-progress drag and a pending text label.
+   */
+  const [drawingTool, setDrawingTool] = useState<DrawingTool | null>(null)
+  const drawingToolRef = useRef<DrawingTool | null>(null)
+  drawingToolRef.current = drawingTool
+  const [drawings, setDrawings] = useState<ChartDrawing[]>([])
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null)
+  const [drawingDraft, setDrawingDraft] = useState<{
+    tool: DrawingTool
+    points: DrawingPoint[]
+  } | null>(null)
+  const [textDraft, setTextDraft] = useState<{
+    point: DrawingPoint
+    isMobile: boolean
+  } | null>(null)
+  const [textDraftValue, setTextDraftValue] = useState('')
+  const drawingDragRef = useRef<{ start: DrawingPoint; current: DrawingPoint } | null>(null)
+  /** `${symbol}:${timeframe}` the loaded `drawings` belong to — the save effect skips until a load has run, so it never clobbers stored drawings with the initial empty list. */
+  const drawingsLoadedKeyRef = useRef<string | null>(null)
+
+  /** Indicators: live subscription to the admin-managed list (Firestore). */
+  useEffect(() => subscribeIndicatorSettings(setIndicatorDefs), [])
+
+  /** Drawings: load the current market + timeframe's drawings (localStorage). */
+  useEffect(() => {
+    if (!pair) {
+      drawingsLoadedKeyRef.current = null
+      setDrawings([])
+      return
+    }
+    drawingsLoadedKeyRef.current = `${pair.symbol}:${timeframeSeconds}`
+    setDrawings(loadDrawings(pair.symbol, timeframeSeconds))
+    setSelectedDrawingId(null)
+    setDrawingDraft(null)
+    setTextDraft(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pair?.symbol, timeframeSeconds])
+
+  /** Drawings: persist on change (skipped until the load above has run). */
+  useEffect(() => {
+    if (!pair) return
+    if (drawingsLoadedKeyRef.current !== `${pair.symbol}:${timeframeSeconds}`) return
+    saveDrawings(pair.symbol, timeframeSeconds, drawings)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawings, pair?.symbol, timeframeSeconds])
+
+  /**
+   * While a drawing tool is active the charts must not pan/zoom under
+   * the finger — dragging draws instead. Restored when the tool is
+   * put away. (A chart rebuilt while a tool is active reads
+   * `drawingToolRef` in `build()` so it starts in the same state.)
+   */
+  useEffect(() => {
+    const drawing = drawingTool !== null
+    for (const chart of [chartRef.current, mobileChartRef.current]) {
+      if (!chart) continue
+      try {
+        chart.applyOptions({
+          handleScroll: {
+            mouseWheel: !drawing,
+            pressedMouseMove: !drawing,
+            horzTouchDrag: !drawing,
+            vertTouchDrag: false,
+          },
+          handleScale: {
+            mouseWheel: !drawing,
+            pinch: !drawing,
+            axisPressedMouseMove: !drawing,
+            axisDoubleClickReset: !drawing,
+          },
+        })
+      } catch {
+        /* chart already removed */
+      }
+    }
+  }, [drawingTool])
   /**
    * Entry-price lines drawn on the charts, one per open trade, keyed by
    * position id. Each entry remembers which series it belongs to, so a
@@ -471,7 +842,7 @@ export default function Trade({
   const mobileChartRef = useRef<IChartApi | null>(null)
   const mobileSeriesRef = useRef<ChartSeries | null>(null)
   const candlesRef = useRef<Candle[]>([])
-  /** Bars actually in the chart series (candlesRef is capped at 400,
+  /** Bars actually in the chart series (candlesRef is capped at 2000,
       the series keeps every bar ever pushed, so the two counts differ
       over a long session — the series count is the true last index). */
   const seriesBarCountRef = useRef(SEED_CANDLES)
@@ -489,10 +860,11 @@ export default function Trade({
     CHART_TIMEFRAMES.find((t) => t.seconds === timeframeSeconds)?.label ?? `${timeframeSeconds}s`
 
   // Persist the active market tabs so a refresh keeps the user's markets.
+  // Runs again when the engine is re-keyed to a new user (auth upgrade),
+  // so the fresh engine picks up the current tabs.
   useEffect(() => {
     engine.setActivePairSymbols(activePairs.map((p) => p.symbol))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePairs])
+  }, [activePairs, engine])
 
   /** Add a market tab (from the + button / Market picker) and select it. */
   const addPair = (p: OtcPair) => {
@@ -723,8 +1095,8 @@ export default function Trade({
        * the newest candle, moves that right end by at least a bar, so a
        * tight ±0.75-bar tolerance is used. The old check
        * (`range.to >= candles.length - 1`) had a dead zone as wide as
-       * the whole right offset, and `candlesRef` is capped at 400 while
-       * the series keeps growing, so after ~400 candles it was true
+       * the whole right offset, and `candlesRef` is capped at 2000 while
+       * the series keeps growing, so after ~2000 candles it was true
        * forever and every new candle yanked the view back to real time.
        *
        * Only pure pans update the flag: a zoom or resize changes the
@@ -760,6 +1132,10 @@ export default function Trade({
       const build = () => {
         if (chart !== null || job.container.clientWidth === 0) return
         const type = chartTypeRef.current
+        // A drawing tool active during a rebuild keeps panning off
+        // (see the drawingTool effect — the toggle alone would not
+        // re-run for a freshly built chart).
+        const drawingActive = drawingToolRef.current !== null
         chart = createChart(job.container, {
           width: job.container.clientWidth,
           height: job.container.clientHeight || 420,
@@ -799,16 +1175,16 @@ export default function Trade({
           // zooms. Vertical touch drag is off so a finger on the chart
           // never fights the page — the mobile view has no page scroll.
           handleScroll: {
-            mouseWheel: true,
-            pressedMouseMove: true,
-            horzTouchDrag: true,
+            mouseWheel: !drawingActive,
+            pressedMouseMove: !drawingActive,
+            horzTouchDrag: !drawingActive,
             vertTouchDrag: false,
           },
           handleScale: {
-            mouseWheel: true,
-            pinch: true,
-            axisPressedMouseMove: true,
-            axisDoubleClickReset: true,
+            mouseWheel: !drawingActive,
+            pinch: !drawingActive,
+            axisPressedMouseMove: !drawingActive,
+            axisDoubleClickReset: !drawingActive,
           },
           kineticScroll: { touch: true, mouse: false },
         })
@@ -1008,6 +1384,702 @@ export default function Trade({
     return () => unsubscribes.forEach((fn) => fn())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine])
+
+  /**
+   * Indicators: overlay lines on the price pane (MA / EMA / Bollinger)
+   * and oscillator sub-panes (RSI / MACD), on both chart instances.
+   * All values come from the same deterministic candles as the chart
+   * (`candlesRef`), so indicators match across timeframes and users.
+   * Runs on every new/updated live candle (so overlays track the live
+   * price), on pair/timeframe/chart-type change (chart rebuilds), and
+   * whenever the indicator list or the user's toggles change. Series
+   * and panes are created lazily per chart instance and dropped when
+   * their indicator is toggled off, removed by an admin, or their
+   * chart is rebuilt (stale entries are detected via the stored
+   * chart instance). Oscillator panes share the price chart's time
+   * scale (native lightweight-charts panes), so panning/zooming stays
+   * in sync with no manual range copying.
+   */
+  const allIndicators = indicatorDefs ?? DEFAULT_INDICATORS
+  const indicatorsFingerprint = [
+    ...allIndicators.map(
+      (d) =>
+        `${d.id}|${d.kind}|${d.period ?? ''}|${d.fast ?? ''}|${d.slow ?? ''}|${d.signal ?? ''}|${d.stdDev ?? ''}|${d.enabled ? 1 : 0}`,
+    ),
+    `toggles:${JSON.stringify(indicatorToggles)}`,
+  ].join(';')
+  const visibleOverlays = allIndicators.filter(
+    (d) => !isOscillator(d) && isIndicatorVisible(d, indicatorToggles),
+  )
+  const visibleOscillators = allIndicators.filter(
+    (d) => isOscillator(d) && isIndicatorVisible(d, indicatorToggles),
+  )
+  useEffect(() => {
+    const candles = candlesRef.current
+    if (candles.length === 0) return
+    const times = candles.map((c) => c.time as number)
+    const closes = candles.map((c) => c.close)
+
+    // Overlay line data per def (Bollinger contributes three lines).
+    const overlayData = new Map<string, Array<{ time: UTCTimestamp; value: number }>>()
+    for (const def of visibleOverlays) {
+      if (def.kind === 'ma') {
+        overlayData.set(`${def.id}`, indicatorLinePoints(times, computeSMA(closes, def.period ?? 20)))
+      } else if (def.kind === 'ema') {
+        overlayData.set(`${def.id}`, indicatorLinePoints(times, computeEMA(closes, def.period ?? 20)))
+      } else if (def.kind === 'bollinger') {
+        const bb = computeBollinger(closes, def.period ?? 20, def.stdDev ?? 2)
+        overlayData.set(`${def.id}:upper`, indicatorLinePoints(times, bb.upper))
+        overlayData.set(`${def.id}:middle`, indicatorLinePoints(times, bb.middle))
+        overlayData.set(`${def.id}:lower`, indicatorLinePoints(times, bb.lower))
+      }
+    }
+    const overlayColor = (key: string): string => {
+      const defId = key.split(':')[0]
+      const def = visibleOverlays.find((d) => d.id === defId)
+      return def ? indicatorColor(def) : '#94a3b8'
+    }
+
+    const jobs: Array<{ chart: IChartApi | null; prefix: string }> = [
+      { chart: chartRef.current, prefix: 'd' },
+      { chart: mobileChartRef.current, prefix: 'm' },
+    ]
+    for (const job of jobs) {
+      const chart = job.chart
+      if (!chart) continue
+      // --- Overlay lines ---
+      for (const [key, points] of overlayData) {
+        const mapKey = `${job.prefix}:${key}`
+        let entry = overlaySeriesRef.current.get(mapKey)
+        if (!entry || entry.chart !== chart) {
+          if (entry) overlaySeriesRef.current.delete(mapKey)
+          try {
+            const series = chart.addSeries(LineSeries, {
+              color: overlayColor(key),
+              lineWidth: 1,
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+            })
+            entry = { chart, series }
+            overlaySeriesRef.current.set(mapKey, entry)
+          } catch {
+            continue
+          }
+        }
+        try {
+          entry.series.setData(points)
+        } catch {
+          /* chart gone — the next run recreates it */
+        }
+      }
+      // Drop overlay series for defs no longer visible, or on a stale chart.
+      for (const [mapKey, entry] of [...overlaySeriesRef.current]) {
+        if (!mapKey.startsWith(`${job.prefix}:`)) continue
+        const key = mapKey.slice(2)
+        if (entry.chart !== chart || !overlayData.has(key)) {
+          try {
+            if (entry.chart === chart) chart.removeSeries(entry.series)
+          } catch {
+            /* already removed */
+          }
+          overlaySeriesRef.current.delete(mapKey)
+        }
+      }
+
+      // --- Oscillator sub-panes ---
+      for (const def of visibleOscillators) {
+        const mapKey = `${job.prefix}:${def.id}`
+        let entry = oscPaneRef.current.get(mapKey)
+        if (!entry || entry.chart !== chart) {
+          if (entry) oscPaneRef.current.delete(mapKey)
+          try {
+            const pane = chart.addPane()
+            pane.setHeight(110)
+            entry = { chart, pane }
+            oscPaneRef.current.set(mapKey, entry)
+          } catch {
+            continue
+          }
+        }
+        try {
+          if (def.kind === 'rsi') {
+            let rsiLine = entry.rsiLine
+            if (!rsiLine) {
+              rsiLine = entry.pane.addSeries(LineSeries, {
+                color: indicatorColor(def),
+                lineWidth: 1,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                crosshairMarkerVisible: false,
+              })
+              entry.rsiLine = rsiLine
+              rsiLine.createPriceLine({
+                price: RSI_OVERBOUGHT,
+                color: '#64748b',
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: '70',
+              })
+              rsiLine.createPriceLine({
+                price: RSI_OVERSOLD,
+                color: '#64748b',
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: '30',
+              })
+            }
+            rsiLine.setData(
+              indicatorLinePoints(times, computeRSI(closes, def.period ?? 14)),
+            )
+          } else if (def.kind === 'macd') {
+            let macdLine = entry.macdLine
+            let signalLine = entry.signalLine
+            let histogram = entry.histogram
+            if (!macdLine || !signalLine || !histogram) {
+              histogram = entry.pane.addSeries(HistogramSeries, {
+                priceLineVisible: false,
+                lastValueVisible: false,
+              })
+              entry.histogram = histogram
+              macdLine = entry.pane.addSeries(LineSeries, {
+                color: indicatorColor(def),
+                lineWidth: 1,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                crosshairMarkerVisible: false,
+              })
+              entry.macdLine = macdLine
+              signalLine = entry.pane.addSeries(LineSeries, {
+                color: MACD_SIGNAL_COLOR,
+                lineWidth: 1,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                crosshairMarkerVisible: false,
+              })
+              entry.signalLine = signalLine
+            }
+            const { macd, signal, histogram: histValues } = computeMACD(
+              closes,
+              def.fast ?? 12,
+              def.slow ?? 26,
+              def.signal ?? 9,
+            )
+            macdLine.setData(indicatorLinePoints(times, macd))
+            signalLine.setData(indicatorLinePoints(times, signal))
+            const histPoints: Array<{ time: UTCTimestamp; value: number; color: string }> = []
+            for (let i = 0; i < times.length; i++) {
+              const v = histValues[i]
+              if (v !== null && Number.isFinite(v)) {
+                histPoints.push({
+                  time: times[i] as UTCTimestamp,
+                  value: v,
+                  color: v >= 0 ? '#16c784' : '#ea3943',
+                })
+              }
+            }
+            histogram.setData(histPoints)
+          }
+        } catch {
+          /* chart gone — the next run recreates it */
+        }
+      }
+      // Drop oscillator panes for defs no longer visible, or on a stale chart.
+      for (const [mapKey, entry] of [...oscPaneRef.current]) {
+        if (!mapKey.startsWith(`${job.prefix}:`)) continue
+        const defId = mapKey.slice(2)
+        if (
+          entry.chart !== chart ||
+          !visibleOscillators.some((d) => d.id === defId)
+        ) {
+          try {
+            if (entry.chart === chart) chart.removePane(entry.pane.paneIndex())
+          } catch {
+            /* already removed */
+          }
+          oscPaneRef.current.delete(mapKey)
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastCandle, pair, timeframeSeconds, chartType, indicatorsFingerprint])
+
+  /** Toggle one indicator on/off for this user (persists across refreshes). */
+  const toggleIndicator = (id: string) => {
+    setIndicatorToggles((prev) => {
+      const next = { ...prev, [id]: !(prev[id] !== false) }
+      saveIndicatorToggles(next)
+      return next
+    })
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Drawing tools                                                     */
+  /* ---------------------------------------------------------------- */
+
+  /** Pointer → (time, price) on one chart instance, or null when off-chart. */
+  const drawingPointFor = (isMobile: boolean, e: ReactPointerEvent) =>
+    pointFromPointerEvent(
+      isMobile ? mobileChartRef.current : chartRef.current,
+      isMobile ? mobileSeriesRef.current : seriesRef.current,
+      e,
+    )
+
+  const commitDrawing = (tool: DrawingTool, points: DrawingPoint[], text?: string) => {
+    if (tool === 'trend' || tool === 'ray' || tool === 'rect') {
+      if (points.length < 2) return
+      const [a, b] = points
+      if (a.time === b.time && a.price === b.price) return
+    }
+    setDrawings((prev) => [...prev, { id: newDrawingId(), tool, points, text }])
+  }
+
+  const onChartPointerDown = (isMobile: boolean, e: ReactPointerEvent) => {
+    if (!drawingTool) return
+    const point = drawingPointFor(isMobile, e)
+    if (!point) return
+    setSelectedDrawingId(null)
+    if (drawingTool === 'hline' || drawingTool === 'vline') {
+      commitDrawing(drawingTool, [point])
+    } else if (drawingTool === 'text') {
+      setTextDraft({ point, isMobile })
+      setTextDraftValue('')
+    } else {
+      drawingDragRef.current = { start: point, current: point }
+      setDrawingDraft({ tool: drawingTool, points: [point, point] })
+    }
+  }
+
+  const onChartPointerMove = (isMobile: boolean, e: ReactPointerEvent) => {
+    const drag = drawingDragRef.current
+    if (!drag || !drawingTool) return
+    const point = drawingPointFor(isMobile, e)
+    if (!point) return
+    drag.current = point
+    setDrawingDraft({ tool: drawingTool, points: [drag.start, point] })
+  }
+
+  const onChartPointerUp = () => {
+    const drag = drawingDragRef.current
+    if (!drag || !drawingTool) return
+    drawingDragRef.current = null
+    commitDrawing(drawingTool, [drag.start, drag.current])
+    setDrawingDraft(null)
+  }
+
+  const cancelDrawingDrag = () => {
+    drawingDragRef.current = null
+    setDrawingDraft(null)
+  }
+
+  /** Commit the pending text label (Enter / ✓), or dismiss it (Esc / ✕). */
+  const commitTextDraft = () => {
+    if (!textDraft) return
+    commitDrawing('text', [textDraft.point], textDraftValue.trim() || 'Text')
+    setTextDraft(null)
+    setTextDraftValue('')
+  }
+
+  /** One drawing converted to screen coordinates for the SVG overlay. */
+  interface DrawingShape {
+    /** Null for the in-progress draft. */
+    drawing: ChartDrawing | null
+    isDraft: boolean
+    kind: 'line' | 'rect' | 'text'
+    x1: number
+    y1: number
+    x2: number
+    y2: number
+    text?: string
+    /** Anchor for the selected-drawing delete badge. */
+    anchorX: number
+    anchorY: number
+  }
+
+  const drawingShapesFor = (
+    chart: IChartApi | null,
+    series: ChartSeries | null,
+    width: number | null,
+    height: number | null,
+  ): DrawingShape[] => {
+    if (!chart || !series || width === null || height === null) return []
+    const toX = (time: number): number | null => {
+      try {
+        return chart.timeScale().timeToCoordinate(time as UTCTimestamp)
+      } catch {
+        return null
+      }
+    }
+    const toY = (price: number): number | null => {
+      try {
+        return series.priceToCoordinate(price)
+      } catch {
+        return null
+      }
+    }
+    const items: Array<{
+      d: ChartDrawing
+      points: DrawingPoint[]
+      isDraft: boolean
+    }> = [
+      ...drawings.map((d) => ({ d, points: d.points, isDraft: false })),
+      ...(drawingDraft
+        ? [
+            {
+              d: { id: '__draft', tool: drawingDraft.tool, points: drawingDraft.points },
+              points: drawingDraft.points,
+              isDraft: true,
+            },
+          ]
+        : []),
+    ]
+    const out: DrawingShape[] = []
+    for (const { d, points, isDraft } of items) {
+      const a = points[0]
+      const b = points[1]
+      if (d.tool === 'hline') {
+        const y = toY(a.price)
+        if (y === null) continue
+        out.push({
+          drawing: isDraft ? null : d,
+          isDraft,
+          kind: 'line',
+          x1: 0,
+          y1: y,
+          x2: width,
+          y2: y,
+          anchorX: width - 10,
+          anchorY: y,
+        })
+      } else if (d.tool === 'vline') {
+        const x = toX(a.time)
+        if (x === null) continue
+        out.push({
+          drawing: isDraft ? null : d,
+          isDraft,
+          kind: 'line',
+          x1: x,
+          y1: 0,
+          x2: x,
+          y2: height,
+          anchorX: x,
+          anchorY: 10,
+        })
+      } else if (d.tool === 'text') {
+        const x = toX(a.time)
+        const y = toY(a.price)
+        if (x === null || y === null) continue
+        out.push({
+          drawing: isDraft ? null : d,
+          isDraft,
+          kind: 'text',
+          x1: x,
+          y1: y,
+          x2: x,
+          y2: y,
+          text: d.text ?? '',
+          anchorX: x,
+          anchorY: y,
+        })
+      } else if (d.tool === 'trend' || d.tool === 'ray') {
+        if (!b) continue
+        const x1 = toX(a.time)
+        const y1 = toY(a.price)
+        const x2 = toX(b.time)
+        const y2 = toY(b.price)
+        if (x1 === null || y1 === null || x2 === null || y2 === null) continue
+        if (d.tool === 'trend') {
+          out.push({
+            drawing: isDraft ? null : d,
+            isDraft,
+            kind: 'line',
+            x1,
+            y1,
+            x2,
+            y2,
+            anchorX: (x1 + x2) / 2,
+            anchorY: (y1 + y2) / 2,
+          })
+        } else {
+          // Ray: from A through B, extended to the chart edge in B's direction.
+          const dx = x2 - x1
+          const dy = y2 - y1
+          let ex = x2
+          let ey = y2
+          if (dx > 0) {
+            const t = (width - x2) / dx
+            ex = width
+            ey = y2 + dy * t
+          } else if (dx < 0) {
+            const t = -x2 / dx
+            ex = 0
+            ey = y2 + dy * t
+          } else {
+            ey = dy > 0 ? height : 0
+          }
+          out.push({
+            drawing: isDraft ? null : d,
+            isDraft,
+            kind: 'line',
+            x1,
+            y1,
+            x2: ex,
+            y2: ey,
+            anchorX: (x1 + x2) / 2,
+            anchorY: (y1 + y2) / 2,
+          })
+        }
+      } else if (d.tool === 'rect') {
+        if (!b) continue
+        const x1 = toX(a.time)
+        const y1 = toY(a.price)
+        const x2 = toX(b.time)
+        const y2 = toY(b.price)
+        if (x1 === null || y1 === null || x2 === null || y2 === null) continue
+        out.push({
+          drawing: isDraft ? null : d,
+          isDraft,
+          kind: 'rect',
+          x1: Math.min(x1, x2),
+          y1: Math.min(y1, y2),
+          x2: Math.max(x1, x2),
+          y2: Math.max(y1, y2),
+          anchorX: (x1 + x2) / 2,
+          anchorY: Math.min(y1, y2),
+        })
+      }
+    }
+    return out
+  }
+
+  /**
+   * SVG overlay for one chart: the saved drawings + the in-progress
+   * draft. Tap a drawing to select it (a delete badge appears on it);
+   * the panel's Clear-all button removes every drawing for this
+   * market + timeframe. Rendered below the chips/marks so it never
+   * covers them, and pointer-transparent except on the shapes
+   * themselves so chart panning still works around them.
+   */
+  const renderDrawingOverlay = (isMobile: boolean, shapes: DrawingShape[]) => {
+    const selected = shapes.find(
+      (s) => s.drawing !== null && s.drawing.id === selectedDrawingId,
+    )
+    const deleteDrawing = (id: string) => {
+      setDrawings((prev) => prev.filter((d) => d.id !== id))
+      setSelectedDrawingId(null)
+    }
+    return (
+      <>
+        <svg
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          aria-hidden
+          focusable={false}
+        >
+          {shapes.map((s, i) => {
+            const key = s.drawing ? s.drawing.id : `draft-${i}`
+            const isSelected =
+              s.drawing !== null && s.drawing.id === selectedDrawingId
+            const stroke = s.isDraft ? '#f0b90b' : isSelected ? '#f0b90b' : 'rgba(255,255,255,0.8)'
+            const onSelect = (e: ReactMouseEvent) => {
+              e.stopPropagation()
+              if (s.drawing) setSelectedDrawingId(s.drawing.id)
+            }
+            if (s.kind === 'text') {
+              return (
+                <text
+                  key={key}
+                  x={s.x1}
+                  y={s.y1 - 4}
+                  onClick={onSelect}
+                  className="pointer-events-auto cursor-pointer"
+                  fill={stroke}
+                  fontSize={12}
+                  fontWeight={700}
+                >
+                  {s.text}
+                </text>
+              )
+            }
+            if (s.kind === 'rect') {
+              return (
+                <g key={key}>
+                  <rect
+                    x={s.x1}
+                    y={s.y1}
+                    width={Math.max(0, s.x2 - s.x1)}
+                    height={Math.max(0, s.y2 - s.y1)}
+                    fill={isSelected ? 'rgba(240,185,11,0.12)' : 'rgba(255,255,255,0.05)'}
+                    stroke={stroke}
+                    strokeWidth={isSelected ? 2 : 1.5}
+                    strokeDasharray={s.isDraft ? '5 4' : undefined}
+                    onClick={onSelect}
+                    className="pointer-events-auto cursor-pointer"
+                  />
+                </g>
+              )
+            }
+            return (
+              <g key={key}>
+                {/* Wide invisible hit-line so thin lines are easy to tap. */}
+                <line
+                  x1={s.x1}
+                  y1={s.y1}
+                  x2={s.x2}
+                  y2={s.y2}
+                  stroke="transparent"
+                  strokeWidth={14}
+                  onClick={onSelect}
+                  className="pointer-events-auto cursor-pointer"
+                />
+                <line
+                  x1={s.x1}
+                  y1={s.y1}
+                  x2={s.x2}
+                  y2={s.y2}
+                  stroke={stroke}
+                  strokeWidth={isSelected ? 2.5 : 1.5}
+                  strokeDasharray={s.isDraft ? '5 4' : undefined}
+                  className="pointer-events-none"
+                />
+              </g>
+            )
+          })}
+        </svg>
+        {selected && selected.drawing && (
+          <button
+            type="button"
+            onClick={() => deleteDrawing(selected.drawing!.id)}
+            aria-label="Delete selected drawing"
+            className="absolute z-20 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-down text-white shadow-lg"
+            style={{ left: selected.anchorX, top: selected.anchorY }}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+        {textDraft && textDraft.isMobile === isMobile && (
+          <TextDraftInput
+            point={textDraft.point}
+            chart={isMobile ? mobileChartRef.current : chartRef.current}
+            series={isMobile ? mobileSeriesRef.current : seriesRef.current}
+            value={textDraftValue}
+            onChange={setTextDraftValue}
+            onCommit={commitTextDraft}
+            onCancel={() => {
+              setTextDraft(null)
+              setTextDraftValue('')
+            }}
+          />
+        )}
+      </>
+    )
+  }
+
+  /** Indicator toggle list, shared by the desktop panel and the phone 3-dot menu. */
+  const renderIndicatorToggles = () => (
+    <>
+      <p className="text-[11px] font-bold tracking-wide text-slate-400">INDICATORS</p>
+      <div className="mt-1 space-y-1">
+        {allIndicators.map((def) => {
+          const on = isIndicatorVisible(def, indicatorToggles)
+          return (
+            <button
+              key={def.id}
+              type="button"
+              onClick={() => toggleIndicator(def.id)}
+              aria-pressed={on}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-bold hover:bg-white/5"
+            >
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: indicatorColor(def) }}
+                aria-hidden
+              />
+              <span className="min-w-0 flex-1 truncate text-slate-200">{def.name}</span>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  on ? 'bg-up/15 text-up' : 'bg-white/5 text-slate-400'
+                }`}
+              >
+                {on ? 'On' : 'Off'}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+        More indicators can be added from the Admin Panel.
+      </p>
+    </>
+  )
+
+  /** Drawing-tool buttons, shared by the desktop panel and the phone 3-dot menu. */
+  const renderDrawingTools = () => {
+    const toolIcon = (tool: DrawingTool) => {
+      switch (tool) {
+        case 'hline':
+          return <Minus className="h-3.5 w-3.5" />
+        case 'vline':
+          return <MoveVertical className="h-3.5 w-3.5" />
+        case 'trend':
+          return <TrendingUp className="h-3.5 w-3.5" />
+        case 'ray':
+          return <ArrowUpRight className="h-3.5 w-3.5" />
+        case 'rect':
+          return <Square className="h-3.5 w-3.5" />
+        case 'text':
+          return <Type className="h-3.5 w-3.5" />
+      }
+    }
+    return (
+      <>
+        <p className="mt-3 text-[11px] font-bold tracking-wide text-slate-400">DRAWING TOOLS</p>
+        <div className="mt-1 grid grid-cols-2 gap-1">
+          {DRAWING_TOOLS.map(({ tool, label }) => (
+            <button
+              key={tool}
+              type="button"
+              onClick={() => {
+                setDrawingTool((prev) => (prev === tool ? null : tool))
+                setSelectedDrawingId(null)
+              }}
+              aria-pressed={drawingTool === tool}
+              className={`flex min-h-8 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-bold ${
+                drawingTool === tool
+                  ? 'bg-accent/20 text-accent ring-1 ring-accent/60'
+                  : 'bg-white/5 text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              {toolIcon(tool)}
+              <span className="truncate">{label}</span>
+            </button>
+          ))}
+        </div>
+        {drawingTool !== null && (
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+            {drawingTool === 'hline' || drawingTool === 'vline'
+              ? 'Tap the chart to place the line.'
+              : drawingTool === 'text'
+                ? 'Tap the chart, type a label, press Enter.'
+                : 'Drag on the chart from start to end.'}{' '}
+            Tap the tool again to put it away — chart panning is off while a tool is active.
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setDrawings([])
+            setSelectedDrawingId(null)
+          }}
+          disabled={drawings.length === 0}
+          className="mt-2 flex min-h-8 w-full items-center justify-center gap-1.5 rounded-md bg-white/5 px-2 py-1.5 text-xs font-bold text-slate-300 hover:bg-white/10 disabled:opacity-40"
+        >
+          <Trash2 className="h-3.5 w-3.5" /> Clear all drawings ({drawings.length})
+        </button>
+      </>
+    )
+  }
 
   const amountNum = Number.parseFloat(amount)
   const amountValid = Number.isFinite(amountNum) && amountNum > 0
@@ -1820,28 +2892,44 @@ export default function Trade({
   const mobileFirstMark = mobileMarks[0] ?? null
 
   /**
-   * Candle-close chip position — pinned beside the live (newest) candle,
-   * on the current-price line, like the reference screenshots: the chip
-   * sits just right of the live candle's centre, not in a chart corner.
-   * When the live candle is panned off-screen the chip stays visible,
-   * pinned to the right edge of the chart on the same price line.
+   * Candle-close chip positions — pinned beside the live (newest)
+   * candle, on the current-price line, on both charts (see
+   * `candleCloseChipPosition` for the panned-off-screen fallback).
    * Recomputed on every render (the live clock re-renders twice a
    * second, so the countdown ticks and the chip follows the candle).
    */
-  let mobileCandleCloseX: number | null = null
-  if (mobileChart !== null && lastCandle !== null) {
-    try {
-      mobileCandleCloseX =
-        mobileChart.timeScale().timeToCoordinate(lastCandle.time as UTCTimestamp) ?? null
-    } catch {
-      mobileCandleCloseX = null
-    }
-  }
-  const mobileChartWidth = mobileChartContainerRef.current?.clientWidth ?? null
-  const mobileCandleCloseLeft =
-    mobileCandleCloseX !== null && mobileChartWidth !== null
-      ? Math.max(2, Math.min(mobileCandleCloseX + 10, mobileChartWidth - 78))
-      : null
+  const mobileChipPos = candleCloseChipPosition(
+    mobileChart,
+    mobileSeriesRef.current,
+    lastCandle,
+    currentPrice,
+    mobileChartContainerRef.current?.clientWidth ?? null,
+    mobileChartContainerRef.current?.clientHeight ?? null,
+    mobileChipPosRef,
+  )
+  const desktopChipPos = candleCloseChipPosition(
+    chartRef.current,
+    seriesRef.current,
+    lastCandle,
+    currentPrice,
+    chartContainerRef.current?.clientWidth ?? null,
+    chartContainerRef.current?.clientHeight ?? null,
+    desktopChipPosRef,
+  )
+
+  /** Drawing shapes in screen coordinates, recomputed on every render like the trade marks. */
+  const desktopDrawingShapes = drawingShapesFor(
+    chartRef.current,
+    seriesRef.current,
+    chartContainerRef.current?.clientWidth ?? null,
+    chartContainerRef.current?.clientHeight ?? null,
+  )
+  const mobileDrawingShapes = drawingShapesFor(
+    mobileChartRef.current,
+    mobileSeriesRef.current,
+    mobileChartContainerRef.current?.clientWidth ?? null,
+    mobileChartContainerRef.current?.clientHeight ?? null,
+  )
 
   return (
     <div className="min-h-screen bg-ink-950 text-slate-200 md:flex md:h-dvh md:flex-col md:overflow-hidden">
@@ -1971,27 +3059,40 @@ export default function Trade({
             dismissed. The chart below takes the freed height. */}
 
         {/* Chart — flex-1: takes all remaining height of the screen */}
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          className="relative min-h-0 flex-1 overflow-hidden"
+          onPointerUp={onChartPointerUp}
+          onPointerCancel={cancelDrawingDrag}
+        >
           <div
             ref={mobileChartContainerRef}
             className="h-full w-full min-w-0 [touch-action:none]"
             aria-label="Simulated price chart — drag left or right to pan through earlier candles"
+            onPointerDown={(e) => onChartPointerDown(true, e)}
+            onPointerMove={(e) => onChartPointerMove(true, e)}
+            onPointerUp={onChartPointerUp}
+            onPointerCancel={cancelDrawingDrag}
           />
-          {/* Candle countdown — time left until the live candle closes,
-              pinned beside the live candle on the current-price line.
-              Falls back to the right edge (same line) when the live
-              candle is panned off-screen, so it never disappears. */}
-          <span
-            className="absolute z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200"
-            style={
-              mobileCandleCloseLeft !== null && mobilePriceY !== null
-                ? { left: mobileCandleCloseLeft, top: mobilePriceY, transform: 'translateY(-50%)' }
-                : { top: 8, right: 8 }
-            }
-            aria-label={`Candle closes in ${formatCountdown(candleCloseMs)}`}
-          >
-            <Clock className="h-3 w-3" /> {formatCountdown(candleCloseMs)}
-          </span>
+          {renderDrawingOverlay(true, mobileDrawingShapes)}
+          {/* Candle countdown — "Candle closes mm:ss", pinned beside
+              the live candle on the current-price line (see
+              `candleCloseChipPosition`). When the live candle is
+              panned off-screen it stays on the same price line at the
+              right edge — never in a chart corner. Hidden only until
+              the chart is built and a price coordinate exists. */}
+          {mobileChipPos !== null && (
+            <span
+              className="absolute z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200"
+              style={{
+                left: mobileChipPos.left,
+                top: mobileChipPos.top,
+                transform: 'translateY(-50%)',
+              }}
+              aria-label={`Candle closes in ${formatCountdown(candleCloseMs)}`}
+            >
+              <Clock className="h-3 w-3" /> Candle closes {formatCountdown(candleCloseMs)}
+            </span>
+          )}
           {/* "Go to live" — appears after panning back through history */}
           {mobilePannedAway && (
             <button
@@ -2160,7 +3261,7 @@ export default function Trade({
                 className="absolute inset-0 z-20 bg-black/40"
               />
               <div
-                className="absolute top-2 left-2 z-30 w-[248px] max-w-[calc(100%-1rem)] rounded-2xl border border-white/10 bg-ink-900/95 p-3 shadow-2xl backdrop-blur"
+                className="absolute top-2 left-2 z-30 max-h-[calc(100dvh-3rem)] w-[248px] max-w-[calc(100%-1rem)] overflow-y-auto rounded-2xl border border-white/10 bg-ink-900/95 p-3 shadow-2xl backdrop-blur"
                 role="dialog"
                 aria-label="Chart settings"
               >
@@ -2222,6 +3323,9 @@ export default function Trade({
                     </button>
                   ))}
                 </div>
+                {/* Indicators + drawing tools live in this menu on phones. */}
+                <div className="mt-3 border-t border-white/10 pt-3">{renderIndicatorToggles()}</div>
+                {renderDrawingTools()}
               </div>
             </>
           )}
@@ -2653,16 +3757,83 @@ export default function Trade({
                   <>Loading simulated candles…</>
                 )}
               </p>
-              <div className="relative min-h-0 flex-1">
+              <div
+                className="relative min-h-0 flex-1"
+                onPointerUp={onChartPointerUp}
+                onPointerCancel={cancelDrawingDrag}
+              >
                 <div
                   ref={chartContainerRef}
-                  className="h-full w-full min-w-0 overflow-hidden"
+                  className="h-full w-full min-w-0 overflow-hidden [touch-action:none]"
                   aria-label="Simulated price chart"
+                  onPointerDown={(e) => onChartPointerDown(false, e)}
+                  onPointerMove={(e) => onChartPointerMove(false, e)}
+                  onPointerUp={onChartPointerUp}
+                  onPointerCancel={cancelDrawingDrag}
                 />
-                {/* Candle countdown — time left until the live candle closes */}
-                <span className="pointer-events-none absolute top-2 right-2 z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200">
-                  <Clock className="h-3 w-3" /> Candle closes {formatCountdown(candleCloseMs)}
-                </span>
+                {renderDrawingOverlay(false, desktopDrawingShapes)}
+                {/* Indicators + drawing tools (desktop/tablet): the
+                    Indicator option on the left side of the chart. */}
+                <div className="absolute top-2 left-2 z-20">
+                  <button
+                    type="button"
+                    onClick={() => setIndicatorPanelOpen((v) => !v)}
+                    aria-label="Indicators and drawing tools"
+                    aria-expanded={indicatorPanelOpen}
+                    className={`flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold backdrop-blur ${
+                      indicatorPanelOpen
+                        ? 'border-accent/60 bg-accent/20 text-accent'
+                        : 'border-white/10 bg-ink-900/85 text-slate-200'
+                    }`}
+                  >
+                    <Activity className="h-4 w-4" />
+                    Indicators
+                    {drawingTool !== null && (
+                      <span className="flex items-center gap-1 rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] font-bold text-accent">
+                        <Pencil className="h-3 w-3" /> Drawing
+                      </span>
+                    )}
+                  </button>
+                  {indicatorPanelOpen && (
+                    <div
+                      className="mt-2 max-h-[calc(100dvh-8rem)] w-[264px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-white/10 bg-ink-900/95 p-3 shadow-2xl backdrop-blur"
+                      role="dialog"
+                      aria-label="Indicators and drawing tools"
+                    >
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-white">Indicators</h3>
+                        <button
+                          type="button"
+                          onClick={() => setIndicatorPanelOpen(false)}
+                          aria-label="Close indicators"
+                          className="flex h-7 w-7 items-center justify-center rounded-md text-slate-300 hover:bg-white/10"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <div className="mt-2">{renderIndicatorToggles()}</div>
+                      {renderDrawingTools()}
+                    </div>
+                  )}
+                </div>
+                {/* Candle countdown — "Candle closes mm:ss", pinned
+                    beside the live candle on the current-price line
+                    (see `candleCloseChipPosition`), not in the
+                    top-right corner. Panned off-screen it stays on
+                    the same price line at the right edge. */}
+                {desktopChipPos !== null && (
+                  <span
+                    className="pointer-events-none absolute z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200"
+                    style={{
+                      left: desktopChipPos.left,
+                      top: desktopChipPos.top,
+                      transform: 'translateY(-50%)',
+                    }}
+                    aria-label={`Candle closes in ${formatCountdown(candleCloseMs)}`}
+                  >
+                    <Clock className="h-3 w-3" /> Candle closes {formatCountdown(candleCloseMs)}
+                  </span>
+                )}
                 {/* "Go to live" — appears after panning away from the live edge */}
                 {desktopPannedAway && (
                   <button
@@ -3214,6 +4385,7 @@ export default function Trade({
       {panel === 'account' && (
         <AccountModal
           balanceUsd={balance}
+          realBalanceUsd={profile?.realBalanceUsd ?? 0}
           accountId={user?.uid ?? ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
           email={profile?.email || user?.email || ''}
