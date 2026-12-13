@@ -64,7 +64,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import { ArrowDown, ArrowUp, Bell, Briefcase, CandlestickChart, ChevronDown, Clock, Ellipsis, GraduationCap, History, LifeBuoy, LogOut, Menu, Minus, Plus, Rocket, RotateCcw, TrendingDown, TrendingUp, Trophy, User, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Bell, Briefcase, CandlestickChart, ChevronDown, Clock, Ellipsis, GraduationCap, History, LifeBuoy, LogOut, Menu, Minus, Plus, RotateCcw, TrendingDown, TrendingUp, Trophy, User, X } from 'lucide-react'
 import SiteLogo from '../components/SiteLogo'
 import PairBadges from '../components/PairBadges'
 import {
@@ -430,8 +430,7 @@ export default function Trade({
   const [sessionOpen, setSessionOpen] = useState<number | null>(null)
   const [lastCandle, setLastCandle] = useState<Candle | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  /** Mobile portrait only: bonus banner, deposit notice, market sheet, promo card. */
-  const [showBonus, setShowBonus] = useState(true)
+  /** Mobile portrait only: deposit notice, market sheet, promo card. */
   const [showDepositNotice, setShowDepositNotice] = useState(false)
   const [showPromo, setShowPromo] = useState(true)
   const [mobileMarketOpen, setMobileMarketOpen] = useState(false)
@@ -1820,11 +1819,35 @@ export default function Trade({
   }
   const mobileFirstMark = mobileMarks[0] ?? null
 
+  /**
+   * Candle-close chip position — pinned beside the live (newest) candle,
+   * on the current-price line, like the reference screenshots: the chip
+   * sits just right of the live candle's centre, not in a chart corner.
+   * When the live candle is panned off-screen the chip stays visible,
+   * pinned to the right edge of the chart on the same price line.
+   * Recomputed on every render (the live clock re-renders twice a
+   * second, so the countdown ticks and the chip follows the candle).
+   */
+  let mobileCandleCloseX: number | null = null
+  if (mobileChart !== null && lastCandle !== null) {
+    try {
+      mobileCandleCloseX =
+        mobileChart.timeScale().timeToCoordinate(lastCandle.time as UTCTimestamp) ?? null
+    } catch {
+      mobileCandleCloseX = null
+    }
+  }
+  const mobileChartWidth = mobileChartContainerRef.current?.clientWidth ?? null
+  const mobileCandleCloseLeft =
+    mobileCandleCloseX !== null && mobileChartWidth !== null
+      ? Math.max(2, Math.min(mobileCandleCloseX + 10, mobileChartWidth - 78))
+      : null
+
   return (
     <div className="min-h-screen bg-ink-950 text-slate-200 md:flex md:h-dvh md:flex-col md:overflow-hidden">
       {/* ---------- Desktop/tablet top bar (md+) — Quotex-style ----------
-          Hamburger, NK logo + wordmark, bonus banner in the center,
-          bell, balance, Deposit. There is no Withdrawal control anywhere
+          Hamburger, NK logo + wordmark, bell, balance, Deposit.
+          (No bonus banner: the 50% deposit bonus is turned off.) There is no Withdrawal control anywhere
           in the app, so none is added here — Deposit stays a notice
           only, as before. The old Navbar (Home/Trade links, Sign out,
           Back to home) is replaced by this bar: Home is the logo button,
@@ -1851,24 +1874,9 @@ export default function Trade({
             NS <span className="text-accent">Trader</span>
           </span>
         </button>
-        {/* Bonus banner — the same banner as the phone view, shared state. */}
-        {showBonus && (
-          <div className="flex min-w-0 flex-1 items-center justify-center px-2">
-            <div className="flex min-w-0 items-center gap-2 rounded-full bg-gradient-to-r from-up to-emerald-500 px-3 py-1.5 text-xs font-bold whitespace-nowrap text-white">
-              <Rocket className="h-4 w-4 shrink-0" />
-              <span className="min-w-0 truncate">Get a 50% bonus on your deposit!</span>
-              <span className="shrink-0 rounded-full bg-black/25 px-2 py-0.5">50%</span>
-              <button
-                type="button"
-                onClick={() => setShowBonus(false)}
-                aria-label="Dismiss bonus banner"
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md hover:bg-black/20"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+        {/* No deposit-bonus banner here: the 50% bonus is turned off
+            (2026-12-13) — the banner was removed from Trade, phone and
+            desktop alike, not just dismissed. */}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <button
             type="button"
@@ -1958,24 +1966,9 @@ export default function Trade({
           </div>
         </header>
 
-        {/* Green bonus banner */}
-        {showBonus && (
-          <div className="flex shrink-0 items-center gap-2 bg-gradient-to-r from-up to-emerald-500 px-3 py-1.5 text-xs font-bold text-white">
-            <Rocket className="h-4 w-4 shrink-0" />
-            <span className="min-w-0 flex-1 leading-snug">
-              Get a 50% bonus on your deposit!{' '}
-              <span className="rounded-full bg-black/25 px-2 py-0.5 whitespace-nowrap text-xs">50%</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowBonus(false)}
-              aria-label="Dismiss bonus banner"
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-black/20"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
+        {/* No deposit-bonus banner here: the 50% bonus is turned off
+            (2026-12-13) — removed from the phone Trade view, not just
+            dismissed. The chart below takes the freed height. */}
 
         {/* Chart — flex-1: takes all remaining height of the screen */}
         <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -1984,8 +1977,19 @@ export default function Trade({
             className="h-full w-full min-w-0 [touch-action:none]"
             aria-label="Simulated price chart — drag left or right to pan through earlier candles"
           />
-          {/* Candle countdown — time left until the live candle closes */}
-          <span className="absolute top-2 right-2 z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200">
+          {/* Candle countdown — time left until the live candle closes,
+              pinned beside the live candle on the current-price line.
+              Falls back to the right edge (same line) when the live
+              candle is panned off-screen, so it never disappears. */}
+          <span
+            className="absolute z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200"
+            style={
+              mobileCandleCloseLeft !== null && mobilePriceY !== null
+                ? { left: mobileCandleCloseLeft, top: mobilePriceY, transform: 'translateY(-50%)' }
+                : { top: 8, right: 8 }
+            }
+            aria-label={`Candle closes in ${formatCountdown(candleCloseMs)}`}
+          >
             <Clock className="h-3 w-3" /> {formatCountdown(candleCloseMs)}
           </span>
           {/* "Go to live" — appears after panning back through history */}
@@ -2396,55 +2400,10 @@ export default function Trade({
               Sell <ArrowDown className="h-3.5 w-3.5" strokeWidth={2.5} />
             </button>
           </div>
-          {/* Compact open positions */}
-          {openPositions.length > 0 && (
-            <div className="mt-2 rounded-xl border border-white/10 bg-ink-900 p-2">
-              <h2 className="text-xs font-bold text-white">
-                Open positions{' '}
-                <span className="ml-1 rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
-                  {openPositions.length}
-                </span>
-              </h2>
-              {/* Internal scroll only when many positions exist — the
-                  page itself never scrolls on phones. */}
-              <ul className="mt-1.5 max-h-20 space-y-1.5 overflow-y-auto pr-1">
-                {openPositions.map((pos) => {
-                  const live = priceMapRef.current.get(pos.symbol) ?? pos.entryPriceUsd
-                  const winning =
-                    pos.direction === 'UP' ? live > pos.entryPriceUsd : live < pos.entryPriceUsd
-                  const tied = live === pos.entryPriceUsd
-                  return (
-                    <li
-                      key={pos.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-ink-850 px-3 py-2"
-                    >
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-bold text-white">
-                          {pos.symbol} · {pos.direction}
-                        </span>
-                        <span className="block font-mono text-[11px] text-slate-500">
-                          Placed {formatClock(pos.createdAt)} · Expires{' '}
-                          {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-right">
-                        <span className="block font-mono text-base font-bold text-white">
-                          {formatCountdown((pos.expiresAt ?? now) - now)}
-                        </span>
-                        <span
-                          className={`block text-[11px] font-semibold ${
-                            tied ? 'text-slate-300' : winning ? 'text-up' : 'text-down'
-                          }`}
-                        >
-                          {tied ? 'TIE' : winning ? 'WINNING' : 'LOSING'}
-                        </span>
-                      </span>
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
-          )}
+          {/* No trades list below Buy/Sell on phones: open positions and
+              settled trades live behind the chart's briefcase button
+              (Trade history modal), as in the reference screenshots.
+              The desktop/tablet Trades list below Buy/Sell is untouched. */}
         </section>
 
         {/* Bottom navigation — in-flow flex child, not fixed, so the
@@ -3246,6 +3205,8 @@ export default function Trade({
           history={history}
           balanceUsd={balance}
           totalPnlUsd={snapshot?.totalPnlUsd ?? 0}
+          nowMs={now}
+          livePrices={priceMapRef.current}
           onClose={() => setPanel(null)}
         />
       )}

@@ -354,19 +354,62 @@ export function MobileMarketSheet({
 
 /* ------------------------------------------------------------------ */
 /* Trade history modal (replaces the inline history below the chart)   */
+/*                                                                     */
+/* Open trades show a LIVE countdown and live projected P&L (same math */
+/* as the desktop Trades list: winning = stake x payout%, losing =    */
+/* -stake, tie = 0); settled trades show their outcome and final P&L. */
+/* This is what the phone's briefcase button opens — the phone's old   */
+/* "Open positions" strip below Buy/Sell was removed, so the live      */
+/* countdown/P&L must live here or that information would be lost.    */
 /* ------------------------------------------------------------------ */
+
+function formatCountdownMs(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000))
+  const m = Math.floor(total / 60)
+  const s = total % 60
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+/** Live countdown + projected P&L for an OPEN trade, or null when settled. */
+function openTradeLive(
+  t: TradeRecord,
+  nowMs: number,
+  livePrices: Map<string, number> | undefined,
+): { countdownMs: number; projectedPnl: number; winning: boolean; tied: boolean } | null {
+  if (t.status !== 'OPEN') return null
+  const expiryMs =
+    t.expiresAt ?? t.createdAt + (t.durationSeconds ?? 0) * 1000
+  const live = livePrices?.get(t.symbol) ?? t.priceUsd
+  const tied = live === t.priceUsd
+  const winning =
+    t.direction === 'UP' ? live > t.priceUsd : live < t.priceUsd
+  const projectedPnl =
+    tied || t.payoutPercent === undefined
+      ? 0
+      : winning
+        ? (t.amountUsd * t.payoutPercent) / 100
+        : -t.amountUsd
+  return { countdownMs: expiryMs - nowMs, projectedPnl, winning, tied }
+}
 
 export function HistoryModal({
   history,
   balanceUsd,
   totalPnlUsd,
+  nowMs,
+  livePrices,
   onClose,
 }: {
   history: TradeRecord[]
   balanceUsd: number
   totalPnlUsd: number
+  /** Live clock (ms) — drives the OPEN-trade countdowns. Defaults to now. */
+  nowMs?: number
+  /** Live simulated price by pair — drives the OPEN-trade projected P&L. */
+  livePrices?: Map<string, number>
   onClose: () => void
 }) {
+  const clockNow = nowMs ?? Date.now()
   return (
     <Modal title="Trade history" onClose={onClose} wide>
       <p className="mb-4 text-sm text-slate-400">
@@ -387,7 +430,9 @@ export function HistoryModal({
         <>
         {/* Mobile: one card per trade — no horizontal scrolling. */}
         <ul className="space-y-2.5 sm:hidden">
-          {history.map((t) => (
+          {history.map((t) => {
+            const live = openTradeLive(t, clockNow, livePrices)
+            return (
             <li key={t.id} className="rounded-xl border border-white/10 bg-ink-850 p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="min-w-0 truncate text-sm font-bold text-white">{t.symbol}</p>
@@ -420,13 +465,29 @@ export function HistoryModal({
                 {formatUsd(t.amountUsd)}
                 {' · '}
                 <span
-                  className={`font-mono font-semibold ${(t.pnlUsd ?? 0) >= 0 ? 'text-up' : 'text-down'}`}
+                  className={`font-mono font-semibold ${
+                    live
+                      ? live.projectedPnl >= 0
+                        ? 'text-up'
+                        : 'text-down'
+                      : (t.pnlUsd ?? 0) >= 0
+                        ? 'text-up'
+                        : 'text-down'
+                  }`}
                 >
-                  {t.status === 'OPEN'
-                    ? '—'
+                  {live
+                    ? `${live.projectedPnl >= 0 ? '+' : ''}${formatUsd(live.projectedPnl)}`
                     : `${(t.pnlUsd ?? 0) >= 0 ? '+' : ''}${formatUsd(t.pnlUsd ?? 0)}`}
                 </span>
               </p>
+              {live && (
+                <p className="mt-1 font-mono text-[11px] font-bold text-white">
+                  {formatCountdownMs(live.countdownMs)} left ·{' '}
+                  <span className={live.tied ? 'text-slate-300' : live.winning ? 'text-up' : 'text-down'}>
+                    {live.tied ? 'TIE' : live.winning ? 'WINNING' : 'LOSING'}
+                  </span>
+                </p>
+              )}
               <p className="mt-1 font-mono text-[11px] text-slate-500">
                 Placed {formatClock(t.createdAt)} · Expires{' '}
                 {t.expiresAt !== undefined
@@ -440,7 +501,8 @@ export function HistoryModal({
                 {t.exitPriceUsd !== undefined ? t.exitPriceUsd.toFixed(5) : '—'}
               </p>
             </li>
-          ))}
+            )
+          })}
         </ul>
         {/* Tablet/desktop: full table. */}
         <div className="hidden overflow-x-auto sm:block">
@@ -459,7 +521,9 @@ export function HistoryModal({
               </tr>
             </thead>
             <tbody>
-              {history.map((t) => (
+              {history.map((t) => {
+                const live = openTradeLive(t, clockNow, livePrices)
+                return (
                 <tr key={t.id} className="border-b border-white/5 text-slate-300">
                   <td className="py-2.5 pr-3 font-mono text-xs">{formatClock(t.createdAt)}</td>
                   <td className="py-2.5 pr-3 font-mono text-xs">
@@ -489,9 +553,16 @@ export function HistoryModal({
                   </td>
                   <td className="py-2.5 pr-3">
                     {t.status === 'OPEN' ? (
-                      <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-xs font-bold text-amber-300">
-                        OPEN
-                      </span>
+                      <>
+                        <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-xs font-bold text-amber-300">
+                          OPEN
+                        </span>
+                        {live && (
+                          <span className="mt-1 block font-mono text-xs font-bold text-white">
+                            {formatCountdownMs(live.countdownMs)}
+                          </span>
+                        )}
+                      </>
                     ) : t.outcome === 'WIN' ? (
                       <span className="rounded-full bg-up/15 px-2 py-0.5 text-xs font-bold text-up">WIN</span>
                     ) : t.outcome === 'LOSS' ? (
@@ -506,15 +577,22 @@ export function HistoryModal({
                   </td>
                   <td
                     className={`py-2.5 font-mono font-semibold ${
-                      (t.pnlUsd ?? 0) >= 0 ? 'text-up' : 'text-down'
+                      live
+                        ? live.projectedPnl >= 0
+                          ? 'text-up'
+                          : 'text-down'
+                        : (t.pnlUsd ?? 0) >= 0
+                          ? 'text-up'
+                          : 'text-down'
                     }`}
                   >
-                    {t.status === 'OPEN'
-                      ? '—'
+                    {live
+                      ? `${live.projectedPnl >= 0 ? '+' : ''}${formatUsd(live.projectedPnl)}`
                       : `${(t.pnlUsd ?? 0) >= 0 ? '+' : ''}${formatUsd(t.pnlUsd ?? 0)}`}
                   </td>
                 </tr>
-              ))}
+                )
+              })}
             </tbody>
           </table>
         </div>
