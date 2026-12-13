@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { CandlestickChart, LogOut, Menu, X } from 'lucide-react'
+import { LogOut, Menu, X } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import SiteLogo from './SiteLogo'
 
 const LINKS = [
   { label: 'Features', href: '#features' },
@@ -53,9 +54,7 @@ export default function Navbar({
           className="flex shrink-0 items-center gap-2.5"
           aria-label="NK Trader home"
         >
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-ink-950">
-            <CandlestickChart className="h-5 w-5" strokeWidth={2.5} />
-          </span>
+          <SiteLogo className="h-9 w-9 shrink-0 rounded-lg" />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap text-white">
             NK <span className="text-accent">Trader</span>
           </span>

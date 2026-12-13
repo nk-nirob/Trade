@@ -64,9 +64,8 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import { ArrowDown, ArrowUp, Bell, Briefcase, CandlestickChart, ChevronDown, Clock, Ellipsis, GraduationCap, History, LifeBuoy, Minus, Plus, Rocket, RotateCcw, TrendingDown, TrendingUp, Trophy, User, X } from 'lucide-react'
-import Navbar from '../components/Navbar'
-import Footer from '../components/Footer'
+import { ArrowDown, ArrowUp, Bell, Briefcase, CandlestickChart, ChevronDown, Clock, Ellipsis, GraduationCap, History, LifeBuoy, LogOut, Menu, Minus, Plus, Rocket, RotateCcw, TrendingDown, TrendingUp, Trophy, User, X } from 'lucide-react'
+import SiteLogo from '../components/SiteLogo'
 import PairBadges from '../components/PairBadges'
 import {
   AccountModal,
@@ -274,7 +273,8 @@ export default function Trade({
   /** Navigate to the Admin Panel (admin users only; Navbar hides the link otherwise). */
   onGoAdmin?: () => void
 }) {
-  const { user, profile } = useAuth()
+  const { user, profile, signOut } = useAuth()
+  const isAdmin = profile?.role === 'admin'
   /**
    * The engine runs under the signed-in user's real Firebase uid with
    * Firestore-backed persistence. App.tsx only renders Trade when a
@@ -321,6 +321,8 @@ export default function Trade({
   }, [])
   /** Which sidebar panel/modal is open (null = the Trade view itself). */
   const [panel, setPanel] = useState<TradePanelId | null>(null)
+  /** Desktop/tablet: the hamburger in the top bar collapses the left sidebar. */
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true)
   /** Local demo-account creation date, kept on this device for the Account panel. */
   const [accountCreatedAt] = useState(() => {
     try {
@@ -1829,10 +1831,106 @@ export default function Trade({
   const mobileFirstMark = mobileMarks[0] ?? null
 
   return (
-    <div className="min-h-screen bg-ink-950 text-slate-200">
-      <div className="hidden md:block">
-        <Navbar page="trade" onGoHome={onGoHome} onGoTrade={() => window.scrollTo({ top: 0 })} onGoAdmin={onGoAdmin} />
-      </div>
+    <div className="min-h-screen bg-ink-950 text-slate-200 md:flex md:h-dvh md:flex-col md:overflow-hidden">
+      {/* ---------- Desktop/tablet top bar (md+) — Quotex-style ----------
+          Hamburger, NK logo + wordmark, bonus banner in the center,
+          bell, balance, Deposit. There is no Withdrawal control anywhere
+          in the app, so none is added here — Deposit stays a notice
+          only, as before. The old Navbar (Home/Trade links, Sign out,
+          Back to home) is replaced by this bar: Home is the logo button,
+          Admin (admins only) and Sign out sit beside Deposit. */}
+      <header className="hidden shrink-0 items-center gap-2 border-b border-white/10 bg-ink-950 px-3 py-2 md:flex">
+        <button
+          type="button"
+          onClick={() => setDesktopSidebarOpen((v) => !v)}
+          aria-label="Toggle sidebar"
+          aria-expanded={desktopSidebarOpen}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-200 hover:bg-white/5"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+        <button
+          type="button"
+          onClick={onGoHome}
+          className="flex shrink-0 items-center gap-2"
+          aria-label="NK Trader home"
+        >
+          <SiteLogo className="h-8 w-8" />
+          <span className="text-lg font-bold tracking-tight whitespace-nowrap text-white">
+            NK <span className="text-accent">Trader</span>
+          </span>
+        </button>
+        {/* Bonus banner — the same banner as the phone view, shared state. */}
+        {showBonus && (
+          <div className="flex min-w-0 flex-1 items-center justify-center px-2">
+            <div className="flex min-w-0 items-center gap-2 rounded-full bg-gradient-to-r from-up to-emerald-500 px-3 py-1.5 text-xs font-bold whitespace-nowrap text-white">
+              <Rocket className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 truncate">Get a 50% bonus on your deposit!</span>
+              <span className="shrink-0 rounded-full bg-black/25 px-2 py-0.5">50%</span>
+              <button
+                type="button"
+                onClick={() => setShowBonus(false)}
+                aria-label="Dismiss bonus banner"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md hover:bg-black/20"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPanel('history')}
+            aria-label="Notifications — open trade history"
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/5"
+          >
+            <Bell className="h-5 w-5" />
+            {openPositions.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-down px-1 text-[10px] font-bold text-white">
+                {openPositions.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanel('account')}
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 hover:bg-white/5"
+            aria-label="Account"
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-slate-200">
+              <GraduationCap className="h-5 w-5" />
+            </span>
+            <span className="font-mono text-sm font-bold whitespace-nowrap text-white">{formatUsd(balance)}</span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+          </button>
+          {isAdmin && onGoAdmin && (
+            <button
+              type="button"
+              onClick={onGoAdmin}
+              className="rounded-lg border border-white/15 px-3 py-1.5 text-sm font-semibold whitespace-nowrap text-white hover:border-white/30"
+            >
+              Admin
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            aria-label="Sign out"
+            title="Sign out"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-white/5"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowDepositNotice(true)}
+            className="rounded-lg bg-up px-3.5 py-2 text-sm font-bold whitespace-nowrap text-white transition-opacity hover:opacity-90"
+          >
+            Deposit
+          </button>
+        </div>
+      </header>
 
       {/* ---------- Mobile portrait layout (under md) ----------
           Full-screen Quotex-style view: exactly one screen high
@@ -2474,35 +2572,6 @@ export default function Trade({
           </div>
         </nav>
 
-        {/* Deposit demo notice */}
-        {showDepositNotice && (
-          <div
-            className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Deposit"
-            onClick={() => setShowDepositNotice(false)}
-          >
-            <div
-              className="w-full max-w-lg rounded-t-2xl border border-white/10 bg-ink-900 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <h3 className="text-lg font-bold text-white">Deposit</h3>
-              <p className="mt-2 text-sm leading-relaxed text-slate-400">
-                Deposits are not available yet. Your balance is practice money — no real
-                money is involved.
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowDepositNotice(false)}
-                className="mt-4 w-full rounded-xl bg-up px-4 py-2.5 text-sm font-bold text-white"
-              >
-                Got it
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* All-markets bottom sheet */}
         {mobileMarketOpen && (
           <MobileMarketSheet
@@ -2515,40 +2584,20 @@ export default function Trade({
         )}
       </div>
 
-      <div className="mx-auto hidden max-w-7xl md:flex">
-        <TradeSidebar activePanel={panel} onSelect={selectSidebar} />
-        <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
-        {/* Live clock + balance */}
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-400">
-              <Clock className="h-4 w-4" />
-              <span className="font-mono font-semibold text-white">{formatClock(now)}</span>
-            </span>
-            <span className="whitespace-nowrap text-slate-400">
-              Balance{' '}
-              <span className="font-mono text-base font-bold text-white">{formatUsd(balance)}</span>
-            </span>
-            <button
-              type="button"
-              onClick={resetDemo}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:border-white/30"
-            >
-              <RotateCcw className="h-3.5 w-3.5" /> Reset account
-            </button>
-            {/* Mobile: the sidebar lives behind this More menu. */}
-            <button
-              type="button"
-              onClick={() => setPanel('more')}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:border-white/30 lg:hidden"
-            >
-              <Ellipsis className="h-3.5 w-3.5" /> More
-            </button>
-          </div>
-        </div>
-
+      {/* ---------- Desktop/tablet layout (md+) — full-screen, Quotex-style ----------
+          100dvh, no page scroll: the top bar (above) + pair tabs row, then
+          the left sidebar beside a chart column (flex-1, chart fills all
+          remaining space) and a fixed-width right trade panel. Only the
+          Trades list inside the right panel scrolls. The old clock +
+          balance row is gone — balance lives in the top bar, the clock
+          in the chart legend — and Reset account moved to the bottom of
+          the right panel; the old "More" button is covered by the
+          sidebar's More item, visible from 768px up. */}
+      <div className="hidden min-h-0 flex-1 md:flex">
+        {desktopSidebarOpen && <TradeSidebar activePanel={panel} onSelect={selectSidebar} />}
+        <div className="flex min-w-0 flex-1 flex-col">
         {/* Pair selector: + adds a market, the X on a tab removes it any time. */}
-        <div className="mb-5 flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Active markets">
+        <div className="flex shrink-0 gap-2 overflow-x-auto border-b border-white/10 px-3 py-2" role="tablist" aria-label="Active markets">
           <button
             type="button"
             onClick={() => setPanel('market')}
@@ -2565,7 +2614,7 @@ export default function Trade({
               aria-selected={pair?.symbol === p.symbol}
               className={`flex shrink-0 items-center gap-2 rounded-xl border py-2 pr-2 pl-4 transition-colors ${
                 pair?.symbol === p.symbol
-                  ? 'border-accent/60 bg-accent/10'
+                  ? 'border-white/25 bg-ink-800'
                   : 'border-white/10 bg-ink-900 hover:border-white/25'
               }`}
             >
@@ -2601,7 +2650,7 @@ export default function Trade({
         </div>
 
         {pair === null ? (
-          <section className="rounded-2xl border border-dashed border-white/20 bg-ink-900 p-8 text-center sm:p-12">
+          <section className="m-4 flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-white/20 bg-ink-900 p-8 text-center sm:p-12">
             <h2 className="text-xl font-bold text-white">No markets added</h2>
             <p className="mx-auto mt-2 max-w-md text-sm text-slate-400">
               You removed all your markets. Tap + below to add a market and start trading again.
@@ -2616,11 +2665,11 @@ export default function Trade({
             </button>
           </section>
         ) : (
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-          {/* Chart + open positions */}
-          <div className="min-w-0">
-            <section className="min-w-0 rounded-2xl border border-white/10 bg-ink-900 p-4 sm:p-5">
-              <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+        <div className="flex min-h-0 flex-1">
+          {/* Chart column — fills all remaining space */}
+          <main className="flex min-w-0 flex-1 flex-col p-3">
+            <section className="flex min-h-0 flex-1 flex-col">
+              <div className="mb-2 flex flex-wrap items-end justify-between gap-3">
                 <div className="min-w-0">
                   <h1 className="truncate text-xl font-bold text-white">{pair.symbol}</h1>
                   <p className="mt-0.5 text-xs text-slate-500">
@@ -2644,7 +2693,7 @@ export default function Trade({
                 </div>
               </div>
               {/* Timeframe selector */}
-              <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Chart timeframe">
+              <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Chart timeframe">
                 {CHART_TIMEFRAMES.map((t) => (
                   <button
                     key={t.seconds}
@@ -2662,7 +2711,7 @@ export default function Trade({
                 ))}
               </div>
               {/* Chart-type selector */}
-              <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Chart type">
+              <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Chart type">
                 {CHART_TYPES.map((t) => (
                   <button
                     key={t}
@@ -2696,10 +2745,10 @@ export default function Trade({
                   <>Loading simulated candles…</>
                 )}
               </p>
-              <div className="relative">
+              <div className="relative min-h-0 flex-1">
                 <div
                   ref={chartContainerRef}
-                  className="h-[300px] w-full min-w-0 overflow-hidden sm:h-[380px] lg:h-[420px]"
+                  className="h-full w-full min-w-0 overflow-hidden"
                   aria-label="Simulated price chart"
                 />
                 {/* Candle countdown — time left until the live candle closes */}
@@ -2775,26 +2824,26 @@ export default function Trade({
                     </div>
                   )}
               </div>
-              <p className="mt-3 text-xs text-slate-500">
+              <p className="mt-2 shrink-0 text-xs text-slate-500">
                 Candles: {timeframeLabel} each · Chart: {chartType} · Green = price up, red = price
                 down · Simulated data only.
               </p>
             </section>
 
-            {/* Open positions */}
-            <section className="mt-5 rounded-2xl border border-white/10 bg-ink-900 p-4 sm:p-5">
+            {/* Open positions — only while one is open: a short strip
+                under the chart with its own scroll, so the chart keeps
+                all remaining height when nothing is open. (The "No open
+                positions" empty text is dropped here — the Trades list
+                in the right panel already says "No trades yet".) */}
+            {openPositions.length > 0 && (
+            <section className="mt-3 max-h-44 shrink-0 overflow-y-auto rounded-2xl border border-white/10 bg-ink-900 p-4">
               <h2 className="text-lg font-bold text-white">
                 Open positions{' '}
                 <span className="ml-1 rounded-full bg-white/10 px-2 py-0.5 text-xs font-semibold text-slate-300">
                   {openPositions.length}
                 </span>
               </h2>
-              {openPositions.length === 0 ? (
-                <p className="mt-3 text-sm text-slate-400">
-                  No open positions. Place an UP or DOWN trade — it will appear here with a live countdown.
-                </p>
-              ) : (
-                <ul className="mt-4 space-y-3">
+              <ul className="mt-4 space-y-3">
                   {openPositions.map((pos) => {
                     const live = priceMapRef.current.get(pos.symbol) ?? pos.entryPriceUsd
                     const winning =
@@ -2864,12 +2913,15 @@ export default function Trade({
                     )
                   })}
                 </ul>
-              )}
             </section>
-          </div>
+            )}
+          </main>
 
-          {/* Trade panel */}
-          <aside className="h-fit rounded-2xl border border-white/10 bg-ink-900 p-4 sm:p-5 lg:sticky lg:top-24">
+          {/* Trade panel — fixed width, full height, own column. It
+              scrolls as a whole only on short screens (the Trades list
+              keeps a 160px minimum and its own scroll); at normal
+              heights the list alone scrolls and the panel never does. */}
+          <aside className="flex min-h-0 w-[320px] shrink-0 flex-col overflow-y-auto border-l border-white/10 bg-ink-900 p-4 xl:w-[340px]">
             <h2 className="text-lg font-bold text-white">Place a trade</h2>
             <p className="mt-1 text-xs text-slate-500">
               Fixed-time trade: at expiry the simulated price decides win or loss.
@@ -2930,9 +2982,9 @@ export default function Trade({
                 duration box is replaced by the Local time box (current
                 local time as HH:MM with a dropdown arrow); the duration
                 box and chips row return when Local time is OFF. */}
-            <div className="mt-5">
+            <div className="mt-4">
               {renderControlBox({
-                compact: false,
+                compact: true,
                 label: 'Time',
                 value: localTimeEnabled
                   ? autoHighlightMs !== null
@@ -3007,9 +3059,9 @@ export default function Trade({
               )}
             </div>
 
-            <div className="mt-5">
+            <div className="mt-4">
               {renderControlBox({
-                compact: false,
+                compact: true,
                 label: 'Investment (USD)',
                 labelHtmlFor: 'amount',
                 labelExtra:
@@ -3034,7 +3086,7 @@ export default function Trade({
                       setError(null)
                     }}
                     aria-label="Investment amount in USD"
-                    className="h-full w-full min-w-0 bg-transparent text-center font-mono text-lg font-bold text-white outline-none"
+                    className="h-full w-full min-w-0 bg-transparent text-center font-mono text-xs font-bold text-white outline-none"
                   />
                 ),
                 onMinus: stepAmountDown,
@@ -3081,7 +3133,7 @@ export default function Trade({
               </p>
             </div>
 
-            <div className="mt-5 rounded-xl border border-white/10 bg-ink-850 px-4 py-3 text-sm">
+            <div className="mt-4 rounded-xl border border-white/10 bg-ink-850 px-4 py-3 text-sm">
               <div className="flex justify-between">
                 <span className="text-slate-400">Payout ({pair.payoutPercent}%)</span>
                 <span className="font-mono font-bold text-white">
@@ -3100,7 +3152,7 @@ export default function Trade({
               </p>
             )}
 
-            <div className="mt-5 grid grid-cols-2 gap-3">
+            <div className="mt-4 grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => void placeTrade('UP')}
@@ -3116,16 +3168,13 @@ export default function Trade({
                 Sell <ArrowDown className="h-5 w-5" strokeWidth={2.5} />
               </button>
             </div>
-            <p className="mt-3 text-center text-xs text-slate-500">
-              Buy = price goes UP · Sell = price goes DOWN by expiry
-            </p>
 
             {/* Trades — visible right below Buy/Sell on desktop/tablet,
                 Quotex-style: flags, pair, live countdown (open trades)
                 or outcome (settled), amount and P&L in green/red.
                 Newest first; scrolls when the list grows. The
                 History button/drawer below stays as well. */}
-            <section aria-label="Trade history" className="mt-5 border-t border-white/10 pt-4">
+            <section aria-label="Trade history" className="mt-4 flex min-h-40 flex-1 flex-col border-t border-white/10 pt-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-2 text-sm font-bold text-white">
                   Trades
@@ -3142,7 +3191,7 @@ export default function Trade({
                   No trades yet. Your trades will appear here with a live countdown while open.
                 </p>
               ) : (
-                <ul className="mt-3 max-h-80 space-y-2 overflow-y-auto pr-1">
+                <ul className="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
                   {history.map((t) => {
                     const isOpen = t.status === 'OPEN'
                     const live = priceMapRef.current.get(t.symbol) ?? t.priceUsd
@@ -3212,7 +3261,7 @@ export default function Trade({
             </section>
 
             {/* Stats */}
-            <div className="mt-5 grid grid-cols-2 gap-2 border-t border-white/10 pt-4 text-sm">
+            <div className="mt-4 grid shrink-0 grid-cols-2 gap-2 border-t border-white/10 pt-3 text-sm">
               <div className="rounded-lg bg-ink-850 px-3 py-2">
                 <p className="text-xs text-slate-500">Total trades</p>
                 <p className="font-mono font-bold text-white">{snapshot?.totalTrades ?? 0}</p>
@@ -3243,6 +3292,15 @@ export default function Trade({
               </div>
             </div>
 
+            {/* Reset account — moved here from the old clock/balance row. */}
+            <button
+              type="button"
+              onClick={resetDemo}
+              className="mt-3 inline-flex w-full shrink-0 items-center justify-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs font-semibold text-slate-300 hover:border-white/30"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset account
+            </button>
+
             {/* Trade history opens as a modal — not shown inline any more. */}
             <button
               type="button"
@@ -3254,7 +3312,7 @@ export default function Trade({
           </aside>
         </div>
         )}
-      </main>
+        </div>
       </div>
 
       {/* Sidebar panels / modals */}
@@ -3304,9 +3362,36 @@ export default function Trade({
         />
       )}
 
-      <div className="hidden md:block">
-        <Footer />
-      </div>
+      {/* Deposit demo notice — shared by phone and desktop (was inside
+          the phone-only container, so the desktop Deposit button had no
+          modal; same markup, now rendered for both). */}
+      {showDepositNotice && (
+        <div
+          className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Deposit"
+          onClick={() => setShowDepositNotice(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-t-2xl border border-white/10 bg-ink-900 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-bold text-white">Deposit</h3>
+            <p className="mt-2 text-sm leading-relaxed text-slate-400">
+              Deposits are not available yet. Your balance is practice money — no real
+              money is involved.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowDepositNotice(false)}
+              className="mt-4 w-full rounded-xl bg-up px-4 py-2.5 text-sm font-bold text-white"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -5,6 +5,7 @@ import SignIn from './pages/SignIn'
 import SignUp from './pages/SignUp'
 import Admin from './pages/Admin'
 import { AuthProvider, useAuth } from './context/AuthContext'
+import SiteLogo from './components/SiteLogo'
 import { startPresence, stopPresence } from './services/presence'
 import { startNkbScheduler, stopNkbScheduler } from './services/nkbScheduler'
 import type { OtcPair } from './types'
@@ -68,7 +69,8 @@ function AppContent() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-ink-950">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-ink-950">
+        <SiteLogo className="h-16 w-16 rounded-2xl" />
         <p className="text-sm font-semibold text-slate-400">Loading NK Trader…</p>
       </div>
     )

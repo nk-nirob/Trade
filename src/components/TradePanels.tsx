@@ -2,7 +2,8 @@
  * Trade page side panels (Quotex-style left sidebar + modals).
  *
  * - Left sidebar rail (desktop): Trade, History, Support, Account,
- *   Leaderboard, Market, More. On mobile the Trade page shows a "More"
+ *   Leaderboard, Market, More, plus Help at the bottom (same destination
+ *   as Support). On mobile the Trade page shows a "More"
  *   button that opens the same options.
  * - Trade History is NOT rendered inline below the Trade view any more —
  *   it opens as a modal from the sidebar or the trade panel.
@@ -17,6 +18,7 @@ import {
   CandlestickChart,
   ChevronRight,
   Ellipsis,
+  HelpCircle,
   History,
   LifeBuoy,
   Plus,
@@ -121,7 +123,7 @@ export function TradeSidebar({
 }) {
   return (
     <aside
-      className="sticky top-16 hidden h-[calc(100vh-4rem)] w-[92px] shrink-0 flex-col items-stretch gap-1 overflow-y-auto border-r border-white/10 py-3 pr-2 md:flex"
+      className="hidden h-full w-[92px] shrink-0 flex-col items-stretch gap-1 overflow-y-auto border-r border-white/10 py-3 pr-2 md:flex"
       aria-label="Trade sidebar"
     >
       {SIDEBAR_ITEMS.map((item) => {
@@ -145,9 +147,26 @@ export function TradeSidebar({
           </button>
         )
       })}
-      <p className="mt-auto px-1 pt-4 text-center text-[10px] leading-tight text-slate-600">
-        Simulated data only
-      </p>
+      <div className="mt-auto flex flex-col gap-1 pt-4">
+        <p className="px-1 text-center text-[10px] leading-tight text-slate-600">
+          Simulated data only
+        </p>
+        {/* Help — same destination as Support, shown at the bottom of
+            the rail like the Quotex reference (green Help button). */}
+        <button
+          type="button"
+          onClick={() => onSelect('support')}
+          aria-current={activePanel === 'support' ? 'page' : undefined}
+          className={`flex flex-col items-center gap-1.5 rounded-xl px-1 py-2.5 text-[11px] font-semibold transition-colors ${
+            activePanel === 'support'
+              ? 'bg-accent/15 text-accent'
+              : 'bg-up/15 text-up hover:bg-up/25'
+          }`}
+        >
+          <HelpCircle className="h-5 w-5" />
+          Help
+        </button>
+      </div>
     </aside>
   )
 }

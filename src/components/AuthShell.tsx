@@ -3,7 +3,7 @@
  * style as the rest of NK Trader: dark background, centred card,
  * accent button, no emoji.
  */
-import { CandlestickChart } from 'lucide-react'
+import SiteLogo from './SiteLogo'
 import type { ReactNode } from 'react'
 
 export const authInputClassName =
@@ -35,9 +35,7 @@ export function AuthShell({
           className="flex items-center gap-2.5"
           aria-label="NK Trader home"
         >
-          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-ink-950">
-            <CandlestickChart className="h-5 w-5" strokeWidth={2.5} />
-          </span>
+          <SiteLogo className="h-9 w-9 rounded-lg" />
           <span className="text-lg font-bold tracking-tight text-white">
             NK <span className="text-accent">Trader</span>
           </span>

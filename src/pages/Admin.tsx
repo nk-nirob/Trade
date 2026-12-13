@@ -34,6 +34,7 @@ import {
   type UserStats,
 } from '../services/admin'
 import AuditLog from '../components/admin/AuditLog'
+import BrandingControls from '../components/admin/BrandingControls'
 import NkbControls from '../components/admin/NkbControls'
 import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
@@ -318,6 +319,17 @@ export default function Admin({
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <section className="mt-8">
+        <h2 className="text-lg font-bold text-white">Branding</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          Change the site logo shown in the header, on the Sign In / Sign Up
+          pages, and on the loading screen.
+        </p>
+        <div className="mt-3">
+          <BrandingControls />
         </div>
       </section>
 

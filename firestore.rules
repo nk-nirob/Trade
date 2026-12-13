@@ -41,6 +41,7 @@ rules_version = '2';
 //  markets/nkb/events/{id}       — scheduled NKB UP/DOWN events
 //  markets/nkb/executions/{id}    — NKB event execution records
 //  markets/config                — market configuration
+//  settings/branding             — site logo override (logoUrl); admin-write, signed-in read
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -258,6 +259,16 @@ service cloud.firestore {
     }
 
     match /markets/config {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---- Site branding --------------------------------------------
+    // Logo override for the whole site (see `src/services/branding.ts`
+    // and the Admin Panel Branding section). Any signed-in user may
+    // read it (every logo on the site subscribes to it); only admins
+    // may write it.
+    match /settings/branding {
       allow read: if isSignedIn();
       allow write: if isAdmin();
     }
