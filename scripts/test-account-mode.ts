@@ -25,6 +25,10 @@
  *   5. setBalance (demo editor) only ever touches the demo balance.
  *   6. resetDemo restores the demo starting balance and returns the
  *      real balance to the last adopted admin grant.
+ *   9. One-time $10,000 top-up on load: a stored $0 demo balance with
+ *      zero positions and zero history becomes $10,000 (and
+ *      resetDemo then restores $10,000); a stored $0 balance WITH
+ *      history is never touched.
  *
  * No localStorage: the engine runs on an in-memory persistence, so
  * this runs on plain node.
@@ -64,7 +68,7 @@ class MemoryPersistence implements AccountPersistence {
   }
 }
 
-const BLOCKED_ZERO = 'Real balance $0.00 — Real a trad kora jabe na, dollar nai'
+const BLOCKED_ZERO = 'Real balance $0.00 — You cannot trade in Real account. Insufficient balance.'
 const priceAt = (price: number) => (_symbol: string) => price
 
 async function main(): Promise<void> {
@@ -121,7 +125,7 @@ async function main(): Promise<void> {
   } catch (err) {
     assert(
       err instanceof Error &&
-        err.message === 'Real balance $4.00 — Real a trad kora jabe na, dollar nai',
+        err.message === 'Real balance $4.00 — You cannot trade in Real account. Insufficient balance.',
       'NKB blocks below its $5 minimum with the actual balance in the message',
     )
   }
@@ -223,6 +227,57 @@ async function main(): Promise<void> {
   assertClose(snap.realBalanceUsd, 150, 'reset returns real to the adopted grant')
   assert(snap.history.length === 0, 'reset clears history')
   assert(snap.openPositions.length === 0, 'reset clears open positions')
+
+  // 9. One-time $10,000 top-up for pre-existing $0 demo accounts:
+  // a stored $0 balance with no positions and no history loads as
+  // $10,000 and persists it (resetDemo then restores $10,000 too).
+  const legacyPersistence = new MemoryPersistence()
+  legacyPersistence.saveAccount({
+    version: 1,
+    userId: 'legacy-user',
+    balanceUsd: 0,
+    demoBalanceUsd: 0,
+    positions: [],
+    history: [],
+    startingBalanceUsd: 0,
+    updatedAt: 1,
+  })
+  const legacy = new TradeEngine('legacy-user', legacyPersistence, 10_000)
+  snap = await legacy.getSnapshot()
+  assertClose(snap.demoBalanceUsd, 10_000, 'legacy $0 demo with no trades tops up to $10,000')
+  legacy.resetDemo()
+  snap = await legacy.getSnapshot()
+  assertClose(snap.demoBalanceUsd, 10_000, 'legacy top-up persists: reset restores $10,000')
+  // ...but a stored $0 balance WITH trade history is never touched.
+  const tradedPersistence = new MemoryPersistence()
+  tradedPersistence.saveAccount({
+    version: 1,
+    userId: 'traded-user',
+    balanceUsd: 0,
+    demoBalanceUsd: 0,
+    positions: [],
+    history: [
+      {
+        id: 't1',
+        userId: 'traded-user',
+        symbol: 'USD/BDT (OTC)',
+        side: 'BUY',
+        direction: 'UP',
+        amountUsd: 10,
+        priceUsd: 122.5,
+        status: 'CLOSED',
+        pnlUsd: -10,
+        createdAt: 1,
+        outcome: 'LOSS',
+      },
+    ],
+    startingBalanceUsd: 0,
+    updatedAt: 1,
+  })
+  const traded = new TradeEngine('traded-user', tradedPersistence, 10_000)
+  snap = await traded.getSnapshot()
+  assertClose(snap.demoBalanceUsd, 0, '$0 demo WITH history is never topped up')
+  assert(snap.history.length === 1, 'traded history is kept')
 
   if (failures > 0) {
     console.error(`\n${failures} account-mode test(s) failed.`)

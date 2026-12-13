@@ -9,15 +9,20 @@
  *   a page refresh and follow the user across devices.
  *
  * Balance rules (demo / play money):
- * - Registered users start with $0.00 — no signup grant; a real balance
+ * - Every account — registered or anonymous guest — starts with a
+ *   $10,000.00 demo balance (`REGISTERED_STARTING_BALANCE_USD` /
+ *   `ANONYMOUS_DEMO_BALANCE_USD`, both $10,000); a real balance
  *   comes only after a deposit (not built yet).
- * - Anonymous guests start with $10,000.00 (`ANONYMOUS_DEMO_BALANCE_USD`)
- *   and can edit that demo balance again and again from the Account panel.
+ * - Pre-existing accounts created when registered users started at
+ *   $0 demo get a one-time top-up to $10,000 on load — but ONLY when
+ *   the stored demo balance is exactly $0 AND there are zero open
+ *   positions AND zero history records (see `load()`): an account
+ *   that traded, or whose balance moved off $0, is never touched.
  * - The starting balance for this user is set at construction (default
- *   $0, the registered rule) and, once a trading account has been
+ *   $10,000) and, once a trading account has been
  *   seeded, is read back from the persisted account's `startingBalanceUsd`
- *   — so `resetDemo()` restores $0 for registered users and $10,000 for
- *   anonymous guests, never a hardcoded $1,000.
+ *   — so `resetDemo()` restores $10,000 for every user,
+ *   never a hardcoded $1,000.
  * - TWO balances: the engine holds a demo balance AND a real balance.
  *   The active account mode ('demo' | 'real', owned by the Trade page
  *   and persisted per user in localStorage) selects which balance a
@@ -56,7 +61,7 @@ import { MIN_TRADE_USD, type BinarySettlement } from './TradingService'
 import { OTC_PAIRS } from './otcPairs'
 import { formatUsd } from '../lib/format'
 
-/** Bounds for the anonymous demo-balance editor ($0–$100,000). */
+/** Bounds for the demo-balance editor ($0–$100,000). */
 export const DEMO_BALANCE_MIN_USD = 0
 export const DEMO_BALANCE_MAX_USD = 100_000
 
@@ -64,10 +69,11 @@ export const DEMO_BALANCE_MAX_USD = 100_000
  * Exact message shown in the trade panel (desktop + phone) when Real
  * trading is blocked because the real balance is below the pair's
  * minimum trade. `balanceUsd` is the actual real balance, formatted
- * in place of $0.00.
+ * in place of $0.00. English only (2026-12-13): no Bangla/Banglish
+ * in any UI text.
  */
 export function realBlockedMessage(realBalanceUsd: number): string {
-  return `Real balance ${formatUsd(realBalanceUsd)} — Real a trad kora jabe na, dollar nai`
+  return `Real balance ${formatUsd(realBalanceUsd)} — You cannot trade in Real account. Insufficient balance.`
 }
 
 export interface TradeSnapshot {
@@ -186,6 +192,28 @@ export class TradeEngine {
     }
     this.activePairSymbols = saved.activePairSymbols ?? null
     this.trading.restore({ positions: saved.positions, history: saved.history })
+    /**
+     * One-time $10,000 seeding for pre-existing $0 demo accounts
+     * (2026-12-13): accounts created when registered users started at
+     * $0 demo, with no trades and no prior demo-balance edit, get
+     * $10,000 once. The guard is real stored state — demo balance
+     * exactly $0 AND zero open positions AND zero history records —
+     * so an account that traded (history/positions non-empty) or
+     * whose balance moved off $0 is never touched. The new balance
+     * AND the starting balance are persisted immediately, so the
+     * top-up never re-fires and `resetDemo()` restores $10,000.
+     * This also covers a server state adopted later by hydrate():
+     * hydrate calls `load()` again after replacing the mirror.
+     */
+    if (
+      this.demoBalanceUsd === 0 &&
+      saved.positions.length === 0 &&
+      saved.history.length === 0
+    ) {
+      this.demoBalanceUsd = REGISTERED_STARTING_BALANCE_USD
+      this.startingBalanceUsd = REGISTERED_STARTING_BALANCE_USD
+      this.persist()
+    }
   }
 
   private persist(): void {
@@ -394,8 +422,8 @@ export class TradeEngine {
     return settled
   }
 
-  /** Reset the demo account to this user's fresh starting balance ($0 for
-   * registered users, $10,000 for anonymous guests) and clear open
+  /** Reset the demo account to this user's fresh starting balance ($10,000
+   * for every user) and clear open
    * positions and history. This is a testing aid, not a grant. The
    * real balance returns to the last admin-granted profile value (so
    * a reset never creates or destroys admin dollars — it only clears
@@ -410,8 +438,8 @@ export class TradeEngine {
   }
 
   /**
-   * Set the DEMO balance directly — used by the anonymous demo-balance
-   * editor (guests may change their $10,000 demo balance again and
+   * Set the DEMO balance directly — used by the demo-balance editor
+   * (any user may change their $10,000 demo balance again and
    * again). Only ever touches the demo balance: the real balance is
    * admin-only and is never changed here. Validates $0–$100,000 and
    * throws a user-facing message otherwise. Persists and notifies

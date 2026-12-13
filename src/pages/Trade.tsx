@@ -25,8 +25,7 @@
  *   NEXT candle's close. Entry is always immediate, never deferred.
  *   With the switch off, trades enter immediately and expire exactly
  *   `durationSeconds` after placement, as before.
- * - Rules: registered accounts start at $0 and anonymous guests start
- *   with a $10,000 practice balance, minimum
+ * - Rules: every account starts with a $10,000 demo balance, minimum
  *   trade $0.40, maximum trade $3,000.00, unlimited number of trades.
  *   Demo / Real switching: the Account panel switches the active
  *   account (Demo row / Real row); the top bar shows the active mode
@@ -554,7 +553,7 @@ export default function Trade({
    * to that uid (see the effect below) — otherwise admin balance
    * adjustments (which target the Firebase uid) would never reach the
    * live session, and a guest who signs up would keep trading on the
-   * local-guest account instead of the registered $0 account.
+   * local-guest account instead of the registered $10,000 account.
    */
   const [persistence] = useState(() => new FirestoreAccountPersistence())
   const [engine, setEngine] = useState(() => new TradeEngine(user?.uid ?? '', persistence))
@@ -584,7 +583,7 @@ export default function Trade({
    * registered → guest on sign-out), the engine is rebuilt for the
    * new uid so trading, persistence and admin adjustments all target
    * the same account. The new account is seeded synchronously first
-   * (mirror-only, never overwriting — registered $0, guest $10,000)
+   * (mirror-only, never overwriting — every user $10,000)
    * so the fresh engine loads the right starting balance; the
    * Firestore hydrate effect below still adopts a newer server state
    * afterwards. Trades placed in the brief window before Firebase

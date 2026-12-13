@@ -11,17 +11,16 @@
  * yet, so a duplicate or incomplete profile can never be created —
  * even if sign-up is retried or the page is closed mid-registration.
  *
- * Balance rules (user corrections, 2026-12-13 — override the old
- * $1,000 grant):
- * - Registered users get NO dollars on sign-up: `demoBalanceUsd: 0`.
+ * Balance rules (2026-12-13 — every account starts at $10,000 demo):
+ * - Registered users start with a $10,000 demo balance on sign-up.
  *   A real balance comes only after a deposit (not built yet).
  * - Anonymous guests need no sign-up: they sign in with Firebase
  *   Anonymous Auth and get a $10,000 demo balance (`isAnonymous: true`).
  * - Signing up while anonymous UPGRADES the account with
  *   `linkWithCredential`, so the uid — and the guest's trading data —
  *   is preserved; the linked profile is then reset to registered
- *   (`isAnonymous: false`, `demoBalanceUsd: 0`) with a fresh $0
- *   trading state.
+ *   (`isAnonymous: false`, `demoBalanceUsd: 10,000`) with a fresh
+ *   $10,000 trading state.
  *
  * NOTE: Email/Password AND Anonymous sign-in must be enabled in the
  * Firebase console (Authentication → Sign-in method) for these calls
@@ -99,7 +98,8 @@ function toUserProfile(uid: string, data: DocumentData): UserProfile {
         : typeof createdAt?.toMillis === 'function'
           ? createdAt.toMillis()
           : 0,
-    // Missing field = $0 (registered rule): never invent a grant.
+    // Missing field = $10,000 (every account starts at $10,000 demo):
+    // never invent a different grant.
     demoBalanceUsd:
       typeof data.demoBalanceUsd === 'number'
         ? data.demoBalanceUsd
@@ -126,15 +126,15 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
 /**
  * Create the Firestore profile for a newly REGISTERED user — inside a
  * transaction, only when `users/{uid}` does not exist yet. New
- * registered users get demoBalanceUsd 0 (no signup grant) and the
- * `user` role. Safe to call on every sign-in: existing profiles are
- * left untouched, except for one upgrade case below.
+ * registered users get demoBalanceUsd 10,000 (every account starts at
+ * $10,000 demo) and the `user` role. Safe to call on every sign-in:
+ * existing profiles are left untouched, except for one upgrade case below.
  *
  * Upgrade case: an anonymous guest who just linked an email/password
  * credential still has a guest profile (`isAnonymous: true`). When the
  * Firebase user is no longer anonymous, the profile is converted to a
  * registered one in the same transaction: `isAnonymous: false`,
- * `demoBalanceUsd: 0`, email/displayName taken from the linked account.
+ * `demoBalanceUsd: 10,000`, email/displayName taken from the linked account.
  */
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   const { db } = getFirebase()
@@ -231,7 +231,7 @@ export async function signInAnonymouslyUser(): Promise<User> {
   return cred.user
 }
 
-/** Register a fresh email/password account and create its profile ($0). */
+/** Register a fresh email/password account and create its profile ($10,000 demo). */
 async function createFreshEmailAccount(
   email: string,
   password: string,
@@ -247,20 +247,20 @@ async function createFreshEmailAccount(
 }
 
 /**
- * Register a new account and create its Firestore profile ($0 balance).
+ * Register a new account and create its Firestore profile ($10,000 demo).
  *
  * When the current user is an anonymous guest, the email/password
  * credential is LINKED to the guest account instead of creating a new
  * one, so the uid — and the guest's trading data — is preserved. After
  * a successful link the profile becomes registered (`isAnonymous:
- * false`, `demoBalanceUsd: 0`) and the trading state is reset to a
- * fresh $0 (no positions, no history): a registered account starts at
- * $0 until a deposit is made.
+ * false`, `demoBalanceUsd: 10,000`) and the trading state is reset to
+ * a fresh $10,000 (no positions, no history): a registered account
+ * starts at $10,000 demo until a deposit is made.
  *
  * If the email is already registered to another account
  * (`auth/credential-already-in-use`), linking is impossible, so the
  * anonymous session is signed out and a fresh email/password account
- * is created instead ($0). The guest's trading data stays under the
+ * is created instead ($10,000 demo). The guest's trading data stays under the
  * old anonymous uid on this device and is not carried over.
  */
 export async function signUp(
@@ -279,7 +279,7 @@ export async function signUp(
         await updateProfile(cred.user, { displayName: name })
       }
       const profile = await ensureUserProfile(cred.user)
-      // Fresh registered account: $0 trading state, no guest positions.
+      // Fresh registered account: $10,000 trading state, no guest positions.
       await resetTradingAccount(cred.user.uid, REGISTERED_STARTING_BALANCE_USD)
       return profile
     } catch (err) {

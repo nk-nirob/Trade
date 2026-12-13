@@ -3,7 +3,7 @@
  *
  * Registers a real Firebase Authentication account (email + password)
  * and creates the user's Firestore profile in the same step, with a
- * $0 starting balance (registered users get no signup grant — a real
+ * $10,000 demo starting balance (a real
  * balance comes only after a deposit, not built yet). When the current
  * user is an anonymous guest, sign-up links the credential to the
  * guest account instead, preserving its uid. Handles loading state,
@@ -63,7 +63,7 @@ export default function SignUp({
   return (
     <AuthShell
       title="Create your account"
-      subtitle="Sign up for a free NS Trader account. Registered accounts start with a $0 balance — real balance only after a deposit (coming soon). No card needed."
+      subtitle="Sign up for a free NS Trader account. Registered accounts start with a $10,000 demo balance — real balance only after a deposit (coming soon). No card needed."
       error={error}
       onGoHome={onGoHome}
       footer={

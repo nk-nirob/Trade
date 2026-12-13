@@ -11,7 +11,9 @@
  *   - "Live Account" radio row (realBalanceUsd) with ONLY a "Deposit Now"
  *     link underneath it (opens the existing deposit notice)
  *   - "Demo Account" radio row (demo balance) with a pencil that opens
- *     the existing Account modal's demo-balance editor
+ *     an inline editor directly below the row in this panel ("New
+ *     value" input + full-width blue Confirm button) — it does NOT
+ *     open the Account modal any more
  *   - menu list with ONLY actions that already exist: Deposit, Trades,
  *     My account, Logout. No Withdrawal, no Payments anywhere.
  *
@@ -25,6 +27,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, History, LogOut, Pencil, Send, User } from 'lucide-react'
 import type { AccountMode } from '../types'
 import { formatUsd } from '../lib/format'
+import DemoBalanceInlineEditor from './DemoBalanceInlineEditor'
 
 export type AccountDropdownPanel = 'history' | 'account'
 
@@ -56,16 +59,24 @@ export default function AccountDropdown({
   onSignOut: () => void
 }) {
   const [open, setOpen] = useState(false)
+  /** Inline demo-balance editor under the Demo row (pencil toggle). */
+  const [showDemoEditor, setShowDemoEditor] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+
+  /** Closing the panel also closes the inline editor. */
+  const closePanel = () => {
+    setOpen(false)
+    setShowDemoEditor(false)
+  }
 
   /** Click/tap outside closes; Escape closes. */
   useEffect(() => {
     if (!open) return
     const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) closePanel()
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') closePanel()
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
@@ -80,14 +91,14 @@ export default function AccountDropdown({
 
   const selectMode = (mode: AccountMode) => {
     onSelectMode(mode)
-    setOpen(false)
+    closePanel()
   }
   const deposit = () => {
-    setOpen(false)
+    closePanel()
     onDeposit()
   }
   const openPanel = (panel: AccountDropdownPanel) => {
-    setOpen(false)
+    closePanel()
     onOpenPanel(panel)
   }
 
@@ -107,7 +118,10 @@ export default function AccountDropdown({
       {/* Pill — black, green paper plane, label over balance, chevron. */}
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (open) closePanel()
+          else setOpen(true)
+        }}
         aria-label="Account"
         aria-expanded={open}
         aria-haspopup="true"
@@ -175,7 +189,9 @@ export default function AccountDropdown({
             </button>
           </div>
 
-          {/* Demo Account — pencil opens the existing demo-balance editor in the Account modal. */}
+          {/* Demo Account — pencil opens the inline editor directly
+              below this row (New value + blue Confirm), inside this
+              panel. Tapping the pencil again closes it without saving. */}
           <div className="border-b border-white/10 px-2 py-1">
             <div className="flex items-center gap-1">
               <button
@@ -195,13 +211,21 @@ export default function AccountDropdown({
               </button>
               <button
                 type="button"
-                onClick={() => openPanel('account')}
-                aria-label="Edit demo balance"
+                onClick={() => setShowDemoEditor((v) => !v)}
+                aria-label={showDemoEditor ? 'Close demo balance editor' : 'Edit demo balance'}
+                aria-expanded={showDemoEditor}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
               >
                 <Pencil className="h-4 w-4" />
               </button>
             </div>
+            {showDemoEditor && (
+              <DemoBalanceInlineEditor
+                currentBalanceUsd={demoBalanceUsd}
+                onSaved={() => setShowDemoEditor(false)}
+                onClose={() => setShowDemoEditor(false)}
+              />
+            )}
           </div>
 
           {/* Menu — only actions that already exist. No Withdrawal, no Payments. */}
@@ -232,7 +256,7 @@ export default function AccountDropdown({
             <button
               type="button"
               onClick={() => {
-                setOpen(false)
+                closePanel()
                 onSignOut()
               }}
               className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left text-sm font-medium text-down hover:bg-white/5"

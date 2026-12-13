@@ -46,9 +46,9 @@ export interface PersistedAccount {
   /** Symbols of the user's active (open) market tabs on the Trade page. */
   activePairSymbols?: string[]
   /**
-   * Balance a fresh/reset account for this user should have: $0 for
-   * registered users, $10,000 for anonymous guests. The engine's
-   * `resetDemo()` restores this value — never a hardcoded $1,000.
+   * Balance a fresh/reset account for this user should have: $10,000
+   * demo for every user. The engine's `resetDemo()` restores this
+   * value — never a hardcoded $1,000.
    */
   startingBalanceUsd?: number
   updatedAt: number

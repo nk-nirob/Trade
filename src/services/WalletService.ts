@@ -14,11 +14,11 @@ export interface WalletService {
 /**
  * Starting balance for a newly REGISTERED user (play money, USD).
  *
- * Registered users get NO dollars on sign-up — balance $0, and a real
- * balance only after a deposit (deposit is not built yet). There is no
- * $1,000 signup grant any more (user correction, 2026-12-13).
+ * Every new account — registered AND anonymous — starts with a
+ * $10,000 demo balance (2026-12-13). A real balance comes only
+ * after a deposit (not built yet).
  */
-export const REGISTERED_STARTING_BALANCE_USD = 0
+export const REGISTERED_STARTING_BALANCE_USD = 10_000
 
 /**
  * Demo balance for ANONYMOUS guest users (play money, USD).
@@ -32,7 +32,7 @@ export const ANONYMOUS_DEMO_BALANCE_USD = 10_000
  * Kept only because Trade.tsx (not owned by this change) still imports
  * it as a display fallback when no trading snapshot exists yet. It must
  * never be used to fund an account, seed a balance, or reset one —
- * registered accounts reset to $0, anonymous guests to $10,000.
+ * accounts reset to $10,000 demo (registered and anonymous alike).
  * TODO: remove this export when Trade.tsx is next touched.
  */
 export const DEMO_STARTING_BALANCE_USD = 1_000

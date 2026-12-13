@@ -38,12 +38,13 @@
  *
  * Trading-state seeding: after the profile is ensured, a fresh
  * trading account is seeded when the user has no persisted state yet
- * (registered → $0, anonymous/local guest → $10,000), so the Trade
- * engine loads the right starting balance. Existing accounts are
- * never overwritten — see `seedTradingAccountIfNeeded`. The immediate
- * local guest's account is seeded synchronously at init (mirror-only,
- * no network) so the Trade engine — constructed during the first
- * render — reads the $10,000 starting balance straight away.
+ * (every user → $10,000 demo), so the Trade engine loads the right
+ * starting balance. Existing accounts are never overwritten — see
+ * `seedTradingAccountIfNeeded` — except the engine's one-time
+ * $10,000 top-up for a stored $0 demo balance with no trades. The
+ * immediate local guest's account is seeded synchronously at init
+ * (mirror-only, no network) so the Trade engine — constructed during
+ * the first render — reads the $10,000 starting balance straight away.
  */
 import {
   createContext,
@@ -271,7 +272,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             if (cancelled) return
             setProfile(ensured)
             // Seed a fresh trading account when the user has no persisted
-            // state yet (registered $0, guest $10,000). Never overwrites.
+            // state yet ($10,000 demo for every user). Never overwrites.
             await seedTradingAccountIfNeeded(
               nextUser.uid,
               ensured.demoBalanceUsd,

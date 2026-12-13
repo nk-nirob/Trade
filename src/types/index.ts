@@ -168,9 +168,9 @@ export interface UserProfile {
   email: string
   createdAt: number
   /**
-   * Demo balance recorded at signup: $0 for registered users (no signup
-   * grant — real balance only after a deposit, not built yet), $10,000
-   * for anonymous guests. This is the profile record only; the live
+   * Demo balance recorded at signup: $10,000 for every user (registered
+   * and anonymous alike; real balance only after a deposit, not built
+   * yet). This is the profile record only; the live
    * trading balance lives in `demoAccount/state`.
    */
   demoBalanceUsd: number

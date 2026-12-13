@@ -20,9 +20,9 @@
  *
  * The live demo balance lives here (in `demoAccount/state`) and may be
  * written by the owning client. The profile's `demoBalanceUsd` (the
- * starting balance recorded in `users/{uid}` — $0 for registered users,
- * $10,000 for anonymous guests) is a different field and is protected
- * by security rules — clients cannot change it.
+ * starting balance recorded in `users/{uid}` — $10,000 for every user)
+ * is a different field and is protected by security rules — clients
+ * cannot change it.
  *
  * Seeding: a brand-new account has no persisted trading state, so the
  * AuthContext seeds one before the Trade page mounts (see
@@ -141,12 +141,14 @@ function timeoutFalse(ms: number): Promise<false> {
  * yet — called once by the AuthContext after the profile is ensured,
  * before the Trade page mounts, so the engine loads the right starting
  * balance instead of its $0 default:
- * - registered user → `balanceUsd` $0, `startingBalanceUsd` $0
+ * - registered user → `balanceUsd` $10,000, `startingBalanceUsd` $10,000
  * - anonymous guest → `balanceUsd` $10,000, `startingBalanceUsd` $10,000
  *
  * Never overwrites: when a local mirror exists, or a server state is
  * found (returning user on a new device), the existing account is kept
- * untouched. The seed is mirror-only with `updatedAt: 0`, so a real
+ * untouched — EXCEPT the engine's one-time $10,000 top-up in
+ * `TradeEngine.load()` for a stored $0 demo balance with no trades
+ * (see there). The seed is mirror-only with `updatedAt: 0`, so a real
  * server state still wins on the next hydrate, and the first trade
  * persists the seed to Firestore. Safe to call on every sign-in.
  */
@@ -202,7 +204,7 @@ export function seedTradingAccountMirrorIfNeeded(
 /**
  * Wipe a user's trading state and restart it at `balanceUsd` — used
  * when an anonymous guest upgrades to a registered account (fresh
- * registered account: $0, no positions, no history). Writes the mirror
+ * registered account: $10,000, no positions, no history). Writes the mirror
  * synchronously and the Firestore document right after; a failed
  * server write is logged, never thrown — the mirror is what the
  * freshly mounted Trade page reads.

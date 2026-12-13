@@ -21,6 +21,7 @@ import {
   HelpCircle,
   History,
   LifeBuoy,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -33,8 +34,7 @@ import {
 } from 'lucide-react'
 import { OTC_PAIRS } from '../services/otcPairs'
 import PairBadges from './PairBadges'
-import DemoBalanceEditor from './DemoBalanceEditor'
-import { useAuth } from '../context/AuthContext'
+import DemoBalanceInlineEditor from './DemoBalanceInlineEditor'
 import type { AccountMode, OtcPair, TradeRecord } from '../types'
 import { formatClock, formatUsd } from '../lib/format'
 
@@ -709,22 +709,29 @@ export function AccountModal({
   createdAt: number
   onClose: () => void
 }) {
-  /** Anonymous guests can edit their $10,000 demo balance (see below). */
-  const { isAnonymous } = useAuth()
   /** Real-balance row is collapsed until the chevron beside Demo is tapped. */
   const [showReal, setShowReal] = useState(false)
+  /** Inline demo-balance editor (pencil on the Demo row): "New value"
+      input + blue Confirm, directly below the Demo row. Any user may
+      edit their demo balance again and again. */
+  const [showDemoEditor, setShowDemoEditor] = useState(false)
+  /**
+   * Account created: a missing/zero/invalid creation date renders as
+   * "—", never the 1 January 1970 epoch date. Same for an empty email.
+   */
+  const createdLabel =
+    Number.isFinite(createdAt) && createdAt > 0
+      ? new Date(createdAt).toLocaleDateString('en-GB', {
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+        })
+      : '—'
   const rows: Array<[string, string]> = [
     ['Username', displayName],
     ['Account ID', accountId],
-    ['Email', email],
-    [
-      'Account created',
-      new Date(createdAt).toLocaleDateString('en-GB', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric',
-      }),
-    ],
+    ['Email', email.trim() ? email : '—'],
+    ['Account created', createdLabel],
     ['Account type', 'Practice — simulated, no real money'],
   ]
   return (
@@ -780,6 +787,21 @@ export function AccountModal({
             <span className="text-right font-mono font-semibold text-white">
               {formatUsd(balanceUsd)}
             </span>
+            {/* Pencil: opens the inline demo-balance editor directly
+                below this row (New value + blue Confirm). Tapping
+                again closes it without saving. */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                setShowDemoEditor((v) => !v)
+              }}
+              aria-label={showDemoEditor ? 'Close demo balance editor' : 'Edit demo balance'}
+              aria-expanded={showDemoEditor}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               onClick={(e) => {
@@ -796,6 +818,13 @@ export function AccountModal({
             </button>
           </dd>
         </div>
+        {showDemoEditor && (
+          <DemoBalanceInlineEditor
+            currentBalanceUsd={balanceUsd}
+            onSaved={() => setShowDemoEditor(false)}
+            onClose={() => setShowDemoEditor(false)}
+          />
+        )}
         {showReal && (
           <div
             role="button"
@@ -843,12 +872,6 @@ export function AccountModal({
           </div>
         )}
       </dl>
-      {/* Anonymous guests only: edit the $10,000 demo balance again and again. */}
-      {isAnonymous && (
-        <div className="mt-4">
-          <DemoBalanceEditor currentBalanceUsd={balanceUsd} />
-        </div>
-      )}
     </Modal>
   )
 }
