@@ -1,0 +1,270 @@
+rules_version = '2';
+
+// NK Trader — Firestore Security Rules (Phase 3: Admin Panel + NKB).
+//
+// Principles:
+//  - Every private document is owned by exactly one Firebase Auth user.
+//  - A user can only read/write documents under their own uid, except
+//    where an admin is explicitly allowed below.
+//  - The profile's `role` can never be changed by its owner, and an
+//    admin can never change their OWN role (so the last admin cannot
+//    lock everyone out). `demoBalanceUsd` (the starting grant recorded
+//    at signup) can never be changed by any client; live balance
+//    changes go through an admin balance adjustment (see
+//    `src/services/admin.ts`), which writes the live state in
+//    `demoAccount/state` plus an `adminAudit` record.
+//  - Admin checks are defense in depth: the admin service checks the
+//    caller's role in code, and these rules enforce it server-side.
+//
+// FIRST-ADMIN BOOTSTRAP (no admin email is ever handed out):
+//   1. NIrob signs up / signs in as a normal user (role 'user').
+//   2. In the Firebase console (Firestore Database -> users), open
+//      NIrob's user document (id = his Auth uid) and set its `role`
+//      field to the string `admin`.
+//   3. NIrob signs in with that same email/password and opens the
+//      Admin Panel. From then on, admins grant/revoke roles in-panel.
+//
+// Profile shapes (owner-only create):
+//   Registered: {uid, displayName, email, createdAt,
+//                demoBalanceUsd: 0, role: 'user'}
+//   Anonymous:  {uid, displayName, email, createdAt,
+//                demoBalanceUsd: 10000, role: 'user', isAnonymous: true}
+//   (Anonymous profiles are created only by an anonymous Auth user.)
+//
+// Collections:
+//  users/{uid}                   — profile (+ lastSeen / isOnline)
+//  users/{uid}/demoAccount/state — live demo trading state / balance
+//  users/{uid}/positions/{id} | trades/{id} | holdings/{symbol}
+//  adminAudit/{id}               — balance_adjust / role_change records
+//  markets/nkb                   — NKB market document
+//  markets/nkb/state             — NKB simulated market state
+//  markets/nkb/events/{id}       — scheduled NKB UP/DOWN events
+//  markets/nkb/executions/{id}    — NKB event execution records
+//  markets/config                — market configuration
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // True when the caller is an admin. `get()` on a missing profile
+    // errors, which denies the request — a caller with no profile is
+    // never an admin.
+    function isAdmin() {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // ---- Profiles -------------------------------------------------
+
+    // Registered signup shape: the owner's uid, role 'user', and the
+    // $0 starting grant (registered users get no dollars until a
+    // deposit; see the Phase 2 balance rules).
+    function validRegisteredProfile(uid) {
+      let d = request.resource.data;
+      return d.uid == uid
+        && d.role == 'user'
+        && d.demoBalanceUsd == 0
+        && !d.keys().hasAny(['isAnonymous'])
+        && d.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'demoBalanceUsd', 'role']);
+    }
+
+    // Anonymous (temporary demo) profile shape: $10,000 demo balance,
+    // `isAnonymous: true`, created only by an anonymous Auth user.
+    function validAnonymousProfile(uid) {
+      let d = request.resource.data;
+      return d.uid == uid
+        && d.role == 'user'
+        && d.demoBalanceUsd == 10000
+        && d.isAnonymous == true
+        && request.auth.token.firebase.sign_in_provider == 'anonymous'
+        && d.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'demoBalanceUsd', 'role', 'isAnonymous']);
+    }
+
+    // An owner update may change displayName, email, lastSeen and
+    // isOnline only — never uid, role, demoBalanceUsd, createdAt or
+    // isAnonymous. (Presence heartbeats write lastSeen/isOnline.)
+    function validOwnerProfileUpdate() {
+      let d = request.resource.data;
+      return d.diff(resource.data).changedKeys().hasOnly(['displayName', 'email', 'lastSeen', 'isOnline'])
+        && (!d.keys().hasAny(['isOnline']) || d.isOnline is bool)
+        && (!d.keys().hasAny(['lastSeen']) || d.lastSeen is timestamp);
+    }
+
+    // An admin role change: only the `role` field may change, to
+    // 'user' or 'admin', and never on the admin's own document.
+    function validAdminRoleUpdate(uid) {
+      let d = request.resource.data;
+      return uid != request.auth.uid
+        && d.diff(resource.data).changedKeys().hasOnly(['role'])
+        && (d.role == 'user' || d.role == 'admin');
+    }
+
+    // ---- Live demo balance (admin adjustments) -------------------
+
+    // An admin balance change may touch only `balanceUsd` (a finite
+    // number in range) and `updatedAt`.
+    function validAdminBalanceUpdate() {
+      let d = request.resource.data;
+      return d.diff(resource.data).changedKeys().hasOnly(['balanceUsd', 'updatedAt'])
+        && d.balanceUsd is number
+        && d.balanceUsd >= 0
+        && d.balanceUsd <= 1000000;
+    }
+
+    // An admin creating a missing live-balance doc (a user who has
+    // never traded has no `demoAccount/state` yet) may only set the
+    // balance fields, for that user's own document.
+    function validAdminBalanceCreate(uid) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['balanceUsd', 'updatedAt'])
+        && d.balanceUsd is number
+        && d.balanceUsd >= 0
+        && d.balanceUsd <= 1000000;
+    }
+
+    // ---- Audit log ------------------------------------------------
+
+    function validAuditCreate() {
+      let d = request.resource.data;
+      return d.adminUid == request.auth.uid
+        && d.createdAt == request.time
+        && (d.type == 'balance_adjust' || d.type == 'role_change')
+        && d.keys().hasAll(['type', 'targetUid', 'adminUid', 'createdAt']);
+    }
+
+    // ---- NKB scheduler claim --------------------------------------
+    // Narrow exception so the in-app scheduler (which runs on every
+    // client) can claim a due event: a 'pending' event may move to
+    // 'executing' with only status/claimedBy/claimedAt changing, by
+    // any signed-in user. Everything else about the event is
+    // admin-only (see the events match below).
+    function isSchedulerClaim() {
+      let d = request.resource.data;
+      return resource.data.status == 'pending'
+        && d.status == 'executing'
+        && d.diff(resource.data).changedKeys().hasOnly(['status', 'claimedBy', 'claimedAt']);
+    }
+
+    // Second half of the same in-app scheduler flow: after a claim,
+    // the winning client marks the event 'executed'. Only the
+    // status/executedAtMs may change, and only from 'executing' —
+    // a 'pending' event can never jump straight to 'executed', so
+    // the claim (and its duplicate-execution guard) cannot be
+    // bypassed. Any signed-in client may do this, because the
+    // scheduler runs in the browser on every client; the price
+    // engine only applies 'executing'/'executed' events, so this
+    // cannot invent a move — it only finalises a claimed one.
+    function isSchedulerExecute() {
+      let d = request.resource.data;
+      return resource.data.status == 'executing'
+        && d.status == 'executed'
+        && d.diff(resource.data).changedKeys().hasOnly(['status', 'executedAtMs']);
+    }
+
+    // An execution record (markets/nkb/executions) only records that
+    // a claimed event fired; it never moves the price, so any
+    // signed-in client running the scheduler may create one — but
+    // only in the exact shape the scheduler writes, claimed by the
+    // caller, with a server timestamp for when it executed.
+    function validExecutionCreate() {
+      let d = request.resource.data;
+      return d.claimedBy == request.auth.uid
+        && d.executedAtMs == request.time
+        && (d.direction == 'UP' || d.direction == 'DOWN')
+        && d.magnitudePct is number
+        && d.executeAtMs is number
+        && d.keys().hasAll(['eventId', 'direction', 'magnitudePct', 'executeAtMs', 'executedAtMs', 'claimedBy']);
+    }
+
+    // ---- User documents -------------------------------------------
+
+    match /users/{uid} {
+      // Owners read their own profile; admins read all profiles (user list).
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid) && (validRegisteredProfile(uid) || validAnonymousProfile(uid));
+      // Owner edits (incl. presence) OR an admin role change — never both.
+      allow update: if (isOwner(uid) && validOwnerProfileUpdate())
+        || (isAdmin() && validAdminRoleUpdate(uid));
+      allow delete: if false;
+
+      // Live demo trading state (balance, open positions, history,
+      // active market tabs). Owners have full access; admins may read
+      // it and may adjust the balance (create only when the doc does
+      // not exist yet, e.g. a user who has never traded).
+      match /demoAccount/{docId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow update: if isOwner(uid) || (isAdmin() && validAdminBalanceUpdate());
+        allow create: if isOwner(uid) || (isAdmin() && validAdminBalanceCreate(uid));
+        allow delete: if false;
+      }
+
+      // Trading records: owner only (unchanged from Phase 2).
+      match /positions/{positionId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /trades/{tradeId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /holdings/{symbol} {
+        allow read, write: if isOwner(uid);
+      }
+    }
+
+    // ---- Admin audit log ------------------------------------------
+    // Admins only: read the log and create records. Nobody may edit
+    // or delete a record once written.
+    match /adminAudit/{auditId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && validAuditCreate();
+      allow update, delete: if false;
+    }
+
+    // ---- NKB market -----------------------------------------------
+    // Any signed-in user may read market state; only admins may write
+    // it. The scheduler claim exception applies to events only.
+    match /markets/nkb {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /markets/nkb/state {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /markets/nkb/events/{eventId} {
+      allow read: if isSignedIn();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || isSchedulerClaim() || isSchedulerExecute();
+    }
+
+    // Execution history for scheduled NKB events (spec §5–§6):
+    // written by the in-app scheduler after it marks an event
+    // executed. Readable by any signed-in user; never editable or
+    // deletable once written. Without this match the default-deny
+    // rule below blocked every execution record.
+    match /markets/nkb/executions/{executionId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && validExecutionCreate();
+      allow update, delete: if false;
+    }
+
+    match /markets/config {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Everything else denied by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

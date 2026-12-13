@@ -1,0 +1,184 @@
+import { CheckCircle2, Info, ShieldCheck } from 'lucide-react'
+import Navbar from '../components/Navbar'
+import MarketTicker from '../components/MarketTicker'
+import FeatureCards from '../components/FeatureCards'
+import Footer from '../components/Footer'
+import { useAuth } from '../context/AuthContext'
+import type { OtcPair } from '../types'
+
+const STEPS = [
+  {
+    n: '01',
+    title: 'Create your account',
+    text: 'Sign up with Firebase Auth — no card, no deposit. Start trading with a practice balance.',
+  },
+  {
+    n: '02',
+    title: 'Practise UP / DOWN trades',
+    text: 'Pick an OTC pair, choose UP or DOWN, set an amount and watch simulated profit & loss move with the price.',
+  },
+  {
+    n: '03',
+    title: 'Track positions & history',
+    text: 'Open positions, trade history and statistics are saved to your account and survive a page refresh.',
+  },
+]
+
+export default function Home({
+  onGoTrade,
+  onGoSignIn,
+  onGoAdmin,
+}: {
+  onGoTrade?: (pair?: OtcPair) => void
+  onGoSignIn?: () => void
+  onGoAdmin?: () => void
+}) {
+  const { user } = useAuth()
+
+  /**
+   * "Start Demo Trading" routes by auth state: signed-in users go
+   * straight to the Trade view; signed-out users go to Sign In first
+   * (and land on Trade right after signing in).
+   */
+  const handleStartTrading = () => {
+    if (user) {
+      onGoTrade?.()
+    } else {
+      onGoSignIn?.()
+    }
+  }
+
+  return (
+    <div id="top" className="min-h-screen bg-ink-950 text-slate-200">
+      <Navbar page="home" onGoTrade={onGoTrade} onGoSignIn={onGoSignIn} onGoAdmin={onGoAdmin} />
+      <MarketTicker />
+
+      {/* Hero */}
+      <section className="relative overflow-hidden">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(600px 300px at 20% 0%, rgba(240,185,11,0.12), transparent 60%), radial-gradient(700px 350px at 85% 10%, rgba(22,199,132,0.10), transparent 60%)',
+          }}
+        />
+        <div className="relative mx-auto max-w-7xl px-4 pt-16 pb-14 sm:px-6 sm:pt-24 lg:px-8">
+          <div className="animate-fade-up max-w-3xl">
+            <p className="mb-5 inline-flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-400/10 px-3.5 py-1.5 text-xs font-semibold text-amber-300">
+              <Info className="h-3.5 w-3.5" />
+              SIMULATION ONLY — NO REAL MONEY
+            </p>
+            <h1 className="text-[1.9rem] leading-[1.12] font-bold tracking-tight text-white sm:text-5xl sm:leading-[1.08] lg:text-6xl">
+              Trade crypto with confidence —{' '}
+              <span className="text-accent">before you risk a taka.</span>
+            </h1>
+            <p className="mt-5 max-w-2xl text-base leading-relaxed text-slate-400 sm:text-lg">
+              NK Trader is a professional trading platform. Practise with a
+              virtual balance, real-style charts and UP / DOWN positions —
+              built ready for your own token when its API arrives.
+            </p>
+            <div className="mt-8">
+              <button
+                type="button"
+                onClick={handleStartTrading}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                Start Trading
+              </button>
+            </div>
+
+            <p className="mt-6 max-w-xl text-sm leading-relaxed text-slate-400">
+              Trade crypto and OTC pairs with virtual funds. Practise real
+              strategies, learn the market, and build confidence — no risk, no
+              real money.
+            </p>
+
+          </div>
+        </div>
+      </section>
+
+      {/* Features */}
+      <section id="features" className="mx-auto max-w-7xl scroll-mt-24 px-4 py-14 sm:px-6 lg:px-8">
+        <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+          Everything you need to practise trading
+        </h2>
+        <p className="mt-2 mb-8 max-w-2xl text-sm text-slate-400 sm:text-base">
+          A focused, professional trading experience — without the noise, and without
+          putting real funds at stake.
+        </p>
+        <FeatureCards />
+      </section>
+
+      {/* How it works */}
+      <section id="how-it-works" className="border-y border-white/10 bg-ink-900/60">
+        <div className="mx-auto max-w-7xl scroll-mt-24 px-4 py-14 sm:px-6 lg:px-8">
+          <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">How it works</h2>
+          <p className="mt-2 mb-8 text-sm text-slate-400 sm:text-base">
+            Three steps from signup to your first simulated trade.
+          </p>
+          <ol className="grid gap-5 md:grid-cols-3">
+            {STEPS.map((s) => (
+              <li key={s.n} className="rounded-2xl border border-white/10 bg-ink-900 p-6">
+                <span className="text-3xl font-bold text-accent/80">{s.n}</span>
+                <h3 className="mt-3 text-base font-semibold text-white">{s.title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-slate-400">{s.text}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </section>
+
+      {/* Demo notice */}
+      <section id="demo-notice" className="mx-auto max-w-7xl scroll-mt-24 px-4 py-14 sm:px-6 lg:px-8">
+        <div className="flex flex-col gap-4 rounded-2xl border border-amber-400/30 bg-amber-400/5 p-6 sm:flex-row sm:items-start sm:gap-5">
+          <ShieldCheck className="h-8 w-8 shrink-0 text-amber-300" />
+          <div>
+            <h2 className="text-lg font-semibold text-white">Practice trading, clearly labelled</h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-300">
+              Every price on this platform is generated by a local simulated price
+              engine. NK Trader is not connected to
+              any real exchange, performs no real-money transactions and makes no
+              blockchain transactions. When your token API is ready, the simulated
+              provider is replaced behind the same interfaces — the trading screens
+              stay the same.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* CTA */}
+      <section id="get-started" className="mx-auto max-w-7xl scroll-mt-24 px-4 pb-16 sm:px-6 lg:px-8">
+        <div className="rounded-2xl border border-white/10 bg-gradient-to-br from-ink-800 to-ink-900 p-6 text-center sm:p-12">
+          <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+            Ready to practise your first trade?
+          </h2>
+          <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-slate-400 sm:text-base">
+            Open the Trade page for live simulated charts, UP / DOWN controls, open
+            positions and trade history — with a practice balance to trade with.
+          </p>
+          <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
+            <button
+              type="button"
+              onClick={handleStartTrading}
+              className="inline-flex items-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              Start trading
+            </button>
+            <button
+              type="button"
+              onClick={handleStartTrading}
+              className="inline-flex items-center gap-2 rounded-xl border border-white/15 px-6 py-3 text-sm font-semibold text-white transition-colors hover:border-white/30"
+            >
+              Open the Trade page
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <Footer onGoTrade={() => onGoTrade?.()} />
+    </div>
+  )
+}

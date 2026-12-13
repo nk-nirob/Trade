@@ -1,0 +1,215 @@
+/**
+ * Tests for src/services/deterministicPrice.ts — run with:
+ *
+ *   npm run test:deterministic
+ *   (or: node scripts/test-deterministic-price.ts)
+ *
+ * Proves the three properties the user asked for:
+ *   (a) a 1m candle equals the aggregation of its twelve 5s candles
+ *       (and the same up the ladder: 5m = 5x1m, 1h = 12x5m, 1d = 24x1h);
+ *   (b) the same market + time gives the same candles on repeated calls
+ *       (deterministic — every user sees the same candles);
+ *   (c) different markets give different series.
+ * Plus: history is recoverable (an old window recomputes identically),
+ * the live candle becomes exactly the closed candle at bucket close,
+ * and OHLC sanity (high >= open/close >= low).
+ *
+ * No test runner dependency — plain node (type stripping) + process.exitCode.
+ */
+import {
+  aggregateCandles,
+  buildChartCandles,
+  closedCandle,
+  closedCandles,
+  fiveSecondCandle,
+  liveCandle,
+  priceAtSecond,
+  type DeterministicCandle,
+} from '../src/services/deterministicPrice.ts'
+
+let failures = 0
+
+function assert(condition: boolean, message: string): void {
+  if (condition) {
+    console.log(`ok   - ${message}`)
+  } else {
+    console.error(`FAIL - ${message}`)
+    failures++
+  }
+}
+
+function approx(a: number, b: number, eps = 1e-12): boolean {
+  return Math.abs(a - b) <= eps * Math.max(1, Math.abs(a), Math.abs(b))
+}
+
+function candlesEqual(a: DeterministicCandle, b: DeterministicCandle): boolean {
+  return (
+    a.time === b.time &&
+    approx(a.open, b.open) &&
+    approx(a.high, b.high) &&
+    approx(a.low, b.low) &&
+    approx(a.close, b.close)
+  )
+}
+
+function candleToString(c: DeterministicCandle): string {
+  return `{t:${c.time} o:${c.open.toFixed(6)} h:${c.high.toFixed(6)} l:${c.low.toFixed(6)} c:${c.close.toFixed(6)}}`
+}
+
+// Fixed clock: 2026-12-13 14:25:00 Asia/Dhaka (08:25:00 UTC).
+const T0 = Date.UTC(2026, 11, 13, 8, 25, 0) / 1000
+const USD_BDT = 'USD/BDT (OTC)'
+const EUR_USD = 'EUR/USD (OTC)'
+const BASE_BDT = 122.5
+const BASE_EURUSD = 1.085
+
+// ---------------------------------------------------------------- (a) aggregation
+{
+  // 1m == twelve 5s candles
+  const minute = closedCandle(USD_BDT, BASE_BDT, T0, 60)
+  const subs: DeterministicCandle[] = []
+  for (let n = 0; n < 12; n++) subs.push(fiveSecondCandle(USD_BDT, BASE_BDT, T0 / 5 + n))
+  const aggregated = aggregateCandles(subs)
+  assert(
+    aggregated !== null && candlesEqual(minute, aggregated),
+    `1m candle equals aggregation of its twelve 5s candles\n     1m:  ${candleToString(minute)}\n     agg: ${aggregated ? candleToString(aggregated) : 'null'}`,
+  )
+
+  // 5m == five 1m candles
+  const fiveMin = closedCandle(USD_BDT, BASE_BDT, T0, 300)
+  const minutes = [0, 1, 2, 3, 4].map((i) => closedCandle(USD_BDT, BASE_BDT, T0 + i * 60, 60))
+  const agg5m = aggregateCandles(minutes)
+  assert(
+    agg5m !== null && candlesEqual(fiveMin, agg5m),
+    '5m candle equals aggregation of its five 1m candles',
+  )
+
+  // 1h == twelve 5m candles
+  const hour = closedCandle(USD_BDT, BASE_BDT, T0, 3600)
+  const fiveMins = Array.from({ length: 12 }, (_, i) =>
+    closedCandle(USD_BDT, BASE_BDT, T0 + i * 300, 300),
+  )
+  const agg1h = aggregateCandles(fiveMins)
+  assert(agg1h !== null && candlesEqual(hour, agg1h), '1h candle equals aggregation of its twelve 5m candles')
+
+  // 1d == twenty-four 1h candles (day starting at local midnight Dhaka:
+  // 2026-12-13 00:00 Dhaka = 2026-12-12 18:00 UTC)
+  const dayStart = Date.UTC(2026, 11, 12, 18, 0, 0) / 1000
+  const day = closedCandle(USD_BDT, BASE_BDT, dayStart, 86400)
+  const hours = Array.from({ length: 24 }, (_, i) =>
+    closedCandle(USD_BDT, BASE_BDT, dayStart + i * 3600, 3600),
+  )
+  const agg1d = aggregateCandles(hours)
+  assert(agg1d !== null && candlesEqual(day, agg1d), '1d candle equals aggregation of its twenty-four 1h candles')
+
+  // Switching timeframe never changes history: the same 1m candle built
+  // directly and built via the 5s path are identical (covered above), and
+  // a 1m candle's range contains every 5s close inside it.
+  const inside = subs.every((s) => s.close >= minute.low && s.close <= minute.high)
+  assert(inside, 'every 5s close inside the 1m candle lies within its high/low')
+}
+
+// ---------------------------------------------------------------- (b) determinism
+{
+  const a = closedCandle(USD_BDT, BASE_BDT, T0, 60)
+  const b = closedCandle(USD_BDT, BASE_BDT, T0, 60)
+  assert(candlesEqual(a, b), 'same market + time gives the same 1m candle on repeated calls')
+
+  const p1 = priceAtSecond(USD_BDT, BASE_BDT, T0 + 37)
+  const p2 = priceAtSecond(USD_BDT, BASE_BDT, T0 + 37)
+  assert(p1 === p2, 'same market + second gives the same live price on repeated calls')
+
+  const chart1 = buildChartCandles(USD_BDT, BASE_BDT, 60, T0, (T0 + 30) * 1000, 400)
+  const chart2 = buildChartCandles(USD_BDT, BASE_BDT, 60, T0, (T0 + 30) * 1000, 400)
+  const sameChart =
+    chart1.length === chart2.length && chart1.every((c, i) => candlesEqual(c, chart2[i]))
+  assert(sameChart, 'buildChartCandles is deterministic (400 x 1m, identical twice)')
+
+  // A cached candle equals a freshly computed one.
+  const first = closedCandle(EUR_USD, BASE_EURUSD, T0, 300)
+  const second = closedCandle(EUR_USD, BASE_EURUSD, T0, 300)
+  assert(candlesEqual(first, second), 'cached closed candle equals a fresh computation')
+}
+
+// ---------------------------------------------------------------- (c) markets differ
+{
+  const a = priceAtSecond(USD_BDT, BASE_BDT, T0 + 11)
+  const b = priceAtSecond(EUR_USD, BASE_EURUSD, T0 + 11)
+  // Different base prices, so compare normalised moves instead: the
+  // relative series must differ, not just the level.
+  const a2 = priceAtSecond(USD_BDT, BASE_BDT, T0 + 12) / a
+  const b2 = priceAtSecond(EUR_USD, BASE_EURUSD, T0 + 12) / b
+  assert(a2 !== b2, 'different markets have different price series (relative moves differ)')
+
+  const ca = closedCandles(USD_BDT, BASE_BDT, 60, T0, 20)
+  const cb = closedCandles(EUR_USD, BASE_EURUSD, 60, T0, 20)
+  const anyDifferent = ca.some((c, i) => c.close / c.open !== cb[i].close / cb[i].open)
+  assert(anyDifferent, 'different markets have different 1m candle series')
+}
+
+// ------------------------------------------------------- history recoverable
+{
+  // A window 30 days ago, computed twice, must be identical.
+  const oldStart = T0 - 30 * 86400
+  const w1 = closedCandles(USD_BDT, BASE_BDT, 300, oldStart, 50)
+  const w2 = closedCandles(USD_BDT, BASE_BDT, 300, oldStart, 50)
+  const same = w1.length === w2.length && w1.every((c, i) => candlesEqual(c, w2[i]))
+  assert(same, 'a 5m window from 30 days ago recomputes identically (history recoverable)')
+
+  // A single old candle equals the one inside the window.
+  const single = closedCandle(USD_BDT, BASE_BDT, oldStart - 10 * 300, 300)
+  assert(candlesEqual(single, w1[39]), 'an old candle matches the same candle inside a recomputed window')
+}
+
+// ------------------------------------------------------- live -> closed continuity
+{
+  // At the last second of the bucket, the live candle IS the closed candle.
+  const live = liveCandle(USD_BDT, BASE_BDT, T0, 60, (T0 + 59) * 1000)
+  const closed = closedCandle(USD_BDT, BASE_BDT, T0, 60)
+  assert(candlesEqual(live, closed), 'live candle at the last second of the bucket equals the closed candle')
+
+  // Mid-bucket the live candle's close is the live price at that second.
+  const mid = liveCandle(USD_BDT, BASE_BDT, T0, 60, (T0 + 23) * 1000)
+  assert(
+    approx(mid.close, priceAtSecond(USD_BDT, BASE_BDT, T0 + 23)),
+    'live candle close equals the deterministic price at the current second',
+  )
+  assert(mid.time === T0 && mid.open === closed.open, 'live candle shares the closed candle open/time')
+}
+
+// ---------------------------------------------------------------- OHLC sanity
+{
+  let sane = true
+  for (let i = 0; i < 200; i++) {
+    const c = closedCandle(USD_BDT, BASE_BDT, T0 + i * 60, 60)
+    if (!(c.high >= c.open && c.high >= c.close && c.low <= c.open && c.low <= c.close)) {
+      sane = false
+      break
+    }
+  }
+  assert(sane, 'OHLC sanity holds for 200 consecutive 1m candles (high >= open/close >= low)')
+
+  // Prices stay near the base price (bounded multi-scale sum, no drift).
+  const far = closedCandle(USD_BDT, BASE_BDT, T0 - 400 * 86400, 86400)
+  const drift = Math.abs(far.close / BASE_BDT - 1)
+  assert(drift < 0.1, `no long-term drift: 1d candle 400 days ago is within 10% of base (got ${(drift * 100).toFixed(2)}%)`)
+}
+
+// ---------------------------------------------------------------- performance
+{
+  const start = Date.now()
+  const candles = buildChartCandles(USD_BDT, BASE_BDT, 86400, T0 - (T0 % 86400), T0 * 1000, 400)
+  const ms = Date.now() - start
+  assert(candles.length === 400, `400 x 1d candles build in ${ms}ms`)
+  console.log(`info - 400 x 1d candles: ${ms}ms (first build, includes 6.9M knot evaluations)`)
+  const start2 = Date.now()
+  buildChartCandles(USD_BDT, BASE_BDT, 86400, T0 - (T0 % 86400), T0 * 1000, 400)
+  console.log(`info - 400 x 1d candles (cached): ${Date.now() - start2}ms`)
+}
+
+if (failures > 0) {
+  console.error(`\n${failures} test(s) FAILED`)
+  process.exitCode = 1
+} else {
+  console.log('\nAll deterministic-price tests passed.')
+}

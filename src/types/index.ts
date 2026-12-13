@@ -1,0 +1,162 @@
+/**
+ * Shared domain types for NK Trader.
+ *
+ * IMPORTANT: All prices in the demo phase are SIMULATED. Nothing here
+ * represents a live market price or a real-money value.
+ */
+
+export type Direction = 'UP' | 'DOWN'
+
+/** Binary (fixed-time) trade outcome, decided at expiry. */
+export type BinaryOutcome = 'WIN' | 'LOSS' | 'TIE'
+
+export type OrderStatus = 'OPEN' | 'CLOSED' | 'CANCELLED'
+
+/** An OTC forex pair offered for demo binary (UP / DOWN) trading. */
+export interface OtcPair {
+  /** e.g. "USD/BDT (OTC)" */
+  symbol: string
+  /** Demo payout percent, e.g. 94 means a win pays back stake + 94%. */
+  payoutPercent: number
+  /** Simulated starting price. */
+  basePrice: number
+  decimals: number
+  /**
+   * Market kind — shown as a Demo/Real tag in the Trade view and the
+   * Admin Panel. All current markets are demo (simulated prices).
+   */
+  kind: 'demo' | 'real'
+  /** Minimum trade amount for this pair, in USD. */
+  minTradeUsd: number
+  /** Maximum trade amount for this pair, in USD. */
+  maxTradeUsd: number
+}
+
+/**
+ * One admin-triggered NKB market movement, stored in Firestore at
+ * `markets/nkb/events`. The NKB price engine applies an event to the
+ * simulated price only once its status is 'executing' / 'executed'
+ * and its executeAtMs has passed — a 'pending' event never moves the
+ * price, so only the backend (manual admin action or the scheduler)
+ * can move the market, never a browser timer.
+ */
+export interface NkbEvent {
+  /** Firestore document id. */
+  id: string
+  direction: 'UP' | 'DOWN'
+  /** Move size, percent — e.g. 2 means the price is multiplied by 1.02 (UP) or 0.98 (DOWN). */
+  magnitudePct: number
+  /** When the move takes effect, epoch ms. */
+  executeAtMs: number
+  /** 'manual' = admin clicked UP/DOWN now; 'scheduled' = backend scheduler fired it. */
+  source: 'manual' | 'scheduled'
+  /** Firebase uid of the admin who created the event. */
+  actorUid: string
+  status: 'pending' | 'executing' | 'executed' | 'cancelled'
+  /** When the event was created, epoch ms. */
+  createdAtMs: number
+  /** When the backend marked the event executed, epoch ms. */
+  executedAtMs?: number
+}
+
+export type OrderSide = 'BUY' | 'SELL'
+
+export interface Asset {
+  /** e.g. "BTC" */
+  symbol: string
+  /** e.g. "Bitcoin" */
+  name: string
+  /** Simulated demo price in USD */
+  priceUsd: number
+  /** Simulated 24h change, percent */
+  change24h: number
+  /** Simulated 24h volume in USD */
+  volume24hUsd: number
+  decimals: number
+}
+
+export interface PriceTick {
+  symbol: string
+  priceUsd: number
+  timestamp: number
+  /** Always "SIMULATED" in the demo phase. */
+  source: 'SIMULATED'
+}
+
+export interface Position {
+  id: string
+  userId: string
+  symbol: string
+  direction: Direction
+  entryPriceUsd: number
+  amountUsd: number
+  status: OrderStatus
+  createdAt: number
+  closedAt?: number
+  exitPriceUsd?: number
+  pnlUsd?: number
+  /** Binary (fixed-time) trades only. */
+  durationSeconds?: number
+  expiresAt?: number
+  /** Demo payout percent agreed when the trade was placed. */
+  payoutPercent?: number
+  outcome?: BinaryOutcome
+  /**
+   * Local-time entry (ms epoch). When set later than `createdAt`, the
+   * trade waits for that local-clock candle to start and enters at its
+   * open price; `pendingEntry` is true until then.
+   */
+  entryAt?: number
+  /** True while a deferred (local-time) trade waits for its entry candle. */
+  pendingEntry?: boolean
+}
+
+export interface TradeRecord {
+  id: string
+  userId: string
+  symbol: string
+  side: OrderSide
+  direction?: Direction
+  amountUsd: number
+  priceUsd: number
+  status: OrderStatus
+  pnlUsd?: number
+  createdAt: number
+  exitPriceUsd?: number
+  outcome?: BinaryOutcome
+  payoutPercent?: number
+  durationSeconds?: number
+  /** Exact expiry clock time (ms epoch) for fixed-time trades. */
+  expiresAt?: number
+  /** Local-time entry (ms epoch) for deferred trades; see Position. */
+  entryAt?: number
+  /** True while a deferred (local-time) trade waits for its entry candle. */
+  pendingEntry?: boolean
+}
+
+export interface WalletSummary {
+  userId: string
+  /** Demo (play-money) balance — never real money. */
+  availableUsd: number
+  lockedUsd: number
+  totalPnlUsd: number
+  updatedAt: number
+}
+
+export interface UserProfile {
+  uid: string
+  displayName: string
+  email: string
+  createdAt: number
+  /**
+   * Demo balance recorded at signup: $0 for registered users (no signup
+   * grant — real balance only after a deposit, not built yet), $10,000
+   * for anonymous guests. This is the profile record only; the live
+   * trading balance lives in `demoAccount/state`.
+   */
+  demoBalanceUsd: number
+  /** 'user' for every new signup; 'admin' is set only from the backend. */
+  role?: 'user' | 'admin'
+  /** True for anonymous guest profiles (no email/password account). */
+  isAnonymous?: boolean
+}

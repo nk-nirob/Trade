@@ -1,0 +1,276 @@
+/**
+ * DemoTradingService — in-memory demo implementation of `TradingService`.
+ *
+ * Persistence lives outside this class (see `persistence.ts`): the Trade
+ * page snapshots this service's state to localStorage and restores it on
+ * load, so a refresh never resets open positions or history. A Firestore
+ * persistence implementation can replace the localStorage one later.
+ *
+ * Two trade styles:
+ * - Perpetual UP / DOWN positions: P&L = amount * (exit - entry) / entry
+ *   (or the inverse for DOWN).
+ * - Fixed-time (binary) UP / DOWN trades: at expiry the live simulated
+ *   price is compared with the entry price. Win = stake + payout%,
+ *   loss = stake lost, tie (same price) = stake refunded.
+ * All values are demo/play money.
+ */
+import type { BinaryOutcome, Direction, Position, TradeRecord } from '../types'
+import {
+  MAX_TRADE_DURATION_SECONDS,
+  MIN_TRADE_DURATION_SECONDS,
+  OTC_PAIRS,
+  formatDurationMmSs,
+} from './otcPairs'
+import {
+  MAX_TRADE_USD,
+  MIN_TRADE_USD,
+  validateTradeAmount,
+  type BinaryPositionRequest,
+  type BinarySettlement,
+  type OpenPositionRequest,
+  type TradingService,
+} from './TradingService'
+
+/** This pair's trade limits — NKB trades $5–$25,000, the others $0.40–$3,000. */
+function pairLimits(symbol: string): { minTradeUsd: number; maxTradeUsd: number } {
+  const pair = OTC_PAIRS.find((p) => p.symbol === symbol)
+  return {
+    minTradeUsd: pair?.minTradeUsd ?? MIN_TRADE_USD,
+    maxTradeUsd: pair?.maxTradeUsd ?? MAX_TRADE_USD,
+  }
+}
+
+/** Decide a binary outcome from entry vs exit price. */
+export function decideBinaryOutcome(
+  direction: Direction,
+  entryPriceUsd: number,
+  exitPriceUsd: number,
+): BinaryOutcome {
+  // Exact float equality is rare; treat a move smaller than 1e-9 as a tie.
+  if (Math.abs(exitPriceUsd - entryPriceUsd) <= entryPriceUsd * 1e-9) return 'TIE'
+  const wentUp = exitPriceUsd > entryPriceUsd
+  const won = direction === 'UP' ? wentUp : !wentUp
+  return won ? 'WIN' : 'LOSS'
+}
+
+/** Binary P&L: win = +stake * payout%, loss = -stake, tie = 0. */
+export function calculateBinaryPnl(
+  outcome: BinaryOutcome,
+  amountUsd: number,
+  payoutPercent: number,
+): number {
+  if (outcome === 'WIN') return (amountUsd * payoutPercent) / 100
+  if (outcome === 'LOSS') return -amountUsd
+  return 0
+}
+
+export function calculatePnl(
+  direction: Direction,
+  entryPriceUsd: number,
+  currentPriceUsd: number,
+  amountUsd: number,
+): number {
+  if (entryPriceUsd <= 0) return 0
+  const move = (currentPriceUsd - entryPriceUsd) / entryPriceUsd
+  const signed = direction === 'UP' ? move : -move
+  return amountUsd * signed
+}
+
+export class DemoTradingService implements TradingService {
+  private readonly getAvailableBalance: (userId: string) => number
+  private positions = new Map<string, Position>()
+  private history: TradeRecord[] = []
+
+  constructor(getAvailableBalance: (userId: string) => number) {
+    this.getAvailableBalance = getAvailableBalance
+  }
+
+  async openPosition(req: OpenPositionRequest): Promise<Position> {
+    const available = this.getAvailableBalance(req.userId)
+    const { minTradeUsd, maxTradeUsd } = pairLimits(req.symbol)
+    const error = validateTradeAmount(req.amountUsd, available, minTradeUsd, maxTradeUsd)
+    if (error) throw new Error(error)
+    if (req.entryPriceUsd <= 0) throw new Error('Invalid entry price.')
+
+    const position: Position = {
+      id: `pos_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      userId: req.userId,
+      symbol: req.symbol,
+      direction: req.direction,
+      entryPriceUsd: req.entryPriceUsd,
+      amountUsd: req.amountUsd,
+      status: 'OPEN',
+      createdAt: Date.now(),
+    }
+    this.positions.set(position.id, position)
+    this.history.unshift({
+      id: position.id,
+      userId: req.userId,
+      symbol: req.symbol,
+      side: 'BUY',
+      direction: req.direction,
+      amountUsd: req.amountUsd,
+      priceUsd: req.entryPriceUsd,
+      status: 'OPEN',
+      createdAt: position.createdAt,
+    })
+    return position
+  }
+
+  async closePosition(positionId: string, exitPriceUsd: number): Promise<Position> {
+    const position = this.positions.get(positionId)
+    if (!position) throw new Error('Position not found.')
+    if (position.status !== 'OPEN') throw new Error('Position is already closed.')
+    const pnl = calculatePnl(position.direction, position.entryPriceUsd, exitPriceUsd, position.amountUsd)
+    const closed: Position = { ...position, status: 'CLOSED', closedAt: Date.now(), exitPriceUsd, pnlUsd: pnl }
+    this.positions.set(positionId, closed)
+    const record = this.history.find((h) => h.id === positionId)
+    if (record) {
+      record.status = 'CLOSED'
+      record.pnlUsd = pnl
+    }
+    return closed
+  }
+
+  async openBinaryPosition(req: BinaryPositionRequest): Promise<Position> {
+    const available = this.getAvailableBalance(req.userId)
+    const { minTradeUsd, maxTradeUsd } = pairLimits(req.symbol)
+    const error = validateTradeAmount(req.amountUsd, available, minTradeUsd, maxTradeUsd)
+    if (error) throw new Error(error)
+    if (req.entryPriceUsd <= 0) throw new Error('Invalid entry price.')
+    if (
+      !Number.isInteger(req.durationSeconds) ||
+      req.durationSeconds < MIN_TRADE_DURATION_SECONDS ||
+      req.durationSeconds > MAX_TRADE_DURATION_SECONDS
+    ) {
+      throw new Error(
+        `Invalid trade duration. Choose between ${formatDurationMmSs(MIN_TRADE_DURATION_SECONDS)} and ${formatDurationMmSs(MAX_TRADE_DURATION_SECONDS)}.`,
+      )
+    }
+    if (req.payoutPercent <= 0) throw new Error('Invalid payout percent.')
+
+    const now = Date.now()
+    // Local-time trades may carry an explicit entry/expiry: entry is
+    // immediate (entryAtMs = now) and expiry is a local-clock boundary
+    // chosen by planLocalTrade() — or an exact minute mark the user
+    // tapped in the Local time picker. `pendingEntry` only survives
+    // for positions persisted by an older version that deferred entry;
+    // activatePosition() still activates those when their entry candle
+    // opens, replacing the placeholder `entryPriceUsd` with the live
+    // simulated price at entry time.
+    const entryAt = req.entryAtMs ?? now
+    const expiresAt = req.expiresAtMs ?? now + req.durationSeconds * 1000
+    if (expiresAt <= now) throw new Error('Invalid trade expiry.')
+    if (expiresAt <= entryAt) throw new Error('Invalid trade expiry.')
+    const pendingEntry = entryAt > now
+    const position: Position = {
+      id: `pos_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      userId: req.userId,
+      symbol: req.symbol,
+      direction: req.direction,
+      entryPriceUsd: req.entryPriceUsd,
+      amountUsd: req.amountUsd,
+      status: 'OPEN',
+      createdAt: now,
+      durationSeconds: req.durationSeconds,
+      expiresAt,
+      payoutPercent: req.payoutPercent,
+      entryAt,
+      pendingEntry: pendingEntry || undefined,
+    }
+    this.positions.set(position.id, position)
+    this.history.unshift({
+      id: position.id,
+      userId: req.userId,
+      symbol: req.symbol,
+      side: req.direction === 'UP' ? 'BUY' : 'SELL',
+      direction: req.direction,
+      amountUsd: req.amountUsd,
+      priceUsd: req.entryPriceUsd,
+      status: 'OPEN',
+      createdAt: position.createdAt,
+      payoutPercent: req.payoutPercent,
+      durationSeconds: req.durationSeconds,
+      expiresAt: position.expiresAt,
+      entryAt,
+      pendingEntry: pendingEntry || undefined,
+    })
+    return position
+  }
+
+  /**
+   * Activate a deferred (local-time) trade whose entry candle has
+   * opened: set its entry price to the live simulated price at that
+   * moment (the next candle's open) and clear the pending flag.
+   * Returns the updated position, or null when it is not pending.
+   */
+  async activatePosition(positionId: string, entryPriceUsd: number): Promise<Position | null> {
+    const position = this.positions.get(positionId)
+    if (!position || position.status !== 'OPEN' || !position.pendingEntry) return null
+    if (entryPriceUsd <= 0) return null
+    const updated: Position = { ...position, entryPriceUsd, pendingEntry: false }
+    this.positions.set(positionId, updated)
+    const record = this.history.find((h) => h.id === positionId)
+    if (record) {
+      record.priceUsd = entryPriceUsd
+      record.pendingEntry = false
+    }
+    return updated
+  }
+
+  async settleBinaryPosition(positionId: string, exitPriceUsd: number): Promise<BinarySettlement> {
+    const position = this.positions.get(positionId)
+    if (!position) throw new Error('Position not found.')
+    if (position.status !== 'OPEN') throw new Error('Position is already closed.')
+    if (position.payoutPercent === undefined) {
+      throw new Error('Position is not a fixed-time trade.')
+    }
+    const outcome = decideBinaryOutcome(position.direction, position.entryPriceUsd, exitPriceUsd)
+    const pnl = calculateBinaryPnl(outcome, position.amountUsd, position.payoutPercent)
+    const creditUsd =
+      outcome === 'WIN'
+        ? position.amountUsd + pnl
+        : outcome === 'TIE'
+          ? position.amountUsd
+          : 0
+    const closed: Position = {
+      ...position,
+      status: 'CLOSED',
+      closedAt: Date.now(),
+      exitPriceUsd,
+      pnlUsd: pnl,
+      outcome,
+    }
+    this.positions.set(positionId, closed)
+    const record = this.history.find((h) => h.id === positionId)
+    if (record) {
+      record.status = 'CLOSED'
+      record.pnlUsd = pnl
+      record.exitPriceUsd = exitPriceUsd
+      record.outcome = outcome
+    }
+    return { position: closed, outcome, creditUsd }
+  }
+
+  async listOpenPositions(userId: string): Promise<Position[]> {
+    return [...this.positions.values()].filter((p) => p.userId === userId && p.status === 'OPEN')
+  }
+
+  async listTradeHistory(userId: string, limit = 50): Promise<TradeRecord[]> {
+    return this.history.filter((h) => h.userId === userId).slice(0, limit)
+  }
+
+  /** Snapshot in-memory state so the persistence layer can save it. */
+  snapshot(): { positions: Position[]; history: TradeRecord[] } {
+    return {
+      positions: [...this.positions.values()],
+      history: [...this.history],
+    }
+  }
+
+  /** Restore previously persisted state (e.g. after a page refresh). */
+  restore(state: { positions: Position[]; history: TradeRecord[] }): void {
+    this.positions = new Map(state.positions.map((p) => [p.id, p]))
+    this.history = [...state.history]
+  }
+}

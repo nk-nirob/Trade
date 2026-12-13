@@ -1,0 +1,305 @@
+/**
+ * Authentication service — NK Trader (Phase 2).
+ *
+ * Real Firebase Authentication (email + password), not a frontend mock:
+ * sessions are created and persisted by the Firebase Auth SDK
+ * (IndexedDB-backed persistence in the browser), and the user's profile
+ * is created in Firestore in the same step as registration.
+ *
+ * Profile creation is idempotent: `ensureUserProfile` runs a Firestore
+ * transaction that creates `users/{uid}` only when it does not exist
+ * yet, so a duplicate or incomplete profile can never be created —
+ * even if sign-up is retried or the page is closed mid-registration.
+ *
+ * Balance rules (user corrections, 2026-12-13 — override the old
+ * $1,000 grant):
+ * - Registered users get NO dollars on sign-up: `demoBalanceUsd: 0`.
+ *   A real balance comes only after a deposit (not built yet).
+ * - Anonymous guests need no sign-up: they sign in with Firebase
+ *   Anonymous Auth and get a $10,000 demo balance (`isAnonymous: true`).
+ * - Signing up while anonymous UPGRADES the account with
+ *   `linkWithCredential`, so the uid — and the guest's trading data —
+ *   is preserved; the linked profile is then reset to registered
+ *   (`isAnonymous: false`, `demoBalanceUsd: 0`) with a fresh $0
+ *   trading state.
+ *
+ * NOTE: Email/Password AND Anonymous sign-in must be enabled in the
+ * Firebase console (Authentication → Sign-in method) for these calls
+ * to work. The code cannot enable them from the repo. When Anonymous
+ * sign-in is not enabled, the AuthContext falls back to a local-only
+ * guest mode (see `AuthContext.tsx`).
+ */
+import {
+  createUserWithEmailAndPassword,
+  EmailAuthProvider,
+  linkWithCredential,
+  onAuthStateChanged,
+  signInAnonymously,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth'
+import {
+  doc,
+  getDoc,
+  runTransaction,
+  serverTimestamp,
+  type DocumentData,
+} from 'firebase/firestore'
+import { getFirebase } from '../config/firebase'
+import {
+  ANONYMOUS_DEMO_BALANCE_USD,
+  REGISTERED_STARTING_BALANCE_USD,
+} from './WalletService'
+import { resetTradingAccount } from './firestoreAccount'
+import type { UserProfile } from '../types'
+
+/** Firestore document id for a user's profile. */
+export const PROFILE_COLLECTION = 'users'
+
+/** Turn a Firebase Auth error into a message the user can act on. */
+export function friendlyAuthError(err: unknown): string {
+  const code = (err as { code?: string } | null)?.code ?? ''
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.'
+    case 'auth/credential-already-in-use':
+      return 'That email is already registered to another account. Sign in with it instead — your guest trading data stays on this device.'
+    case 'auth/provider-already-linked':
+      return 'This guest account is already linked to an email. Try signing in instead.'
+    case 'auth/invalid-email':
+      return 'That email address does not look valid.'
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters.'
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return 'Incorrect email or password. Check both and try again.'
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Wait a few minutes and try again.'
+    case 'auth/network-request-failed':
+      return 'Network error — check your connection and try again.'
+    case 'auth/operation-not-allowed':
+      return 'This sign-in method is not enabled yet. Enable it in the Firebase console (Authentication → Sign-in method → Email/Password and Anonymous).'
+    default:
+      return err instanceof Error && err.message ? err.message : 'Something went wrong. Try again.'
+  }
+}
+
+function toUserProfile(uid: string, data: DocumentData): UserProfile {
+  const createdAt = data.createdAt
+  return {
+    uid,
+    displayName: typeof data.displayName === 'string' ? data.displayName : '',
+    email: typeof data.email === 'string' ? data.email : '',
+    createdAt:
+      typeof createdAt === 'number'
+        ? createdAt
+        : typeof createdAt?.toMillis === 'function'
+          ? createdAt.toMillis()
+          : 0,
+    // Missing field = $0 (registered rule): never invent a grant.
+    demoBalanceUsd:
+      typeof data.demoBalanceUsd === 'number'
+        ? data.demoBalanceUsd
+        : REGISTERED_STARTING_BALANCE_USD,
+    role: data.role === 'admin' ? 'admin' : 'user',
+    isAnonymous: data.isAnonymous === true,
+  }
+}
+
+/** Read a user's Firestore profile, or null when it does not exist yet. */
+export async function getUserProfile(uid: string): Promise<UserProfile | null> {
+  const { db } = getFirebase()
+  const snap = await getDoc(doc(db, PROFILE_COLLECTION, uid))
+  if (!snap.exists()) return null
+  return toUserProfile(uid, snap.data())
+}
+
+/**
+ * Create the Firestore profile for a newly REGISTERED user — inside a
+ * transaction, only when `users/{uid}` does not exist yet. New
+ * registered users get demoBalanceUsd 0 (no signup grant) and the
+ * `user` role. Safe to call on every sign-in: existing profiles are
+ * left untouched, except for one upgrade case below.
+ *
+ * Upgrade case: an anonymous guest who just linked an email/password
+ * credential still has a guest profile (`isAnonymous: true`). When the
+ * Firebase user is no longer anonymous, the profile is converted to a
+ * registered one in the same transaction: `isAnonymous: false`,
+ * `demoBalanceUsd: 0`, email/displayName taken from the linked account.
+ */
+export async function ensureUserProfile(user: User): Promise<UserProfile> {
+  const { db } = getFirebase()
+  const ref = doc(db, PROFILE_COLLECTION, user.uid)
+  const profile = await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref)
+    if (snap.exists()) {
+      const data = snap.data()
+      if (!user.isAnonymous && data.isAnonymous === true) {
+        const upgraded = {
+          displayName: user.displayName ?? data.displayName ?? '',
+          email: user.email ?? data.email ?? '',
+          demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
+          isAnonymous: false,
+        }
+        tx.update(ref, upgraded)
+        return toUserProfile(user.uid, { ...data, ...upgraded })
+      }
+      return toUserProfile(user.uid, data)
+    }
+    const data = {
+      uid: user.uid,
+      displayName: user.displayName ?? '',
+      email: user.email ?? '',
+      createdAt: serverTimestamp(),
+      demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
+      role: 'user' as const,
+      isAnonymous: false,
+    }
+    tx.set(ref, data)
+    return {
+      uid: user.uid,
+      displayName: data.displayName,
+      email: data.email,
+      createdAt: Date.now(),
+      demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
+      role: 'user' as const,
+      isAnonymous: false,
+    }
+  })
+  return profile
+}
+
+/**
+ * Create the Firestore profile for an ANONYMOUS guest — inside a
+ * transaction, only when `users/{uid}` does not exist yet. Guests get
+ * the $10,000 demo balance, the `user` role, `isAnonymous: true`,
+ * displayName 'Guest' and an empty email. Safe to call on every
+ * auth-state change: existing profiles are left untouched.
+ */
+export async function ensureAnonymousProfile(user: User): Promise<UserProfile> {
+  const { db } = getFirebase()
+  const ref = doc(db, PROFILE_COLLECTION, user.uid)
+  const profile = await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref)
+    if (snap.exists()) return toUserProfile(user.uid, snap.data())
+    const data = {
+      uid: user.uid,
+      displayName: 'Guest',
+      email: '',
+      createdAt: serverTimestamp(),
+      demoBalanceUsd: ANONYMOUS_DEMO_BALANCE_USD,
+      role: 'user' as const,
+      isAnonymous: true,
+    }
+    tx.set(ref, data)
+    return {
+      uid: user.uid,
+      displayName: data.displayName,
+      email: data.email,
+      createdAt: Date.now(),
+      demoBalanceUsd: ANONYMOUS_DEMO_BALANCE_USD,
+      role: 'user' as const,
+      isAnonymous: true,
+    }
+  })
+  return profile
+}
+
+/**
+ * Sign in anonymously (Firebase Anonymous Auth) and return the guest
+ * user. The caller (AuthContext) ensures the guest profile. Throws
+ * `auth/operation-not-allowed` when Anonymous sign-in is not enabled
+ * in the Firebase console — the AuthContext then falls back to a
+ * local-only guest mode.
+ */
+export async function signInAnonymouslyUser(): Promise<User> {
+  const { auth } = getFirebase()
+  const cred = await signInAnonymously(auth)
+  return cred.user
+}
+
+/** Register a fresh email/password account and create its profile ($0). */
+async function createFreshEmailAccount(
+  email: string,
+  password: string,
+  displayName: string,
+): Promise<UserProfile> {
+  const { auth } = getFirebase()
+  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password)
+  const name = displayName.trim()
+  if (name) {
+    await updateProfile(cred.user, { displayName: name })
+  }
+  return ensureUserProfile(cred.user)
+}
+
+/**
+ * Register a new account and create its Firestore profile ($0 balance).
+ *
+ * When the current user is an anonymous guest, the email/password
+ * credential is LINKED to the guest account instead of creating a new
+ * one, so the uid — and the guest's trading data — is preserved. After
+ * a successful link the profile becomes registered (`isAnonymous:
+ * false`, `demoBalanceUsd: 0`) and the trading state is reset to a
+ * fresh $0 (no positions, no history): a registered account starts at
+ * $0 until a deposit is made.
+ *
+ * If the email is already registered to another account
+ * (`auth/credential-already-in-use`), linking is impossible, so the
+ * anonymous session is signed out and a fresh email/password account
+ * is created instead ($0). The guest's trading data stays under the
+ * old anonymous uid on this device and is not carried over.
+ */
+export async function signUp(
+  email: string,
+  password: string,
+  displayName: string,
+): Promise<UserProfile> {
+  const { auth } = getFirebase()
+  const current = auth.currentUser
+  if (current?.isAnonymous) {
+    const credential = EmailAuthProvider.credential(email.trim(), password)
+    try {
+      const cred = await linkWithCredential(current, credential)
+      const name = displayName.trim()
+      if (name) {
+        await updateProfile(cred.user, { displayName: name })
+      }
+      const profile = await ensureUserProfile(cred.user)
+      // Fresh registered account: $0 trading state, no guest positions.
+      await resetTradingAccount(cred.user.uid, REGISTERED_STARTING_BALANCE_USD)
+      return profile
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code === 'auth/credential-already-in-use') {
+        // The email belongs to another account: drop the guest session
+        // and register a fresh account with that email instead.
+        await firebaseSignOut(auth)
+        return createFreshEmailAccount(email, password, displayName)
+      }
+      throw err
+    }
+  }
+  return createFreshEmailAccount(email, password, displayName)
+}
+
+/** Sign in with email + password. Also repairs a missing profile. */
+export async function signIn(email: string, password: string): Promise<UserProfile> {
+  const { auth } = getFirebase()
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), password)
+  return ensureUserProfile(cred.user)
+}
+
+/** Sign out the current user. */
+export async function signOut(): Promise<void> {
+  const { auth } = getFirebase()
+  await firebaseSignOut(auth)
+}
+
+/** Subscribe to auth-state changes; returns an unsubscribe function. */
+export function onAuthChanged(callback: (user: User | null) => void): () => void {
+  const { auth } = getFirebase()
+  return onAuthStateChanged(auth, callback)
+}

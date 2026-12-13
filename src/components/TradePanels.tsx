@@ -1,0 +1,803 @@
+/**
+ * Trade page side panels (Quotex-style left sidebar + modals).
+ *
+ * - Left sidebar rail (desktop): Trade, History, Support, Account,
+ *   Leaderboard, Market, More. On mobile the Trade page shows a "More"
+ *   button that opens the same options.
+ * - Trade History is NOT rendered inline below the Trade view any more —
+ *   it opens as a modal from the sidebar or the trade panel.
+ * - Support / Account / Leaderboard open as modals. All data shown here
+ *   is practice data: the leaderboard ranks simulated traders, and the
+ *   account panel shows the signed-in Firebase user's real profile
+ *   (name, email, account id) with the practice balance. No real money,
+ *   no real traders.
+ */
+import { useMemo, useState, type ReactNode } from 'react'
+import {
+  CandlestickChart,
+  ChevronRight,
+  Ellipsis,
+  History,
+  LifeBuoy,
+  Plus,
+  RotateCcw,
+  Search,
+  Store,
+  TrendingDown,
+  TrendingUp,
+  Trophy,
+  User,
+  X,
+} from 'lucide-react'
+import { OTC_PAIRS } from '../services/otcPairs'
+import PairBadges from './PairBadges'
+import DemoBalanceEditor from './DemoBalanceEditor'
+import { useAuth } from '../context/AuthContext'
+import type { OtcPair, TradeRecord } from '../types'
+import { formatClock, formatUsd } from '../lib/format'
+
+export type TradePanelId = 'history' | 'support' | 'account' | 'leaderboard' | 'market' | 'more'
+
+/** Small pill showing a market's kind — "Demo" (amber) or "Real" (green). */
+function MarketKindTag({ kind }: { kind: OtcPair['kind'] }) {
+  return (
+    <span
+      className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+        kind === 'real' ? 'bg-up/15 text-up' : 'bg-amber-400/15 text-amber-300'
+      }`}
+    >
+      {kind === 'real' ? 'Real' : 'Demo'}
+    </span>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Modal shell                                                         */
+/* ------------------------------------------------------------------ */
+
+function Modal({
+  title,
+  onClose,
+  wide,
+  children,
+}: {
+  title: string
+  onClose: () => void
+  wide?: boolean
+  children: ReactNode
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/70 sm:items-center sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={onClose}
+    >
+      <div
+        className={`max-h-[88dvh] w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} overflow-y-auto rounded-t-2xl border border-white/10 bg-ink-900 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-2xl sm:p-5`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h3 className="text-lg font-bold text-white">{title}</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Left sidebar rail                                                   */
+/* ------------------------------------------------------------------ */
+
+const SIDEBAR_ITEMS = [
+  { id: 'trade', label: 'Trade', icon: CandlestickChart },
+  { id: 'history', label: 'History', icon: History },
+  { id: 'support', label: 'Support', icon: LifeBuoy },
+  { id: 'account', label: 'Account', icon: User },
+  { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+  { id: 'market', label: 'Market', icon: Store },
+  { id: 'more', label: 'More', icon: Ellipsis },
+] as const
+
+export type SidebarSelection = 'trade' | TradePanelId
+
+export function TradeSidebar({
+  activePanel,
+  onSelect,
+}: {
+  /** Currently open panel, or null when the Trade view itself is active. */
+  activePanel: TradePanelId | null
+  onSelect: (selection: SidebarSelection) => void
+}) {
+  return (
+    <aside
+      className="sticky top-16 hidden h-[calc(100vh-4rem)] w-[92px] shrink-0 flex-col items-stretch gap-1 overflow-y-auto border-r border-white/10 py-3 pr-2 md:flex"
+      aria-label="Trade sidebar"
+    >
+      {SIDEBAR_ITEMS.map((item) => {
+        const isActive =
+          item.id === 'trade' ? activePanel === null : activePanel === (item.id as TradePanelId)
+        const Icon = item.icon
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelect(item.id)}
+            aria-current={isActive ? 'page' : undefined}
+            className={`flex flex-col items-center gap-1.5 rounded-xl px-1 py-2.5 text-[11px] font-semibold transition-colors ${
+              isActive
+                ? 'bg-accent/15 text-accent'
+                : 'text-slate-400 hover:bg-white/5 hover:text-white'
+            }`}
+          >
+            <Icon className="h-5 w-5" />
+            {item.label}
+          </button>
+        )
+      })}
+      <p className="mt-auto px-1 pt-4 text-center text-[10px] leading-tight text-slate-600">
+        Simulated data only
+      </p>
+    </aside>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Add-market picker (the + button / Market sidebar item)              */
+/* ------------------------------------------------------------------ */
+
+export function AddMarketModal({
+  activeSymbols,
+  onAdd,
+  onClose,
+}: {
+  activeSymbols: string[]
+  /** Called when a pair is tapped — adds it as an active tab and selects it. */
+  onAdd: (pair: OtcPair) => void
+  onClose: () => void
+}) {
+  const [search, setSearch] = useState('')
+  const visible = useMemo(() => {
+    const q = search.trim().toUpperCase()
+    return OTC_PAIRS.filter((p) => q === '' || p.symbol.toUpperCase().includes(q))
+  }, [search])
+
+  return (
+    <Modal title="Add a market" onClose={onClose}>
+      <label className="relative block">
+        <span className="sr-only">Search markets</span>
+        <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search pairs — e.g. USD/BDT, EUR…"
+          className="w-full rounded-lg border border-white/10 bg-ink-850 py-2.5 pr-3 pl-9 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none"
+        />
+      </label>
+      <ul className="mt-3 space-y-1.5">
+        {visible.map((pair) => {
+          const added = activeSymbols.includes(pair.symbol)
+          return (
+            <li key={pair.symbol}>
+              <button
+                type="button"
+                disabled={added}
+                onClick={() => onAdd(pair)}
+                className={`flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-left transition-colors ${
+                  added
+                    ? 'cursor-default border-white/5 bg-white/[0.02] opacity-60'
+                    : 'border-white/10 bg-ink-850 hover:border-accent/50'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <PairBadges symbol={pair.symbol} />
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-1.5">
+                      <span className="block text-sm font-bold text-white">{pair.symbol}</span>
+                      <MarketKindTag kind={pair.kind} />
+                    </span>
+                    <span className="mt-0.5 block text-xs text-slate-500">
+                      Payout {pair.payoutPercent}%
+                    </span>
+                  </span>
+                </span>
+                {added ? (
+                  <span className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-bold text-slate-300">
+                    Added
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-ink-950">
+                    <Plus className="h-3.5 w-3.5" /> Add
+                  </span>
+                )}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      {visible.length === 0 && (
+        <p className="py-8 text-center text-sm text-slate-400">
+          No OTC pair matches “{search}”.
+        </p>
+      )}
+      <p className="mt-4 text-xs text-slate-500">
+        Tap a pair to add it as a market tab. Tap the X on a tab any time to remove it again.
+      </p>
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Mobile market sheet — all OTC markets, tap one to trade it          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Bottom sheet used by the mobile portrait Trade view: the dropdown
+ * arrow beside the market name opens this list of ALL OTC markets.
+ * Tapping a market selects it immediately and closes the sheet.
+ */
+export function MobileMarketSheet({
+  onSelect,
+  onClose,
+}: {
+  /** Called with the tapped pair — the caller selects it and closes the sheet. */
+  onSelect: (pair: OtcPair) => void
+  onClose: () => void
+}) {
+  const [search, setSearch] = useState('')
+  const visible = useMemo(() => {
+    const q = search.trim().toUpperCase()
+    return OTC_PAIRS.filter((p) => q === '' || p.symbol.toUpperCase().includes(q))
+  }, [search])
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/70"
+      role="dialog"
+      aria-modal="true"
+      aria-label="All markets"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[82dvh] w-full overflow-y-auto rounded-t-2xl border border-white/10 bg-ink-900 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <h3 className="text-lg font-bold text-white">All markets</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <label className="relative block">
+          <span className="sr-only">Search markets</span>
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search pairs — e.g. USD/BDT, EUR…"
+            className="w-full rounded-lg border border-white/10 bg-ink-850 py-2.5 pr-3 pl-9 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none"
+          />
+        </label>
+        <ul className="mt-3 space-y-1.5">
+          {visible.map((pair) => (
+            <li key={pair.symbol}>
+              <button
+                type="button"
+                onClick={() => onSelect(pair)}
+                className="flex w-full items-center justify-between gap-3 rounded-xl border border-white/10 bg-ink-850 px-4 py-2.5 text-left transition-colors hover:border-accent/50"
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <PairBadges symbol={pair.symbol} />
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-1.5">
+                      <span className="block text-sm font-bold text-white">{pair.symbol}</span>
+                      <MarketKindTag kind={pair.kind} />
+                    </span>
+                    <span className="mt-0.5 block text-xs text-slate-500">
+                      Payout {pair.payoutPercent}%
+                    </span>
+                  </span>
+                </span>
+                <ChevronRight className="h-5 w-5 shrink-0 text-slate-500" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        {visible.length === 0 && (
+          <p className="py-8 text-center text-sm text-slate-400">
+            No OTC pair matches “{search}”.
+          </p>
+        )}
+        <p className="mt-4 text-xs text-slate-500">
+          Tap any market to trade it. Prices are simulated — not live market prices.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Trade history modal (replaces the inline history below the chart)   */
+/* ------------------------------------------------------------------ */
+
+export function HistoryModal({
+  history,
+  balanceUsd,
+  totalPnlUsd,
+  onClose,
+}: {
+  history: TradeRecord[]
+  balanceUsd: number
+  totalPnlUsd: number
+  onClose: () => void
+}) {
+  return (
+    <Modal title="Trade history" onClose={onClose} wide>
+      <p className="mb-4 text-sm text-slate-400">
+        Balance{' '}
+        <span className="font-mono font-bold text-white">{formatUsd(balanceUsd)}</span>
+        {' · '}
+        <span className={totalPnlUsd >= 0 ? 'text-up' : 'text-down'}>
+          Total P&amp;L {totalPnlUsd >= 0 ? '+' : ''}
+          {formatUsd(totalPnlUsd)}
+        </span>
+      </p>
+      {history.length === 0 ? (
+        <p className="py-6 text-center text-sm text-slate-400">
+          No trades yet. Your settled trades will appear here with entry price, exit price and
+          result.
+        </p>
+      ) : (
+        <>
+        {/* Mobile: one card per trade — no horizontal scrolling. */}
+        <ul className="space-y-2.5 sm:hidden">
+          {history.map((t) => (
+            <li key={t.id} className="rounded-xl border border-white/10 bg-ink-850 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="min-w-0 truncate text-sm font-bold text-white">{t.symbol}</p>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold ${
+                    t.status === 'OPEN'
+                      ? 'bg-amber-400/15 text-amber-300'
+                      : t.outcome === 'WIN'
+                        ? 'bg-up/15 text-up'
+                        : t.outcome === 'LOSS'
+                          ? 'bg-down/15 text-down'
+                          : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  {t.status === 'OPEN' ? 'OPEN' : t.outcome}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                <span className={`font-semibold ${t.direction === 'UP' ? 'text-up' : 'text-down'}`}>
+<span className="inline-flex items-center gap-0.5">
+                    {t.direction === 'UP' ? (
+                      <TrendingUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <TrendingDown className="h-3.5 w-3.5" />
+                    )}
+                    {t.direction}
+                  </span>
+                </span>
+                {' · '}
+                {formatUsd(t.amountUsd)}
+                {' · '}
+                <span
+                  className={`font-mono font-semibold ${(t.pnlUsd ?? 0) >= 0 ? 'text-up' : 'text-down'}`}
+                >
+                  {t.status === 'OPEN'
+                    ? '—'
+                    : `${(t.pnlUsd ?? 0) >= 0 ? '+' : ''}${formatUsd(t.pnlUsd ?? 0)}`}
+                </span>
+              </p>
+              <p className="mt-1 font-mono text-[11px] text-slate-500">
+                Placed {formatClock(t.createdAt)} · Expires{' '}
+                {t.expiresAt !== undefined
+                  ? formatClock(t.expiresAt)
+                  : t.durationSeconds !== undefined
+                    ? formatClock(t.createdAt + t.durationSeconds * 1000)
+                    : '—'}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                Entry {t.priceUsd.toFixed(5)} · Exit{' '}
+                {t.exitPriceUsd !== undefined ? t.exitPriceUsd.toFixed(5) : '—'}
+              </p>
+            </li>
+          ))}
+        </ul>
+        {/* Tablet/desktop: full table. */}
+        <div className="hidden overflow-x-auto sm:block">
+          <table className="w-full min-w-[720px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-white/10 text-xs tracking-wider text-slate-500 uppercase">
+                <th className="py-2 pr-3 font-semibold">Placed</th>
+                <th className="py-2 pr-3 font-semibold">Expires</th>
+                <th className="py-2 pr-3 font-semibold">Pair</th>
+                <th className="py-2 pr-3 font-semibold">Direction</th>
+                <th className="py-2 pr-3 font-semibold">Amount</th>
+                <th className="py-2 pr-3 font-semibold">Entry</th>
+                <th className="py-2 pr-3 font-semibold">Exit</th>
+                <th className="py-2 pr-3 font-semibold">Result</th>
+                <th className="py-2 font-semibold">P&amp;L</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.map((t) => (
+                <tr key={t.id} className="border-b border-white/5 text-slate-300">
+                  <td className="py-2.5 pr-3 font-mono text-xs">{formatClock(t.createdAt)}</td>
+                  <td className="py-2.5 pr-3 font-mono text-xs">
+                    {t.expiresAt !== undefined
+                      ? formatClock(t.expiresAt)
+                      : t.durationSeconds !== undefined
+                        ? formatClock(t.createdAt + t.durationSeconds * 1000)
+                        : '—'}
+                  </td>
+                  <td className="py-2.5 pr-3 font-semibold text-white">{t.symbol}</td>
+                  <td className="py-2.5 pr-3">
+                    <span className={`font-semibold ${t.direction === 'UP' ? 'text-up' : 'text-down'}`}>
+<span className="inline-flex items-center gap-0.5">
+                        {t.direction === 'UP' ? (
+                          <TrendingUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <TrendingDown className="h-3.5 w-3.5" />
+                        )}
+                        {t.direction}
+                      </span>
+                    </span>
+                  </td>
+                  <td className="py-2.5 pr-3 font-mono">{formatUsd(t.amountUsd)}</td>
+                  <td className="py-2.5 pr-3 font-mono">{t.priceUsd.toFixed(5)}</td>
+                  <td className="py-2.5 pr-3 font-mono">
+                    {t.exitPriceUsd !== undefined ? t.exitPriceUsd.toFixed(5) : '—'}
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    {t.status === 'OPEN' ? (
+                      <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-xs font-bold text-amber-300">
+                        OPEN
+                      </span>
+                    ) : t.outcome === 'WIN' ? (
+                      <span className="rounded-full bg-up/15 px-2 py-0.5 text-xs font-bold text-up">WIN</span>
+                    ) : t.outcome === 'LOSS' ? (
+                      <span className="rounded-full bg-down/15 px-2 py-0.5 text-xs font-bold text-down">
+                        LOSS
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs font-bold text-slate-300">
+                        TIE
+                      </span>
+                    )}
+                  </td>
+                  <td
+                    className={`py-2.5 font-mono font-semibold ${
+                      (t.pnlUsd ?? 0) >= 0 ? 'text-up' : 'text-down'
+                    }`}
+                  >
+                    {t.status === 'OPEN'
+                      ? '—'
+                      : `${(t.pnlUsd ?? 0) >= 0 ? '+' : ''}${formatUsd(t.pnlUsd ?? 0)}`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        </>
+      )}
+      <p className="mt-4 text-xs text-slate-500">
+        History is saved to your account and survives a page refresh.
+      </p>
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Support modal                                                       */
+/* ------------------------------------------------------------------ */
+
+const SUPPORT_FAQ = [
+  {
+    q: 'How do I place a trade?',
+    a: 'Pick a market tab, choose a trade time (for example 00:19), set an investment between $0.40 and $3,000, then tap Buy (price goes UP) or Sell (price goes DOWN). The trade settles exactly when the time elapses.',
+  },
+  {
+    q: 'Is this real money?',
+    a: 'No. Every price is simulated in your browser and your balance is practice money. No real money, deposits or withdrawals happen here.',
+  },
+  {
+    q: 'Why did my trade win or lose?',
+    a: 'At expiry the live simulated price is compared with your entry price. If you picked UP and the price is higher, you win the payout; if it is lower, you lose the stake; if it is exactly equal, your stake is refunded.',
+  },
+  {
+    q: 'How do I reset my account?',
+    a: 'Use "Reset account" in the More menu. Your balance returns to your starting balance and open positions and history are cleared.',
+  },
+]
+
+export function SupportModal({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal title="Support" onClose={onClose}>
+      <p className="mb-4 text-sm leading-relaxed text-slate-400">
+        Support for NK Trader. This is a trading simulation — no real funds are involved.
+      </p>
+      <ul className="space-y-3">
+        {SUPPORT_FAQ.map((item) => (
+          <li key={item.q} className="rounded-xl border border-white/10 bg-ink-850 p-4">
+            <p className="text-sm font-bold text-white">{item.q}</p>
+            <p className="mt-1 text-sm leading-relaxed text-slate-400">{item.a}</p>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-4 text-xs text-slate-500">
+        Support address: support@nk-trader.demo (not a real support desk yet).
+      </p>
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Account modal                                                       */
+/* ------------------------------------------------------------------ */
+
+export function AccountModal({
+  balanceUsd,
+  accountId,
+  displayName,
+  email,
+  createdAt,
+  onClose,
+}: {
+  balanceUsd: number
+  accountId: string
+  /** Real display name from the signed-in Firebase profile. */
+  displayName: string
+  /** Real email from the signed-in Firebase profile. */
+  email: string
+  createdAt: number
+  onClose: () => void
+}) {
+  /** Anonymous guests can edit their $10,000 demo balance (see below). */
+  const { isAnonymous } = useAuth()
+  const rows: Array<[string, string]> = [
+    ['Username', displayName],
+    ['Account ID', accountId],
+    ['Email', email],
+    [
+      'Account created',
+      new Date(createdAt).toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }),
+    ],
+    ['Balance', formatUsd(balanceUsd)],
+    ['Account type', 'Practice — simulated, no real money'],
+  ]
+  return (
+    <Modal title="Account" onClose={onClose}>
+      <div className="mb-4 flex items-center gap-3">
+        <span className="flex h-12 w-12 items-center justify-center rounded-full bg-accent/20 text-accent">
+          <User className="h-6 w-6" />
+        </span>
+        <div>
+          <p className="text-base font-bold text-white">{displayName}</p>
+          <p className="text-xs text-slate-500">Firebase account · practice, no real money</p>
+        </div>
+      </div>
+      <dl className="space-y-2">
+        {rows.map(([label, value]) => (
+          <div
+            key={label}
+            className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-ink-850 px-4 py-3 text-sm"
+          >
+            <dt className="shrink-0 text-slate-400">{label}</dt>
+            <dd className="min-w-0 text-right font-mono font-semibold break-all text-white">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {/* Anonymous guests only: edit the $10,000 demo balance again and again. */}
+      {isAnonymous && (
+        <div className="mt-4">
+          <DemoBalanceEditor currentBalanceUsd={balanceUsd} />
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Leaderboard modal — demo ranking by profit / loss                   */
+/* ------------------------------------------------------------------ */
+
+interface DemoTrader {
+  name: string
+  pnlUsd: number
+  trades: number
+  winRate: number
+}
+
+/** Fixed demo leaderboard rows — simulated demo traders, clearly labelled. */
+const DEMO_TRADERS: DemoTrader[] = [
+  { name: 'Rahim_Trader', pnlUsd: 1248.4, trades: 46, winRate: 63 },
+  { name: 'FX_Hunter_BD', pnlUsd: 986.2, trades: 39, winRate: 58 },
+  { name: 'CryptoQueen', pnlUsd: 742.1, trades: 51, winRate: 55 },
+  { name: 'DhakaBull', pnlUsd: 388.75, trades: 28, winRate: 52 },
+  { name: 'SilentWolf', pnlUsd: 120.0, trades: 33, winRate: 49 },
+  { name: 'PipMaster', pnlUsd: -86.4, trades: 24, winRate: 44 },
+  { name: 'Newbie_99', pnlUsd: -214.9, trades: 19, winRate: 37 },
+]
+
+export function LeaderboardModal({
+  userPnlUsd,
+  userTrades,
+  userWinRate,
+  onClose,
+}: {
+  userPnlUsd: number
+  userTrades: number
+  userWinRate: number | null
+  onClose: () => void
+}) {
+  const rows = useMemo(() => {
+    const all: DemoTrader[] = [
+      ...DEMO_TRADERS,
+      { name: 'You (Trader)', pnlUsd: userPnlUsd, trades: userTrades, winRate: userWinRate ?? 0 },
+    ]
+    return [...all].sort((a, b) => b.pnlUsd - a.pnlUsd)
+  }, [userPnlUsd, userTrades, userWinRate])
+
+  return (
+    <Modal title="Leaderboard" onClose={onClose} wide>
+      <p className="mb-4 text-sm text-slate-400">
+        Practice leaderboard — simulated traders and practice profit/loss only. Your own row is
+        computed from your trade history.
+      </p>
+      {/* Mobile: one card per trader — no horizontal scrolling. */}
+      <ul className="space-y-2.5 sm:hidden">
+        {rows.map((row, i) => {
+          const isYou = row.name.startsWith('You ')
+          return (
+            <li
+              key={row.name}
+              className={`rounded-xl border px-3.5 py-3 ${
+                isYou ? 'border-accent/50 bg-accent/10' : 'border-white/10 bg-ink-850'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="min-w-0 truncate text-sm font-bold text-white">
+                  <span className="mr-1.5 font-mono text-slate-400">#{i + 1}</span>
+                  {row.name}
+                </p>
+                <span
+                  className={`shrink-0 font-mono text-sm font-bold whitespace-nowrap ${
+                    row.pnlUsd >= 0 ? 'text-up' : 'text-down'
+                  }`}
+                >
+                  {row.pnlUsd >= 0 ? '+' : ''}
+                  {formatUsd(row.pnlUsd)}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                {row.trades} trades · Win rate {row.trades > 0 ? `${row.winRate}%` : '—'}
+              </p>
+            </li>
+          )
+        })}
+      </ul>
+      {/* Tablet/desktop: full table. */}
+      <div className="hidden overflow-x-auto sm:block">
+        <table className="w-full min-w-[520px] text-left text-sm">
+          <thead>
+            <tr className="border-b border-white/10 text-xs tracking-wider text-slate-500 uppercase">
+              <th className="py-2 pr-3 font-semibold">Rank</th>
+              <th className="py-2 pr-3 font-semibold">Trader</th>
+              <th className="py-2 pr-3 font-semibold">Trades</th>
+              <th className="py-2 pr-3 font-semibold">Win rate</th>
+              <th className="py-2 font-semibold">Profit / Loss</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, i) => {
+              const isYou = row.name.startsWith('You ')
+              return (
+                <tr
+                  key={row.name}
+                  className={`border-b border-white/5 ${isYou ? 'bg-accent/10 text-white' : 'text-slate-300'}`}
+                >
+                  <td className="py-2.5 pr-3 font-mono font-bold whitespace-nowrap text-white">#{i + 1}</td>
+                  <td className="py-2.5 pr-3 font-semibold whitespace-nowrap text-white">{row.name}</td>
+                  <td className="py-2.5 pr-3 font-mono">{row.trades}</td>
+                  <td className="py-2.5 pr-3 font-mono">
+                    {row.trades > 0 ? `${row.winRate}%` : '—'}
+                  </td>
+                  <td
+                    className={`py-2.5 font-mono font-bold whitespace-nowrap ${row.pnlUsd >= 0 ? 'text-up' : 'text-down'}`}
+                  >
+                    {row.pnlUsd >= 0 ? '+' : ''}
+                    {formatUsd(row.pnlUsd)}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* More modal                                                          */
+/* ------------------------------------------------------------------ */
+
+export function MoreModal({
+  onSelect,
+  onResetDemo,
+  onClose,
+}: {
+  onSelect: (panel: TradePanelId) => void
+  onResetDemo: () => void
+  onClose: () => void
+}) {
+  const entries: Array<{ id: TradePanelId; label: string; icon: typeof History }> = [
+    { id: 'history', label: 'Trade history', icon: History },
+    { id: 'support', label: 'Support', icon: LifeBuoy },
+    { id: 'account', label: 'Account', icon: User },
+    { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+    { id: 'market', label: 'Add a market', icon: Store },
+  ]
+  return (
+    <Modal title="More" onClose={onClose}>
+      <ul className="space-y-1.5">
+        {entries.map((entry) => {
+          const Icon = entry.icon
+          return (
+            <li key={entry.id}>
+              <button
+                type="button"
+                onClick={() => onSelect(entry.id)}
+                className="flex w-full items-center gap-3 rounded-xl border border-white/10 bg-ink-850 px-4 py-3 text-left text-sm font-semibold text-white transition-colors hover:border-white/25"
+              >
+                <Icon className="h-4 w-4 text-accent" />
+                {entry.label}
+              </button>
+            </li>
+          )
+        })}
+        <li>
+          <button
+            type="button"
+            onClick={() => {
+              onResetDemo()
+              onClose()
+            }}
+            className="flex w-full items-center gap-3 rounded-xl border border-white/10 bg-ink-850 px-4 py-3 text-left text-sm font-semibold text-white transition-colors hover:border-white/25"
+          >
+            <RotateCcw className="h-4 w-4 text-accent" />
+            Reset account (balance returns to your starting balance)
+          </button>
+        </li>
+      </ul>
+      <p className="mt-4 text-xs text-slate-500">
+        NK Trader — practice trading. No real money, no real trading.
+      </p>
+    </Modal>
+  )
+}
