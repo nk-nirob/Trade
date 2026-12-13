@@ -52,11 +52,11 @@ export default function Navbar({
           type="button"
           onClick={onGoHome}
           className="flex shrink-0 items-center gap-2.5"
-          aria-label="NK Trader home"
+          aria-label="NS Trader home"
         >
           <SiteLogo className="h-9 w-9 shrink-0 rounded-lg" />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap text-white">
-            NK <span className="text-accent">Trader</span>
+            NS <span className="text-accent">Trader</span>
           </span>
         </button>
 

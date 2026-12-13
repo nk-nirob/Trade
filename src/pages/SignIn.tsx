@@ -48,12 +48,12 @@ export default function SignIn({
   return (
     <AuthShell
       title="Welcome back"
-      subtitle="Sign in to your NK Trader account and continue trading."
+      subtitle="Sign in to your NS Trader account and continue trading."
       error={error}
       onGoHome={onGoHome}
       footer={
         <>
-          New to NK Trader?{' '}
+          New to NS Trader?{' '}
           <button
             type="button"
             onClick={onGoSignUp}

@@ -14,7 +14,7 @@
  * All functions are pure and take `nowMs` explicitly so they are easy
  * to unit-test (pass a fixed timestamp, e.g. in Asia/Dhaka).
  */
-import type { BusinessDay, UTCTimestamp } from 'lightweight-charts'
+import type { BusinessDay, TickMarkType, Time, UTCTimestamp } from 'lightweight-charts'
 
 const MS_PER_SECOND = 1000
 const SECONDS_PER_DAY = 86400
@@ -158,4 +158,22 @@ export function formatLocalChartTime(time: UTCTimestamp | BusinessDay): string {
     return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   }
   return `${pad(time.day)} ${new Date(time.year, time.month - 1, time.day).toLocaleDateString('en-GB', { month: 'short' })}`
+}
+
+/**
+ * Time-axis tick formatter for lightweight-charts (`timeScale.tickMarkFormatter`).
+ * The library's built-in tick formatter uses UTC and `localization.timeFormatter`
+ * only formats the crosshair label — never the axis ticks — so without this the
+ * axis showed UTC times (hours off Dhaka). This adapter reuses
+ * formatLocalChartTime so axis ticks show local time. A `string` time (a
+ * BusinessDay serialised as "YYYY-MM-DD") is passed through unchanged; the
+ * app only ever feeds numeric UTC timestamps, so that branch never fires.
+ */
+export function formatLocalTickMark(
+  time: Time,
+  _tickMarkType: TickMarkType,
+  _locale: string,
+): string | null {
+  if (typeof time === 'string') return time
+  return formatLocalChartTime(time)
 }

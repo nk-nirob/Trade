@@ -13,7 +13,7 @@ interface SiteLogoProps {
   alt?: string
 }
 
-export default function SiteLogo({ className = 'h-8 w-8', alt = 'NK Trader' }: SiteLogoProps) {
+export default function SiteLogo({ className = 'h-8 w-8', alt = 'NS Trader' }: SiteLogoProps) {
   const src = useLogoUrl()
   return (
     <img

@@ -33,11 +33,11 @@ export function AuthShell({
           type="button"
           onClick={onGoHome}
           className="flex items-center gap-2.5"
-          aria-label="NK Trader home"
+          aria-label="NS Trader home"
         >
           <SiteLogo className="h-9 w-9 rounded-lg" />
           <span className="text-lg font-bold tracking-tight text-white">
-            NK <span className="text-accent">Trader</span>
+            NS <span className="text-accent">Trader</span>
           </span>
         </button>
         <button

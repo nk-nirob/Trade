@@ -18,8 +18,8 @@
  * email/password and opens this panel. See `src/services/admin.ts`.
  *
  * This page is exported only — the coordinator wires the route and
- * the navbar link. It does not contain NKB controls (another worker)
- * or deposit/withdrawal.
+ * the navbar link. It also renders the NKB market controls
+ * (`NkbControls`); it does not contain deposit/withdrawal.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, RefreshCw, Search, ShieldAlert, TrendingUp } from 'lucide-react'

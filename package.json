@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "test:deterministic": "node scripts/test-deterministic-price.ts",
+    "test:local-time": "TZ=Asia/Dhaka node scripts/test-local-time.ts",
     "lint": "oxlint",
     "preview": "vite preview"
   },

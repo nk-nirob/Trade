@@ -554,7 +554,7 @@ export function SupportModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Support" onClose={onClose}>
       <p className="mb-4 text-sm leading-relaxed text-slate-400">
-        Support for NK Trader. This is a trading simulation — no real funds are involved.
+        Support for NS Trader. This is a trading simulation — no real funds are involved.
       </p>
       <ul className="space-y-3">
         {SUPPORT_FAQ.map((item) => (
@@ -565,7 +565,7 @@ export function SupportModal({ onClose }: { onClose: () => void }) {
         ))}
       </ul>
       <p className="mt-4 text-xs text-slate-500">
-        Support address: support@nk-trader.demo (not a real support desk yet).
+        Support address: support@ns-trader.demo (not a real support desk yet).
       </p>
     </Modal>
   )
@@ -815,7 +815,7 @@ export function MoreModal({
         </li>
       </ul>
       <p className="mt-4 text-xs text-slate-500">
-        NK Trader — practice trading. No real money, no real trading.
+        NS Trader — practice trading. No real money, no real trading.
       </p>
     </Modal>
   )

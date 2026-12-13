@@ -71,7 +71,7 @@ function AppContent() {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-ink-950">
         <SiteLogo className="h-16 w-16 rounded-2xl" />
-        <p className="text-sm font-semibold text-slate-400">Loading NK Trader…</p>
+        <p className="text-sm font-semibold text-slate-400">Loading NS Trader…</p>
       </div>
     )
   }

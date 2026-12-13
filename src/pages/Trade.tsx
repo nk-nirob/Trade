@@ -95,6 +95,7 @@ import {
 } from '../services/nkbPrice'
 import {
   formatLocalChartTime,
+  formatLocalTickMark,
   formatMinuteMark,
   localBucketStartMs,
   nextMinuteMarks,
@@ -128,6 +129,16 @@ import { formatClock, formatUsd } from '../lib/format'
  * ~6.5 h at 1m — instead of only the ~90 most recent candles.
  */
 const SEED_CANDLES = 400
+
+/**
+ * Local-time trades always plan against the 1-minute local candle
+ * (60s bucket), never against the user's arbitrary trade duration:
+ * the literal 30-second rule is defined on the candle that is
+ * closing, so planLocalTrade()/plannedExpiryMinuteMs() must be called
+ * with 60 here. `durationSeconds` still drives non-local-mode expiry
+ * and the stored trade duration.
+ */
+const LOCAL_CANDLE_SECONDS = 60
 
 /** Stable empty NKB event list — the chart effect's dep while another pair is selected. */
 const EMPTY_NKB_EVENTS: NkbEvent[] = []
@@ -423,9 +434,7 @@ export default function Trade({
   const [sessionOpen, setSessionOpen] = useState<number | null>(null)
   const [lastCandle, setLastCandle] = useState<Candle | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  /** Mobile portrait only: pending-trade toggle, bonus banner, deposit notice, market sheet, promo card. */
-  const [pendingTrade, setPendingTrade] = useState(false)
-  const [pendingMsg, setPendingMsg] = useState<string | null>(null)
+  /** Mobile portrait only: bonus banner, deposit notice, market sheet, promo card. */
   const [showBonus, setShowBonus] = useState(true)
   const [showDepositNotice, setShowDepositNotice] = useState(false)
   const [showPromo, setShowPromo] = useState(true)
@@ -459,8 +468,6 @@ export default function Trade({
       }
     >(),
   )
-  const pendingTimerRef = useRef<number | null>(null)
-
   const chartContainerRef = useRef<HTMLDivElement | null>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const seriesRef = useRef<ChartSeries | null>(null)
@@ -766,10 +773,10 @@ export default function Trade({
           crosshair: { mode: 0 },
           // Local clock time on the time axis: the library's built-in
           // formatter uses UTC, which is hours off local time for the
-          // user, so override it with a local-time formatter. The axis
-          // labels are drawn from the visible logical range, so they
-          // stay visible while the user pans left/right through
-          // history or into the empty space on the right.
+          // user, so override it with a local-time formatter. NOTE:
+          // `localization.timeFormatter` only formats the CROSSHAIR
+          // label — the axis ticks use `timeScale.tickMarkFormatter`,
+          // so both are set (the axis one is what was missing).
           localization: {
             locale: 'en-GB',
             timeFormatter: formatLocalChartTime,
@@ -787,6 +794,9 @@ export default function Trade({
             secondsVisible: true,
             ticksVisible: true,
             rightOffset: jobRightOffset,
+            // Axis ticks in LOCAL time (see the localization note
+            // above): without this the library formats ticks in UTC.
+            tickMarkFormatter: formatLocalTickMark,
           },
           rightPriceScale: { borderColor: '#243354' },
           // Panning like Quotex: touch-drag left/right moves through
@@ -1074,12 +1084,13 @@ export default function Trade({
       return
     }
     // Local time ON: plan the trade against the local clock now (at
-    // execution time, so the 3-second pending-trade delay is included).
-    // A minute mark tapped in the Local time picker wins: the trade
-    // ends exactly at that local time. Otherwise planLocalTrade()
-    // applies the literal 30-second rule — entry is always immediate,
-    // expiry is this candle's close when 30s or more remain in it,
-    // otherwise the next candle's close.
+    // execution time). A minute mark tapped in the Local time picker
+    // wins: the trade ends exactly at that local time. Otherwise
+    // planLocalTrade() applies the literal 30-second rule against the
+    // 1-minute local candle (LOCAL_CANDLE_SECONDS, not the user's
+    // trade duration) — entry is always immediate, expiry is this
+    // candle's close when 30s or more remain in it, otherwise the
+    // next candle's close.
     const nowMs = Date.now()
     let entryAtMs: number | undefined
     let expiresAtMs: number | undefined
@@ -1088,7 +1099,7 @@ export default function Trade({
         entryAtMs = nowMs
         expiresAtMs = selectedExpiryMs
       } else {
-        const localPlan = planLocalTrade(nowMs, durationSeconds)
+        const localPlan = planLocalTrade(nowMs, LOCAL_CANDLE_SECONDS)
         entryAtMs = localPlan.entryAtMs
         expiresAtMs = localPlan.expiresAtMs
       }
@@ -1129,17 +1140,8 @@ export default function Trade({
       setError('Waiting for the simulated price — try again in a second.')
       return
     }
-    // Pending trade (mobile toggle): the trade starts 3 seconds after the
-    // tap, at the simulated price of that moment — like the reference UI.
-    if (pendingTrade) {
-      setPendingMsg('Pending trade — starts in 3 seconds…')
-      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current)
-      pendingTimerRef.current = window.setTimeout(() => {
-        setPendingMsg(null)
-        void executeTrade(direction)
-      }, 3000)
-      return
-    }
+    // Trades execute immediately at the simulated price of this
+    // moment — there is no pending/delayed start.
     await executeTrade(direction)
   }
 
@@ -1151,14 +1153,6 @@ export default function Trade({
       setSelectedExpiryMs(null)
     }
   }, [now, selectedExpiryMs])
-
-  // Clear a pending-trade timer when leaving the page.
-  useEffect(
-    () => () => {
-      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current)
-    },
-    [],
-  )
 
   const resetDemo = () => {
     if (!window.confirm('Reset your account? Your balance returns to your starting balance. Open positions and history will be cleared.')) {
@@ -1215,7 +1209,7 @@ export default function Trade({
     localTimeEnabled && selectedExpiryMs !== null && selectedExpiryMs > now
       ? selectedExpiryMs
       : localTimeEnabled
-        ? plannedExpiryMinuteMs(now, durationSeconds)
+        ? plannedExpiryMinuteMs(now, LOCAL_CANDLE_SECONDS)
         : null
 
   /**
@@ -1853,11 +1847,11 @@ export default function Trade({
           type="button"
           onClick={onGoHome}
           className="flex shrink-0 items-center gap-2"
-          aria-label="NK Trader home"
+          aria-label="NS Trader home"
         >
           <SiteLogo className="h-8 w-8" />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap text-white">
-            NK <span className="text-accent">Trader</span>
+            NS <span className="text-accent">Trader</span>
           </span>
         </button>
         {/* Bonus banner — the same banner as the phone view, shared state. */}
@@ -2243,7 +2237,7 @@ export default function Trade({
 
         {/* Bottom trade panel — fixed height budget, never scrolls the page */}
         <section className="shrink-0 px-3 pt-2 pb-2">
-          {/* Market selector with dropdown arrow + pending toggle */}
+          {/* Market selector with dropdown arrow */}
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -2261,25 +2255,6 @@ export default function Trade({
               )}
               <ChevronDown className="h-4 w-4 shrink-0 text-slate-300" />
             </button>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="hidden text-[11px] font-bold tracking-wide whitespace-nowrap text-accent min-[420px]:inline">PENDING TRADE</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={pendingTrade}
-                aria-label="Pending trade"
-                onClick={() => setPendingTrade((v) => !v)}
-                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                  pendingTrade ? 'bg-accent' : 'bg-white/20'
-                }`}
-              >
-                <span
-                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
-                    pendingTrade ? 'left-[18px]' : 'left-0.5'
-                  }`}
-                />
-              </button>
-            </div>
           </div>
 
           {/* Timer + Investment — side by side on phones. Both use the
@@ -2415,11 +2390,6 @@ export default function Trade({
               {error}
             </p>
           )}
-          {pendingMsg && !error && (
-            <p role="status" className="mt-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-xs font-medium text-accent">
-              {pendingMsg}
-            </p>
-          )}
 
           {/* Buy / Sell — compact height so everything fits one screen */}
           <div className="mt-2 grid grid-cols-2 gap-2">
@@ -2465,17 +2435,8 @@ export default function Trade({
                           {pos.symbol} · {pos.direction}
                         </span>
                         <span className="block font-mono text-[11px] text-slate-500">
-                          {pos.pendingEntry && pos.entryAt !== undefined ? (
-                            <>
-                              Starts {formatClock(pos.entryAt)} · Expires{' '}
-                              {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
-                            </>
-                          ) : (
-                            <>
-                              Placed {formatClock(pos.createdAt)} · Expires{' '}
-                              {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
-                            </>
-                          )}
+                          Placed {formatClock(pos.createdAt)} · Expires{' '}
+                          {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
                         </span>
                       </span>
                       <span className="shrink-0 text-right">
@@ -2885,17 +2846,8 @@ export default function Trade({
                               · {formatUsd(pos.amountUsd)} · {pos.durationSeconds}s
                             </p>
                             <p className="mt-0.5 font-mono text-xs break-words text-slate-500">
-                              {pos.pendingEntry && pos.entryAt !== undefined ? (
-                                <>
-                                  Starts {formatClock(pos.entryAt)} · Expires{' '}
-                                  {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
-                                </>
-                              ) : (
-                                <>
-                                  Placed {formatClock(pos.createdAt)} · Expires{' '}
-                                  {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
-                                </>
-                              )}
+                              Placed {formatClock(pos.createdAt)} · Expires{' '}
+                              {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
                             </p>
                           </div>
                         </div>
@@ -2951,28 +2903,6 @@ export default function Trade({
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
               >
                 <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* PENDING TRADE toggle — same pending-trade behaviour as
-                on phones: the trade starts 3 seconds after Buy/Sell. */}
-            <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-ink-850 px-3 py-2">
-              <span className="text-xs font-bold tracking-wide text-accent">PENDING TRADE</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={pendingTrade}
-                aria-label="Pending trade"
-                onClick={() => setPendingTrade((v) => !v)}
-                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                  pendingTrade ? 'bg-accent' : 'bg-white/20'
-                }`}
-              >
-                <span
-                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
-                    pendingTrade ? 'left-[18px]' : 'left-0.5'
-                  }`}
-                />
               </button>
             </div>
 
