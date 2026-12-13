@@ -35,8 +35,22 @@ import { OTC_PAIRS } from '../services/otcPairs'
 import PairBadges from './PairBadges'
 import DemoBalanceEditor from './DemoBalanceEditor'
 import { useAuth } from '../context/AuthContext'
-import type { OtcPair, TradeRecord } from '../types'
+import type { AccountMode, OtcPair, TradeRecord } from '../types'
 import { formatClock, formatUsd } from '../lib/format'
+
+/** Small pill showing which account a trade was placed in — "Demo" (amber) or "Real" (green). */
+export function AccountModeTag({ mode }: { mode: AccountMode }) {
+  const isReal = mode === 'real'
+  return (
+    <span
+      className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+        isReal ? 'bg-up/15 text-up' : 'bg-amber-400/15 text-amber-300'
+      }`}
+    >
+      {isReal ? 'Real' : 'Demo'}
+    </span>
+  )
+}
 
 export type TradePanelId = 'history' | 'support' | 'account' | 'leaderboard' | 'market' | 'more'
 
@@ -436,18 +450,21 @@ export function HistoryModal({
             <li key={t.id} className="rounded-xl border border-white/10 bg-ink-850 p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="min-w-0 truncate text-sm font-bold text-white">{t.symbol}</p>
-                <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold ${
-                    t.status === 'OPEN'
-                      ? 'bg-amber-400/15 text-amber-300'
-                      : t.outcome === 'WIN'
-                        ? 'bg-up/15 text-up'
-                        : t.outcome === 'LOSS'
-                          ? 'bg-down/15 text-down'
-                          : 'bg-white/10 text-slate-300'
-                  }`}
-                >
-                  {t.status === 'OPEN' ? 'OPEN' : t.outcome}
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <AccountModeTag mode={t.accountMode ?? 'demo'} />
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                      t.status === 'OPEN'
+                        ? 'bg-amber-400/15 text-amber-300'
+                        : t.outcome === 'WIN'
+                          ? 'bg-up/15 text-up'
+                          : t.outcome === 'LOSS'
+                            ? 'bg-down/15 text-down'
+                            : 'bg-white/10 text-slate-300'
+                    }`}
+                  >
+                    {t.status === 'OPEN' ? 'OPEN' : t.outcome}
+                  </span>
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-400">
@@ -512,6 +529,7 @@ export function HistoryModal({
                 <th className="py-2 pr-3 font-semibold">Placed</th>
                 <th className="py-2 pr-3 font-semibold">Expires</th>
                 <th className="py-2 pr-3 font-semibold">Pair</th>
+                <th className="py-2 pr-3 font-semibold">Mode</th>
                 <th className="py-2 pr-3 font-semibold">Direction</th>
                 <th className="py-2 pr-3 font-semibold">Amount</th>
                 <th className="py-2 pr-3 font-semibold">Entry</th>
@@ -534,6 +552,9 @@ export function HistoryModal({
                         : '—'}
                   </td>
                   <td className="py-2.5 pr-3 font-semibold text-white">{t.symbol}</td>
+                  <td className="py-2.5 pr-3">
+                    <AccountModeTag mode={t.accountMode ?? 'demo'} />
+                  </td>
                   <td className="py-2.5 pr-3">
                     <span className={`font-semibold ${t.direction === 'UP' ? 'text-up' : 'text-down'}`}>
 <span className="inline-flex items-center gap-0.5">
@@ -656,6 +677,8 @@ export function SupportModal({ onClose }: { onClose: () => void }) {
 export function AccountModal({
   balanceUsd,
   realBalanceUsd,
+  accountMode,
+  onSelectMode,
   accountId,
   displayName,
   email,
@@ -664,8 +687,17 @@ export function AccountModal({
 }: {
   /** Live demo (practice) balance from the Trade snapshot — shown automatically, never typed in. */
   balanceUsd: number
-  /** Real balance from the profile (admin-only field; $0.00 when absent). Shown on expand; never editable here and never used for trading. */
+  /**
+   * Real balance from the Trade snapshot (synced from the admin-only
+   * profile field; $0.00 when absent). Shown on expand; never
+   * editable here. When Real mode is active, trading uses THIS
+   * balance and settles against it.
+   */
   realBalanceUsd: number
+  /** Currently active account — 'demo' or 'real'. Both rows below switch it. */
+  accountMode: AccountMode
+  /** Called when the Demo or Real row is tapped — switches the active account. */
+  onSelectMode: (mode: AccountMode) => void
   accountId: string
   /** Real display name from the signed-in Firebase profile. */
   displayName: string
@@ -713,17 +745,44 @@ export function AccountModal({
             <dd className="min-w-0 text-right font-mono font-semibold break-all text-white">{value}</dd>
           </div>
         ))}
-        {/* Demo balance — the live value from the Trade snapshot, shown
-            automatically on open. The chevron expands the Real row below. */}
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-ink-850 px-4 py-3 text-sm">
-          <dt className="shrink-0 text-slate-400">Demo</dt>
+        {/* Demo balance — tap the row to switch to Demo. The chevron
+            expands the Real row below (its own tap switches to Real).
+            The active account is highlighted and labelled "Active". */}
+        <div
+          role="button"
+          tabIndex={0}
+          aria-pressed={accountMode === 'demo'}
+          onClick={() => onSelectMode('demo')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              onSelectMode('demo')
+            }
+          }}
+          className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
+            accountMode === 'demo'
+              ? 'border-accent/60 bg-accent/10'
+              : 'border-white/10 bg-ink-850 hover:border-white/25'
+          }`}
+        >
+          <dt className="flex shrink-0 items-center gap-2 text-slate-400">
+            Demo
+            {accountMode === 'demo' && (
+              <span className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-bold text-ink-950">
+                Active
+              </span>
+            )}
+          </dt>
           <dd className="flex min-w-0 items-center gap-1">
             <span className="text-right font-mono font-semibold text-white">
               {formatUsd(balanceUsd)}
             </span>
             <button
               type="button"
-              onClick={() => setShowReal((v) => !v)}
+              onClick={(e) => {
+                e.stopPropagation()
+                setShowReal((v) => !v)
+              }}
               aria-label={showReal ? 'Hide real balance' : 'Show real balance'}
               aria-expanded={showReal}
               className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white"
@@ -735,16 +794,40 @@ export function AccountModal({
           </dd>
         </div>
         {showReal && (
-          <div className="rounded-lg border border-white/10 bg-ink-850 px-4 py-3 text-sm">
+          <div
+            role="button"
+            tabIndex={0}
+            aria-pressed={accountMode === 'real'}
+            onClick={() => onSelectMode('real')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                onSelectMode('real')
+              }
+            }}
+            className={`cursor-pointer rounded-lg border px-4 py-3 text-sm ${
+              accountMode === 'real'
+                ? 'border-accent/60 bg-accent/10'
+                : 'border-white/10 bg-ink-850 hover:border-white/25'
+            }`}
+          >
             <div className="flex items-center justify-between gap-3">
-              <dt className="shrink-0 text-slate-400">Real</dt>
+              <dt className="flex shrink-0 items-center gap-2 text-slate-400">
+                Real
+                {accountMode === 'real' && (
+                  <span className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-bold text-ink-950">
+                    Active
+                  </span>
+                )}
+              </dt>
               <dd className="min-w-0 text-right font-mono font-semibold text-white">
                 {formatUsd(realBalanceUsd)}
               </dd>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-              Real balance is edited from the Admin Panel only. It is not used for trading —
-              demo trading uses the Demo balance above.
+              Real balance is edited from the Admin Panel only. When Real is the active
+              account, trading uses this balance — and Real trading is blocked while it
+              is below the minimum trade (Real a trad kora jabe na, dollar nai).
             </p>
           </div>
         )}

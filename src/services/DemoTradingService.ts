@@ -14,7 +14,7 @@
  *   loss = stake lost, tie (same price) = stake refunded.
  * All values are demo/play money.
  */
-import type { BinaryOutcome, Direction, Position, TradeRecord } from '../types'
+import type { AccountMode, BinaryOutcome, Direction, Position, TradeRecord } from '../types'
 import {
   MAX_TRADE_DURATION_SECONDS,
   MIN_TRADE_DURATION_SECONDS,
@@ -77,18 +77,19 @@ export function calculatePnl(
 }
 
 export class DemoTradingService implements TradingService {
-  private readonly getAvailableBalance: (userId: string) => number
+  private readonly getAvailableBalance: (userId: string, accountMode?: AccountMode) => number
   private positions = new Map<string, Position>()
   private history: TradeRecord[] = []
 
-  constructor(getAvailableBalance: (userId: string) => number) {
+  constructor(getAvailableBalance: (userId: string, accountMode?: AccountMode) => number) {
     this.getAvailableBalance = getAvailableBalance
   }
 
   async openPosition(req: OpenPositionRequest): Promise<Position> {
-    const available = this.getAvailableBalance(req.userId)
+    const mode = req.accountMode ?? 'demo'
+    const available = this.getAvailableBalance(req.userId, mode)
     const { minTradeUsd, maxTradeUsd } = pairLimits(req.symbol)
-    const error = validateTradeAmount(req.amountUsd, available, minTradeUsd, maxTradeUsd)
+    const error = validateTradeAmount(req.amountUsd, available, minTradeUsd, maxTradeUsd, mode)
     if (error) throw new Error(error)
     if (req.entryPriceUsd <= 0) throw new Error('Invalid entry price.')
 
@@ -101,6 +102,7 @@ export class DemoTradingService implements TradingService {
       amountUsd: req.amountUsd,
       status: 'OPEN',
       createdAt: Date.now(),
+      accountMode: mode,
     }
     this.positions.set(position.id, position)
     this.history.unshift({
@@ -113,6 +115,7 @@ export class DemoTradingService implements TradingService {
       priceUsd: req.entryPriceUsd,
       status: 'OPEN',
       createdAt: position.createdAt,
+      accountMode: mode,
     })
     return position
   }
@@ -133,9 +136,10 @@ export class DemoTradingService implements TradingService {
   }
 
   async openBinaryPosition(req: BinaryPositionRequest): Promise<Position> {
-    const available = this.getAvailableBalance(req.userId)
+    const mode = req.accountMode ?? 'demo'
+    const available = this.getAvailableBalance(req.userId, mode)
     const { minTradeUsd, maxTradeUsd } = pairLimits(req.symbol)
-    const error = validateTradeAmount(req.amountUsd, available, minTradeUsd, maxTradeUsd)
+    const error = validateTradeAmount(req.amountUsd, available, minTradeUsd, maxTradeUsd, mode)
     if (error) throw new Error(error)
     if (req.entryPriceUsd <= 0) throw new Error('Invalid entry price.')
     if (
@@ -177,6 +181,7 @@ export class DemoTradingService implements TradingService {
       payoutPercent: req.payoutPercent,
       entryAt,
       pendingEntry: pendingEntry || undefined,
+      accountMode: mode,
     }
     this.positions.set(position.id, position)
     this.history.unshift({
@@ -194,6 +199,7 @@ export class DemoTradingService implements TradingService {
       expiresAt: position.expiresAt,
       entryAt,
       pendingEntry: pendingEntry || undefined,
+      accountMode: mode,
     })
     return position
   }

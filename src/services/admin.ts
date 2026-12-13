@@ -28,10 +28,12 @@
  * apart. All amounts are demo (play-money) values, never real money.
  *
  * Real balance: the profile field `realBalanceUsd` (default $0) is a
- * separate, admin-only value that never affects trading. It is changed
- * only through `adjustRealBalance` below, which also writes an audit
- * record (`real_balance_adjust`). Users can never write it themselves
- * (enforced by `firestore.rules`).
+ * separate, admin-only value. It is changed only through
+ * `adjustRealBalance` below, which also writes an audit record
+ * (`real_balance_adjust`). Users can never write it themselves
+ * (enforced by `firestore.rules`). When the user switches to Real
+ * mode, trading uses this balance and settles against it; Real
+ * trading is blocked while it is below the minimum trade.
  */
 import {
   collection,
@@ -278,10 +280,11 @@ export async function adjustUserBalance(
 /**
  * Set a user's REAL balance (profile field `realBalanceUsd`) and write
  * an audit record, atomically (one batch). Caller must be an admin.
- * The real balance never affects trading — demo trading uses the demo
- * balance only — and the user has no way to change it themselves
- * (Firestore rules forbid owner writes to this field). Same
- * reason-required flow as the demo-balance adjustment.
+ * The Trade page adopts a changed grant into the engine's real
+ * balance; in Real mode that balance is what trading uses and settles
+ * against. The user has no way to change it themselves (Firestore
+ * rules forbid owner writes to this field). Same reason-required flow
+ * as the demo-balance adjustment.
  */
 export async function adjustRealBalance(
   uid: string,

@@ -15,8 +15,32 @@ import type { Position, TradeRecord } from '../types'
 export interface PersistedAccount {
   version: 1
   userId: string
-  /** Demo balance (play money, USD). Stakes of open trades are already deducted. */
+  /**
+   * Demo balance (play money, USD). Stakes of open trades are already
+   * deducted. Kept as the canonical demo balance for backwards
+   * compatibility — always equals `demoBalanceUsd` when that is set.
+   */
   balanceUsd: number
+  /**
+   * Demo balance, same value as `balanceUsd`. Written alongside it so
+   * the two-balance engine can tell a saved demo balance apart from a
+   * saved real one; older accounts only have `balanceUsd` (demo).
+   */
+  demoBalanceUsd?: number
+  /**
+   * Real (admin-granted) balance, USD. Stakes of open REAL trades are
+   * already deducted. Absent on older accounts — treated as $0.
+   */
+  realBalanceUsd?: number
+  /**
+   * The profile `realBalanceUsd` value last adopted by
+   * `syncRealBalanceFromProfile` (see TradeEngine). Lets the engine
+   * tell an admin grant apart from its own post-trade real balance:
+   * the profile value is adopted only when it CHANGED since the last
+   * adoption — so a reload never wipes real winnings back to the
+   * profile value, while a later admin grant is still picked up.
+   */
+  profileRealBalanceUsd?: number
   positions: Position[]
   history: TradeRecord[]
   /** Symbols of the user's active (open) market tabs on the Trade page. */

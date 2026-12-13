@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "test:deterministic": "node scripts/test-deterministic-price.ts",
     "test:local-time": "TZ=Asia/Dhaka node scripts/test-local-time.ts",
+    "test:account-mode": "node_modules/.bin/tsc --ignoreConfig scripts/test-account-mode.ts --outDir /tmp/nk-trader-test-account-mode --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-account-mode/scripts/test-account-mode.js",
     "lint": "oxlint",
     "preview": "vite preview"
   },

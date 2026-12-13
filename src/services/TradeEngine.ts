@@ -18,8 +18,24 @@
  *   seeded, is read back from the persisted account's `startingBalanceUsd`
  *   — so `resetDemo()` restores $0 for registered users and $10,000 for
  *   anonymous guests, never a hardcoded $1,000.
- * - Placing a trade deducts the stake immediately; settling credits back
- *   win = stake + payout%, tie = stake, loss = nothing.
+ * - TWO balances: the engine holds a demo balance AND a real balance.
+ *   The active account mode ('demo' | 'real', owned by the Trade page
+ *   and persisted per user in localStorage) selects which balance a
+ *   trade validates, deducts and settles against. Every position is
+ *   tagged with the mode it was placed in, so switching mode mid-trade
+ *   never moves a settlement: a demo trade always settles demo, a real
+ *   trade always settles real. Demo trades never touch the real balance
+ *   and vice versa.
+ * - Real balance comes from the Firebase profile (`realBalanceUsd`,
+ *   admin-only, $0 by default). `syncRealBalanceFromProfile` adopts a
+ *   profile value only when it CHANGED since the last adoption, so an
+ *   admin grant is picked up while a reload never wipes real winnings
+ *   back to the profile value. Real trading is BLOCKED while the real
+ *   balance is below the selected pair's minimum trade ($0.40, $5 for
+ *   NKB) — see `realBlockedMessage`.
+ * - Placing a trade deducts the stake immediately from its mode's
+ *   balance; settling credits back win = stake + payout%, tie = stake,
+ *   loss = nothing.
  * - Minimum trade $0.40, maximum trade $3,000.00, unlimited trade count.
  *   Validation lives in `validateTradeAmount` (`TradingService.ts`).
  *
@@ -27,7 +43,7 @@
  * shared demo user any more — every account has its own balance,
  * positions and history.
  */
-import type { BinaryOutcome, Direction, Position, TradeRecord } from '../types'
+import type { AccountMode, BinaryOutcome, Direction, Position, TradeRecord } from '../types'
 import { DemoTradingService } from './DemoTradingService'
 import { InMemoryOrderManager } from './OrderManager'
 import {
@@ -36,14 +52,31 @@ import {
   type PersistedAccount,
 } from './persistence'
 import { REGISTERED_STARTING_BALANCE_USD } from './WalletService'
-import type { BinarySettlement } from './TradingService'
+import { MIN_TRADE_USD, type BinarySettlement } from './TradingService'
+import { OTC_PAIRS } from './otcPairs'
+import { formatUsd } from '../lib/format'
 
 /** Bounds for the anonymous demo-balance editor ($0–$100,000). */
 export const DEMO_BALANCE_MIN_USD = 0
 export const DEMO_BALANCE_MAX_USD = 100_000
 
+/**
+ * Exact message shown in the trade panel (desktop + phone) when Real
+ * trading is blocked because the real balance is below the pair's
+ * minimum trade. `balanceUsd` is the actual real balance, formatted
+ * in place of $0.00.
+ */
+export function realBlockedMessage(realBalanceUsd: number): string {
+  return `Real balance ${formatUsd(realBalanceUsd)} — Real a trad kora jabe na, dollar nai`
+}
+
 export interface TradeSnapshot {
+  /** Active-mode balance — kept for backwards compatibility; equals demoBalanceUsd. Use the per-mode fields below. */
   balanceUsd: number
+  /** Demo (practice) balance. */
+  demoBalanceUsd: number
+  /** Real (admin-granted) balance. */
+  realBalanceUsd: number
   openPositions: Position[]
   history: TradeRecord[]
   totalTrades: number
@@ -64,6 +97,8 @@ export interface PlaceTradeInput {
   entryAtMs?: number
   /** Exact expiry (ms epoch), aligned to a local-clock boundary. */
   expiresAtMs?: number
+  /** Account mode to trade from — defaults to 'demo'. */
+  accountMode?: AccountMode
 }
 
 export interface SettledTrade {
@@ -91,7 +126,17 @@ export class TradeEngine {
   private readonly trading: DemoTradingService
   private readonly orders = new InMemoryOrderManager()
   private readonly persistence: AccountPersistence
-  private balanceUsd: number
+  /** Demo (practice) balance — the only balance `getBalance()` / `setBalance()` touch. */
+  private demoBalanceUsd: number
+  /** Real (admin-granted) balance — only Real-mode trades touch it. */
+  private realBalanceUsd: number
+  /**
+   * Profile `realBalanceUsd` value last adopted by
+   * `syncRealBalanceFromProfile` (undefined = never adopted yet).
+   * Persisted, so a reload can tell an admin grant apart from the
+   * engine's own post-trade real balance.
+   */
+  private lastAdoptedProfileRealBalanceUsd: number | undefined
   /** Balance a fresh/reset account for this user restores to. */
   private startingBalanceUsd: number
   private activePairSymbols: string[] | null = null
@@ -101,13 +146,18 @@ export class TradeEngine {
     userId: string,
     persistence: AccountPersistence = new LocalStorageAccountPersistence(),
     startingBalanceUsd: number = REGISTERED_STARTING_BALANCE_USD,
+    initialRealBalanceUsd: number = 0,
   ) {
     this.userId = userId
     this.persistence = persistence
     this.startingBalanceUsd = startingBalanceUsd
-    this.balanceUsd = startingBalanceUsd
-    // The trading service validates against the engine's live balance.
-    this.trading = new DemoTradingService(() => this.balanceUsd)
+    this.demoBalanceUsd = startingBalanceUsd
+    this.realBalanceUsd = Math.max(0, initialRealBalanceUsd)
+    // The trading service validates against the engine's live balance
+    // for the mode the trade is placed in.
+    this.trading = new DemoTradingService(
+      (_userId, mode) => (mode === 'real' ? this.realBalanceUsd : this.demoBalanceUsd),
+    )
     this.load()
     TradeEngine.instances.set(userId, this)
   }
@@ -116,7 +166,15 @@ export class TradeEngine {
   load(): void {
     const saved = this.persistence.loadAccount(this.userId)
     if (!saved) return
-    this.balanceUsd = saved.balanceUsd
+    // Older accounts only stored one balance (`balanceUsd` = demo).
+    this.demoBalanceUsd = Number.isFinite(saved.demoBalanceUsd)
+      ? (saved.demoBalanceUsd as number)
+      : saved.balanceUsd
+    this.realBalanceUsd =
+      typeof saved.realBalanceUsd === 'number' && Number.isFinite(saved.realBalanceUsd)
+        ? Math.max(0, saved.realBalanceUsd)
+        : 0
+    this.lastAdoptedProfileRealBalanceUsd = saved.profileRealBalanceUsd
     if (
       typeof saved.startingBalanceUsd === 'number' &&
       Number.isFinite(saved.startingBalanceUsd)
@@ -135,7 +193,10 @@ export class TradeEngine {
     const account: PersistedAccount = {
       version: 1,
       userId: this.userId,
-      balanceUsd: this.balanceUsd,
+      balanceUsd: this.demoBalanceUsd,
+      demoBalanceUsd: this.demoBalanceUsd,
+      realBalanceUsd: this.realBalanceUsd,
+      profileRealBalanceUsd: this.lastAdoptedProfileRealBalanceUsd,
       positions,
       history,
       activePairSymbols: this.activePairSymbols ?? undefined,
@@ -156,8 +217,44 @@ export class TradeEngine {
     }
   }
 
+  /** Demo balance (backwards-compatible alias for `getDemoBalance`). */
   getBalance(): number {
-    return this.balanceUsd
+    return this.demoBalanceUsd
+  }
+
+  /** Demo (practice) balance. */
+  getDemoBalance(): number {
+    return this.demoBalanceUsd
+  }
+
+  /** Real (admin-granted) balance. */
+  getRealBalance(): number {
+    return this.realBalanceUsd
+  }
+
+  /** Balance of one account mode — the one its trades use. */
+  getBalanceForMode(mode: AccountMode): number {
+    return mode === 'real' ? this.realBalanceUsd : this.demoBalanceUsd
+  }
+
+  /**
+   * Adopt the Firebase profile's real balance (`profile.realBalanceUsd`,
+   * admin-only) — but only when it CHANGED since the last adoption.
+   * The profile is the admin's grant: a new grant must reach the
+   * engine, but the engine's own post-trade real balance must NOT be
+   * overwritten by a stale profile value on reload (a user who won
+   * real trades keeps those winnings until the admin changes the
+   * grant again). Returns true when a new value was adopted.
+   * No-op while the profile has not loaded yet (non-finite value).
+   */
+  syncRealBalanceFromProfile(profileRealBalanceUsd: number): boolean {
+    if (!Number.isFinite(profileRealBalanceUsd)) return false
+    if (this.lastAdoptedProfileRealBalanceUsd === profileRealBalanceUsd) return false
+    this.lastAdoptedProfileRealBalanceUsd = profileRealBalanceUsd
+    this.realBalanceUsd = Math.max(0, Math.round(profileRealBalanceUsd * 100) / 100)
+    this.persist()
+    this.emit()
+    return true
   }
 
   /** Persisted active market tabs, or null when the user never customised them. */
@@ -177,7 +274,9 @@ export class TradeEngine {
     const history = await this.trading.listTradeHistory(this.userId, 100)
     const closed = history.filter((h) => h.status === 'CLOSED')
     return {
-      balanceUsd: this.balanceUsd,
+      balanceUsd: this.demoBalanceUsd,
+      demoBalanceUsd: this.demoBalanceUsd,
+      realBalanceUsd: this.realBalanceUsd,
       openPositions,
       history,
       totalTrades: closed.length,
@@ -189,18 +288,38 @@ export class TradeEngine {
   }
 
   /**
-   * Place a fixed-time UP / DOWN trade. Throws with a user-facing message
-   * when the amount is invalid (below $0.40, above $3,000, or above the
-   * available balance). On success the stake is deducted immediately.
+   * Place a fixed-time UP / DOWN trade in the given account mode
+   * (default 'demo'). Throws with a user-facing message when the
+   * amount is invalid (below the pair's minimum, above its maximum,
+   * or above that mode's available balance). In Real mode with a real
+   * balance below the pair's minimum, throws the exact blocked
+   * message (`realBlockedMessage`) — Buy/Sell must not place a trade
+   * and the real balance must never go negative or place a $0 trade.
+   * On success the stake is deducted immediately from THAT mode's
+   * balance only.
    */
   async placeTrade(input: PlaceTradeInput): Promise<Position> {
+    const mode = input.accountMode ?? 'demo'
+    if (mode === 'real') {
+      const pair = OTC_PAIRS.find((p) => p.symbol === input.symbol)
+      const minTradeUsd = pair?.minTradeUsd ?? MIN_TRADE_USD
+      if (this.realBalanceUsd < minTradeUsd) {
+        throw new Error(realBlockedMessage(this.realBalanceUsd))
+      }
+    }
     const position = await this.trading.openBinaryPosition({
       userId: this.userId,
       ...input,
+      accountMode: mode,
     })
     // NOTE: the stake is deducted at placement even for deferred
     // (local-time) trades — it is locked until the trade settles.
-    this.balanceUsd -= input.amountUsd
+    // Deduct from the mode the trade was placed in, never the other.
+    if (mode === 'real') {
+      this.realBalanceUsd = Math.max(0, this.realBalanceUsd - input.amountUsd)
+    } else {
+      this.demoBalanceUsd = Math.max(0, this.demoBalanceUsd - input.amountUsd)
+    }
     await this.orders.createOrder({
       userId: this.userId,
       symbol: input.symbol,
@@ -258,7 +377,14 @@ export class TradeEngine {
       const exitPrice = latestPriceFor(position.symbol)
       if (exitPrice === undefined) continue
       const result: BinarySettlement = await this.trading.settleBinaryPosition(position.id, exitPrice)
-      this.balanceUsd += result.creditUsd
+      // Settle against the balance the trade was PLACED in — never the
+      // currently active mode. Switching mode mid-trade moves nothing.
+      const mode = position.accountMode ?? 'demo'
+      if (mode === 'real') {
+        this.realBalanceUsd = Math.max(0, this.realBalanceUsd + result.creditUsd)
+      } else {
+        this.demoBalanceUsd = Math.max(0, this.demoBalanceUsd + result.creditUsd)
+      }
       settled.push({ position: result.position, outcome: result.outcome, creditUsd: result.creditUsd })
     }
     if (settled.length > 0) {
@@ -270,9 +396,13 @@ export class TradeEngine {
 
   /** Reset the demo account to this user's fresh starting balance ($0 for
    * registered users, $10,000 for anonymous guests) and clear open
-   * positions and history. This is a testing aid, not a grant. */
+   * positions and history. This is a testing aid, not a grant. The
+   * real balance returns to the last admin-granted profile value (so
+   * a reset never creates or destroys admin dollars — it only clears
+   * the effect of real trades), or $0 when no grant was ever adopted. */
   resetDemo(): void {
-    this.balanceUsd = this.startingBalanceUsd
+    this.demoBalanceUsd = this.startingBalanceUsd
+    this.realBalanceUsd = Math.max(0, this.lastAdoptedProfileRealBalanceUsd ?? 0)
     this.trading.restore({ positions: [], history: [] })
     this.persistence.clearAccount(this.userId)
     this.persist()
@@ -280,11 +410,12 @@ export class TradeEngine {
   }
 
   /**
-   * Set the demo balance directly — used by the anonymous demo-balance
+   * Set the DEMO balance directly — used by the anonymous demo-balance
    * editor (guests may change their $10,000 demo balance again and
-   * again). Validates $0–$100,000 and throws a user-facing message
-   * otherwise. Persists and notifies subscribers, so the Trade page
-   * re-renders with the new balance.
+   * again). Only ever touches the demo balance: the real balance is
+   * admin-only and is never changed here. Validates $0–$100,000 and
+   * throws a user-facing message otherwise. Persists and notifies
+   * subscribers, so the Trade page re-renders with the new balance.
    */
   setBalance(amountUsd: number): void {
     if (
@@ -296,7 +427,7 @@ export class TradeEngine {
         `Demo balance must be between $${DEMO_BALANCE_MIN_USD.toLocaleString('en-US')} and $${DEMO_BALANCE_MAX_USD.toLocaleString('en-US')}.`,
       )
     }
-    this.balanceUsd = Math.round(amountUsd * 100) / 100
+    this.demoBalanceUsd = Math.round(amountUsd * 100) / 100
     this.persist()
     this.emit()
   }

@@ -7,6 +7,14 @@
 
 export type Direction = 'UP' | 'DOWN'
 
+/**
+ * Which account a trade is placed from — Demo (practice balance) or
+ * Real (admin-granted balance). Every open position and history record
+ * is tagged with the mode it was placed in, and settles against that
+ * mode's balance even if the user switches mode mid-trade.
+ */
+export type AccountMode = 'demo' | 'real'
+
 /** Binary (fixed-time) trade outcome, decided at expiry. */
 export type BinaryOutcome = 'WIN' | 'LOSS' | 'TIE'
 
@@ -109,6 +117,12 @@ export interface Position {
   entryAt?: number
   /** True while a deferred (local-time) trade waits for its entry candle. */
   pendingEntry?: boolean
+  /**
+   * Account mode the trade was placed in ('demo' | 'real'). Settles
+   * against THIS mode's balance, even if the user switches mode before
+   * expiry. Absent on records written before mode tagging — treat as 'demo'.
+   */
+  accountMode?: AccountMode
 }
 
 export interface TradeRecord {
@@ -132,6 +146,11 @@ export interface TradeRecord {
   entryAt?: number
   /** True while a deferred (local-time) trade waits for its entry candle. */
   pendingEntry?: boolean
+  /**
+   * Account mode the trade was placed in ('demo' | 'real'). Settles
+   * against THIS mode's balance. Absent on older records — 'demo'.
+   */
+  accountMode?: AccountMode
 }
 
 export interface WalletSummary {
@@ -156,11 +175,12 @@ export interface UserProfile {
    */
   demoBalanceUsd: number
   /**
-   * Real balance, in USD. Never used for trading (demo trading uses
-   * the demo balance only) and never editable by the user: only an
-   * admin can change it, from the Admin Panel (see
-   * `adjustRealBalance` in `src/services/admin.ts`). Default $0 when
-   * absent (older profiles predate the field).
+   * Real balance, in USD. Only an admin can change it, from the Admin
+   * Panel (see `adjustRealBalance` in `src/services/admin.ts`).
+   * Default $0 when absent (older profiles predate the field). When
+   * the user switches to Real mode, trading uses this balance and
+   * settles against it; in Demo mode it is untouched. It is simulated
+   * / admin-granted practice money — not real money held anywhere.
    */
   realBalanceUsd?: number
   /** 'user' for every new signup; 'admin' is set only from the backend. */

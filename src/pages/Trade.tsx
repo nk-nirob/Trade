@@ -28,6 +28,12 @@
  * - Rules: registered accounts start at $0 and anonymous guests start
  *   with a $10,000 practice balance, minimum
  *   trade $0.40, maximum trade $3,000.00, unlimited number of trades.
+ *   Demo / Real switching: the Account panel switches the active
+ *   account (Demo row / Real row); the top bar shows the active mode
+ *   + its balance. Demo trades use the demo balance, Real trades use
+ *   the admin-granted real balance and settle against it; Real trading
+ *   is blocked while the real balance is below the pair's minimum.
+ *   Every trade keeps the mode it was placed in, even across a switch.
  * - Phones: the portrait view is exactly one screen high (100dvh, no
  *   page scroll) with the chart taking all remaining height, and the
  *   chart is pannable — drag left/right through 2000 candles of history
@@ -72,6 +78,7 @@ import SiteLogo from '../components/SiteLogo'
 import PairBadges from '../components/PairBadges'
 import {
   AccountModal,
+  AccountModeTag,
   AddMarketModal,
   HistoryModal,
   LeaderboardModal,
@@ -144,7 +151,7 @@ import {
   isNkb,
   type ChartType,
 } from '../services/otcPairs'
-import { TradeEngine, type SettledTrade, type TradeSnapshot } from '../services/TradeEngine'
+import { TradeEngine, realBlockedMessage, type SettledTrade, type TradeSnapshot } from '../services/TradeEngine'
 import { FirestoreAccountPersistence, seedTradingAccountMirrorIfNeeded } from '../services/firestoreAccount'
 import { useAuth } from '../context/AuthContext'
 import { nextAmountDown, nextAmountUp, percentAmount } from '../services/amountStep'
@@ -154,7 +161,7 @@ import {
   DEMO_STARTING_BALANCE_USD,
   REGISTERED_STARTING_BALANCE_USD,
 } from '../services/WalletService'
-import type { BinaryOutcome, Direction, NkbEvent, OtcPair } from '../types'
+import type { AccountMode, BinaryOutcome, Direction, NkbEvent, OtcPair } from '../types'
 import { formatClock, formatUsd } from '../lib/format'
 
 /**
@@ -166,6 +173,25 @@ import { formatClock, formatUsd } from '../lib/format'
  * smaller timeframe builds in under ~100ms.
  */
 const SEED_CANDLES = 2000
+
+/**
+ * Account-mode persistence — same pattern as the local-time switch
+ * (`nkTraderLocalTimeEnabled`): the active account ('demo' | 'real')
+ * is remembered per user in localStorage, so a refresh restores the
+ * same mode. The key carries the uid, so a guest and a registered
+ * user never share a mode.
+ */
+function accountModeKey(userId: string): string {
+  return `nk-trader:account-mode:${userId}`
+}
+
+function readAccountMode(userId: string): AccountMode {
+  try {
+    return localStorage.getItem(accountModeKey(userId)) === 'real' ? 'real' : 'demo'
+  } catch {
+    return 'demo'
+  }
+}
 
 /**
  * Local-time trades always plan against the 1-minute local candle
@@ -532,6 +558,26 @@ export default function Trade({
   const [persistence] = useState(() => new FirestoreAccountPersistence())
   const [engine, setEngine] = useState(() => new TradeEngine(user?.uid ?? '', persistence))
   /**
+   * Active account — 'demo' (practice balance) or 'real'
+   * (admin-granted balance). Default 'demo', remembered per user in
+   * localStorage (`nk-trader:account-mode:<uid>`, same pattern as the
+   * local-time switch). The mode only selects which balance trading
+   * uses: the chart, candles, markets and timeframes are identical in
+   * both modes, and every trade keeps the mode it was placed in.
+   */
+  const [accountMode, setAccountMode] = useState<AccountMode>(() =>
+    readAccountMode(user?.uid ?? ''),
+  )
+  /** Switch the active account and remember it for this user. */
+  const applyAccountMode = (mode: AccountMode) => {
+    setAccountMode(mode)
+    try {
+      localStorage.setItem(accountModeKey(user?.uid ?? ''), mode)
+    } catch {
+      // Storage unavailable — the mode still applies for this session.
+    }
+  }
+  /**
    * Uid the current engine belongs to. When `user.uid` changes (local
    * guest → Firebase anonymous/registered user on auth landing, or
    * registered → guest on sign-out), the engine is rebuilt for the
@@ -553,6 +599,7 @@ export default function Trade({
       seedTradingAccountMirrorIfNeeded(user.uid, starting, starting)
     }
     engineUidRef.current = user.uid
+    setAccountMode(readAccountMode(user.uid))
     setEngine(new TradeEngine(user.uid, persistence))
   }, [user, persistence])
   const [snapshot, setSnapshot] = useState<TradeSnapshot | null>(null)
@@ -967,6 +1014,19 @@ export default function Trade({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, persistence, user])
+
+  // Adopt the admin's real-balance grant into the engine: when the
+  // profile's `realBalanceUsd` changes (admin granted dollars from
+  // the Admin Panel), the engine's real balance updates to it. The
+  // engine only adopts a CHANGED value (see
+  // `syncRealBalanceFromProfile`), so a reload never wipes real
+  // winnings back to the profile value. Skipped while the profile
+  // is still loading (null) so a placeholder $0 never clobbers a
+  // real balance.
+  useEffect(() => {
+    if (!profile) return
+    engine.syncRealBalanceFromProfile(profile.realBalanceUsd ?? 0)
+  }, [engine, profile])
 
   // Subscribe to the engine so balance / positions / history re-render.
   useEffect(() => engine.subscribe(() => void refresh()), [engine])
@@ -2181,6 +2241,7 @@ export default function Trade({
         payoutPercent: livePair.payoutPercent,
         entryAtMs,
         expiresAtMs,
+        accountMode,
       })
       // The picked minute mark was for this one trade — clear it so
       // the next trade plans from the clock again, and close the
@@ -2205,6 +2266,13 @@ export default function Trade({
     }
     if (currentPrice === null) {
       setError('Waiting for the simulated price — try again in a second.')
+      return
+    }
+    // Real mode with no dollars: no trade, ever — Buy/Sell are
+    // disabled while blocked, and this guard covers any other path
+    // in (the engine throws the same message as a backstop).
+    if (accountMode === 'real' && realBalance < minTradeUsd) {
+      setError(realBlockedMessage(realBalance))
       return
     }
     // Trades execute immediately at the simulated price of this
@@ -2257,7 +2325,24 @@ export default function Trade({
     }
   }
 
-  const balance = snapshot?.balanceUsd ?? DEMO_STARTING_BALANCE_USD
+  /**
+   * Balances, per account mode. `balance` is the ACTIVE mode's balance
+   * — it drives the top bar, the percent grid (1%–100%), the amount
+   * validation, the payout preview and the Account panel, so all of
+   * them follow the active mode automatically. The other mode's
+   * balance is untouched by trading in this mode.
+   */
+  const demoBalance = snapshot?.demoBalanceUsd ?? snapshot?.balanceUsd ?? DEMO_STARTING_BALANCE_USD
+  const realBalance = snapshot?.realBalanceUsd ?? 0
+  const balance = accountMode === 'real' ? realBalance : demoBalance
+  /**
+   * Real trading is blocked while the real balance is below the
+   * selected pair's minimum trade ($0.40, $5 for NKB). The exact
+   * blocked message shows in the trade panel (desktop + phone) and
+   * Buy/Sell stay disabled until an admin grants real dollars.
+   */
+  const realBlocked = accountMode === 'real' && pair !== null && realBalance < minTradeUsd
+  const realBlockedMessageText = realBlocked ? realBlockedMessage(realBalance) : null
   const openPositions = snapshot?.openPositions ?? []
   const history = snapshot?.history ?? []
   /**
@@ -2988,6 +3073,9 @@ export default function Trade({
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-slate-200">
               <GraduationCap className="h-5 w-5" />
             </span>
+            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-slate-300 uppercase">
+              {accountMode === 'real' ? 'Real' : 'Demo'}
+            </span>
             <span className="font-mono text-sm font-bold whitespace-nowrap text-white">{formatUsd(balance)}</span>
             <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
           </button>
@@ -3026,6 +3114,9 @@ export default function Trade({
           >
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-slate-200">
               <GraduationCap className="h-5 w-5" />
+            </span>
+            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-slate-300 uppercase">
+              {accountMode === 'real' ? 'Real' : 'Demo'}
             </span>
             <span className="truncate font-mono text-sm font-bold text-white">{formatUsd(balance)}</span>
             <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
@@ -3481,9 +3572,13 @@ export default function Trade({
             </span>
           </div>
 
-          {error && (
+          {/* Blocked Real trading shows its exact message here (same
+              slot as other trade errors, so it appears in both the
+              phone and the desktop panel); Buy/Sell stay disabled
+              below while it is shown. */}
+          {(realBlockedMessageText ?? error) && (
             <p role="alert" className="mt-2 rounded-lg border border-down/40 bg-down/10 px-3 py-2 text-xs font-medium text-down">
-              {error}
+              {realBlockedMessageText ?? error}
             </p>
           )}
 
@@ -3491,15 +3586,17 @@ export default function Trade({
           <div className="mt-2 grid grid-cols-2 gap-2">
             <button
               type="button"
+              disabled={realBlocked}
               onClick={() => void placeTrade('UP')}
-              className="flex items-center justify-center gap-1 rounded-lg bg-up px-3 py-1.5 text-xs font-bold text-ink-950 transition-opacity hover:opacity-90"
+              className="flex items-center justify-center gap-1 rounded-lg bg-up px-3 py-1.5 text-xs font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Buy <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.5} />
             </button>
             <button
               type="button"
+              disabled={realBlocked}
               onClick={() => void placeTrade('DOWN')}
-              className="flex items-center justify-center gap-1 rounded-lg bg-down px-3 py-1.5 text-xs font-bold text-white transition-opacity hover:opacity-90"
+              className="flex items-center justify-center gap-1 rounded-lg bg-down px-3 py-1.5 text-xs font-bold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Sell <ArrowDown className="h-3.5 w-3.5" strokeWidth={2.5} />
             </button>
@@ -3952,8 +4049,9 @@ export default function Trade({
                             )}
                           </span>
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-bold text-white">
+                            <p className="flex items-center gap-1.5 truncate text-sm font-bold text-white">
                               {pos.symbol} · {pos.direction}
+                              <AccountModeTag mode={pos.accountMode ?? 'demo'} />
                             </p>
                             <p className="text-xs break-words text-slate-400">
                               Entry{' '}
@@ -4194,24 +4292,30 @@ export default function Trade({
               </div>
             </div>
 
-            {error && (
+            {/* Blocked Real trading shows its exact message here (same
+                slot as other trade errors, so it appears in both the
+                desktop and the phone panel); Buy/Sell stay disabled
+                below while it is shown. */}
+            {(realBlockedMessageText ?? error) && (
               <p role="alert" className="mt-4 rounded-lg border border-down/40 bg-down/10 px-3 py-2.5 text-sm font-medium text-down">
-                {error}
+                {realBlockedMessageText ?? error}
               </p>
             )}
 
             <div className="mt-4 grid grid-cols-2 gap-3">
               <button
                 type="button"
+                disabled={realBlocked}
                 onClick={() => void placeTrade('UP')}
-                className="flex items-center justify-center gap-2 rounded-xl bg-up px-4 py-3 text-base font-bold text-ink-950 transition-opacity hover:opacity-90"
+                className="flex items-center justify-center gap-2 rounded-xl bg-up px-4 py-3 text-base font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Buy <ArrowUp className="h-5 w-5" strokeWidth={2.5} />
               </button>
               <button
                 type="button"
+                disabled={realBlocked}
                 onClick={() => void placeTrade('DOWN')}
-                className="flex items-center justify-center gap-2 rounded-xl bg-down px-4 py-3 text-base font-bold text-white transition-opacity hover:opacity-90"
+                className="flex items-center justify-center gap-2 rounded-xl bg-down px-4 py-3 text-base font-bold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Sell <ArrowDown className="h-5 w-5" strokeWidth={2.5} />
               </button>
@@ -4264,7 +4368,10 @@ export default function Trade({
                       >
                         <PairBadges symbol={t.symbol} />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-bold text-white">{t.symbol}</p>
+                          <p className="flex items-center gap-1.5 truncate text-sm font-bold text-white">
+                            {t.symbol}
+                            <AccountModeTag mode={t.accountMode ?? 'demo'} />
+                          </p>
                           <p className="text-xs text-slate-400">
                             <span
                               className={`font-semibold ${t.direction === 'UP' ? 'text-up' : 'text-down'}`}
@@ -4384,8 +4491,10 @@ export default function Trade({
       {panel === 'support' && <SupportModal onClose={() => setPanel(null)} />}
       {panel === 'account' && (
         <AccountModal
-          balanceUsd={balance}
-          realBalanceUsd={profile?.realBalanceUsd ?? 0}
+          balanceUsd={demoBalance}
+          realBalanceUsd={realBalance}
+          accountMode={accountMode}
+          onSelectMode={applyAccountMode}
           accountId={user?.uid ?? ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
           email={profile?.email || user?.email || ''}

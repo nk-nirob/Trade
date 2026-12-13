@@ -5,7 +5,7 @@
  * is a UX guard only — authoritative balance enforcement must move to
  * trusted backend functions before any real value is involved.
  */
-import type { BinaryOutcome, Direction, Position, TradeRecord } from '../types'
+import type { AccountMode, BinaryOutcome, Direction, Position, TradeRecord } from '../types'
 
 /** Demo trading limits (USD, play money). */
 export const MIN_TRADE_USD = 0.4
@@ -19,6 +19,12 @@ export interface OpenPositionRequest {
   direction: Direction
   amountUsd: number
   entryPriceUsd: number
+  /**
+   * Account mode the trade is placed in. Validation runs against
+   * THAT mode's balance and the position is tagged with it, so it
+   * settles against the same balance. Defaults to 'demo'.
+   */
+  accountMode?: AccountMode
 }
 
 /** Request to open a fixed-time (binary) UP / DOWN trade. */
@@ -62,12 +68,14 @@ export interface TradingService {
  * Validate a trade amount against a pair's limits (defaults are the
  * standard $0.40 / $3,000 — NKB passes its own $5 / $25,000).
  * Returns a user-facing error message, or null when the amount is OK.
+ * `balanceKind` names the balance in the over-balance message.
  */
 export function validateTradeAmount(
   amountUsd: number,
   availableUsd: number,
   minTradeUsd: number = MIN_TRADE_USD,
   maxTradeUsd: number = MAX_TRADE_USD,
+  balanceKind: 'demo' | 'real' = 'demo',
 ): string | null {
   if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
     return 'Enter an amount greater than 0.'
@@ -79,7 +87,7 @@ export function validateTradeAmount(
     return `Maximum trade is $${maxTradeUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}.`
   }
   if (amountUsd > availableUsd) {
-    return 'Amount exceeds your available demo balance.'
+    return `Amount exceeds your available ${balanceKind} balance.`
   }
   return null
 }
