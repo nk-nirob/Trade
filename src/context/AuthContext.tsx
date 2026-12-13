@@ -146,9 +146,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLocalGuest, setIsLocalGuest] = useState(false)
   /** Dedupe the anonymous sign-in attempt across re-subscriptions. */
   const anonAttemptedRef = useRef(false)
+  /** Set once any path has cleared `loading`, so the safety net below never fires twice. */
+  const finishedRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
+
+    /**
+     * Switch to the local-only guest and open the app. Never throws.
+     * Used both when Anonymous Auth is not enabled and by the safety
+     * net below when Firebase is just too slow.
+     */
+    const activateLocalGuest = async () => {
+      if (finishedRef.current || cancelled) return
+      finishedRef.current = true
+      const identity = getOrCreateLocalGuestIdentity()
+      try {
+        // Seed first, then clear loading: the Trade engine reads
+        // the seeded $10,000 mirror at mount.
+        await seedTradingAccountIfNeeded(
+          identity.uid,
+          ANONYMOUS_DEMO_BALANCE_USD,
+          ANONYMOUS_DEMO_BALANCE_USD,
+        )
+      } catch {
+        // Seeding is mirror-only; a failure still leaves a usable session.
+      }
+      if (cancelled) return
+      setUser(makeLocalGuestUser(identity))
+      setProfile(makeLocalGuestProfile(identity))
+      setIsLocalGuest(true)
+      setLoading(false)
+    }
+
     const unsubscribe = onAuthChanged((nextUser) => {
       if (nextUser === null) {
         // No signed-in user: try Firebase Anonymous Auth so Trade
@@ -156,23 +186,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // with the guest user; loading stays true until then.
         if (!anonAttemptedRef.current) {
           anonAttemptedRef.current = true
-          void signInAnonymouslyUser().catch(async () => {
-            if (cancelled) return
+          void signInAnonymouslyUser().catch(() => {
             // Anonymous Auth is not enabled (or unreachable): fall back
             // to a local-only guest so Trade still works offline.
-            const identity = getOrCreateLocalGuestIdentity()
-            // Seed first, then clear loading: the Trade engine reads
-            // the seeded $10,000 mirror at mount.
-            await seedTradingAccountIfNeeded(
-              identity.uid,
-              ANONYMOUS_DEMO_BALANCE_USD,
-              ANONYMOUS_DEMO_BALANCE_USD,
-            )
-            if (cancelled) return
-            setUser(makeLocalGuestUser(identity))
-            setProfile(makeLocalGuestProfile(identity))
-            setIsLocalGuest(true)
-            setLoading(false)
+            void activateLocalGuest()
           })
         }
         return
@@ -184,36 +201,56 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(nextUser)
       setIsLocalGuest(false)
       void (async () => {
-        try {
-          const existing = await getUserProfile(nextUser.uid)
-          if (cancelled) return
-          const ensured = existing
-            ? nextUser.isAnonymous
-              ? existing
-              : await ensureUserProfile(nextUser)
-            : nextUser.isAnonymous
-              ? await ensureAnonymousProfile(nextUser)
-              : await ensureUserProfile(nextUser)
-          if (cancelled) return
-          setProfile(ensured)
-          // Seed a fresh trading account when the user has no persisted
-          // state yet (registered $0, guest $10,000). Never overwrites.
-          await seedTradingAccountIfNeeded(
-            nextUser.uid,
-            ensured.demoBalanceUsd,
-            nextUser.isAnonymous
-              ? ANONYMOUS_DEMO_BALANCE_USD
-              : REGISTERED_STARTING_BALANCE_USD,
-          )
-        } catch {
-          if (!cancelled) setProfile(null)
-        } finally {
-          if (!cancelled) setLoading(false)
-        }
+        // A hanging Firestore call must never hold the app on
+        // "Loading…": after 5s the app opens with the signed-in user
+        // and no profile yet (profile UI degrades gracefully); the real
+        // profile still lands when the call finally returns.
+        await Promise.race([
+          (async () => {
+            try {
+              const existing = await getUserProfile(nextUser.uid)
+              if (cancelled) return
+              const ensured = existing
+                ? nextUser.isAnonymous
+                  ? existing
+                  : await ensureUserProfile(nextUser)
+                : nextUser.isAnonymous
+                  ? await ensureAnonymousProfile(nextUser)
+                  : await ensureUserProfile(nextUser)
+              if (cancelled) return
+              setProfile(ensured)
+              // Seed a fresh trading account when the user has no persisted
+              // state yet (registered $0, guest $10,000). Never overwrites.
+              await seedTradingAccountIfNeeded(
+                nextUser.uid,
+                ensured.demoBalanceUsd,
+                nextUser.isAnonymous
+                  ? ANONYMOUS_DEMO_BALANCE_USD
+                  : REGISTERED_STARTING_BALANCE_USD,
+              )
+            } catch {
+              if (!cancelled) setProfile(null)
+            }
+          })(),
+          new Promise((resolve) => setTimeout(resolve, 5000)),
+        ])
+        if (cancelled) return
+        finishedRef.current = true
+        setLoading(false)
       })()
     })
+
+    // Safety net: Firebase Auth + Firestore can take 15–60s on a slow
+    // mobile connection, which looks like the app is stuck on
+    // "Loading…". If nothing has resolved in 6s, open the app as a
+    // local guest; the real Firebase session upgrades it when it lands.
+    const safetyTimer = setTimeout(() => {
+      void activateLocalGuest()
+    }, 6000)
+
     return () => {
       cancelled = true
+      clearTimeout(safetyTimer)
       unsubscribe()
     }
   }, [])
