@@ -1669,7 +1669,9 @@ export default function Trade({
   /** Toggle one indicator on/off for this user (persists across refreshes). */
   const toggleIndicator = (id: string) => {
     setIndicatorToggles((prev) => {
-      const next = { ...prev, [id]: !(prev[id] !== false) }
+      // Flip the effective visibility: indicators are OFF unless
+      // explicitly toggled on, so absent/false -> true, true -> false.
+      const next = { ...prev, [id]: prev[id] !== true }
       saveIndicatorToggles(next)
       return next
     })
@@ -1921,6 +1923,10 @@ export default function Trade({
    * market + timeframe. Rendered below the chips/marks so it never
    * covers them, and pointer-transparent except on the shapes
    * themselves so chart panning still works around them.
+   * z-10 (2026-12-13): the chart canvas paints at z-index 1 over an
+   * opaque background, so without this the overlay — and every placed
+   * drawing — sat underneath the canvas and was invisible, and taps
+   * meant to select a drawing hit the canvas instead.
    */
   const renderDrawingOverlay = (isMobile: boolean, shapes: DrawingShape[]) => {
     const selected = shapes.find(
@@ -1933,7 +1939,7 @@ export default function Trade({
     return (
       <>
         <svg
-          className="pointer-events-none absolute inset-0 h-full w-full"
+          className="pointer-events-none absolute inset-0 z-10 h-full w-full"
           aria-hidden
           focusable={false}
         >
@@ -3290,8 +3296,12 @@ export default function Trade({
           )}
           {/* Floating quick buttons over the chart (left edge):
               trade-history button first, then the 3-dot button that
-              opens the chart-settings menu (timeframe + chart type). */}
-          <div className="absolute top-2 left-2 flex flex-col items-start gap-2">
+              opens the chart-settings menu (timeframe + chart type).
+              z-20: the chart canvas paints at z-index 1, so without
+              this the canvas covers both buttons and no tap reaches
+              them (2026-12-13 — the 3-dot menu could not be opened
+              on phones at all). */}
+          <div className="absolute top-2 left-2 z-20 flex flex-col items-start gap-2">
             <button
               type="button"
               onClick={() => setPanel('history')}
@@ -3341,17 +3351,29 @@ export default function Trade({
               chart type live here now — the bottom strip is gone so the
               chart keeps the freed height. Tapping an option applies it
               immediately; the menu stays open so both can be changed,
-              and closes via the X, the 3-dot button, or tapping outside. */}
+              and closes via the X, the 3-dot button, or tapping outside.
+              `fixed` (2026-12-13): the menu used to live inside the
+              chart wrapper (`overflow-hidden`, only ~500px tall on a
+              phone), so it was clipped to the chart area and the
+              Indicators / Drawing sections sat below an invisible fold
+              with no way to reach them. Fixed to the viewport it spans
+              almost the full screen height, so Candle Time, Indicators
+              and Drawing tools are all visible — internal scroll is
+              only a fallback on very short screens. top-16 sits it
+              just below the top bar, level with the chart's upper-left
+              buttons. z-40/z-50 puts the backdrop + menu above the
+              z-40 top bar and bottom nav, so the menu is truly modal
+              while open. */}
           {chartMenuOpen && (
             <>
               <button
                 type="button"
                 aria-label="Close chart settings"
                 onClick={() => setChartMenuOpen(false)}
-                className="absolute inset-0 z-20 bg-black/40"
+                className="fixed inset-0 z-40 bg-black/40"
               />
               <div
-                className="absolute top-2 left-2 z-30 max-h-[calc(100dvh-3rem)] w-[248px] max-w-[calc(100%-1rem)] overflow-y-auto rounded-2xl border border-white/10 bg-ink-900/95 p-3 shadow-2xl backdrop-blur"
+                className="fixed top-16 left-2 z-50 max-h-[calc(100dvh-4.5rem)] w-[248px] max-w-[calc(100%-1rem)] overflow-y-auto rounded-2xl border border-white/10 bg-ink-900/95 p-3 shadow-2xl backdrop-blur"
                 role="dialog"
                 aria-label="Chart settings"
               >

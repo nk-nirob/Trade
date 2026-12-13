@@ -249,13 +249,33 @@ export function computeBollinger(
 
 /* ------------------------------------------------------------------ */
 /* Per-user on/off toggles (localStorage)                              */
+/*                                                                     */
+/* Default is OFF (2026-12-13): no indicator draws on a fresh page   */
+/* load — on any device — until the user turns it on. `enabled` on   */
+/* the def is the ADMIN-level switch (false hides it for everyone,    */
+/* even if the user toggled it on); the toggle below is the USER's    */
+/* own choice, and only an explicit `true` shows the indicator.       */
+/*                                                                     */
+/* Store versioning: the pre-2026-12-13 store (`TOGGLE_KEY_V1`) ran  */
+/* the opposite default (absent meant ON), so its stored `true`       */
+/* values are discarded once — `loadIndicatorToggles` deletes the     */
+/* legacy key the first time it runs, so existing users also start    */
+/* with every indicator off. After that, an explicit ON is saved in   */
+/* the v2 store and persists across refreshes (user intent).           */
 /* ------------------------------------------------------------------ */
 
 /** The user's own on/off choice per indicator id (admin `enabled` is separate). */
-const TOGGLE_KEY = 'nk-trader:indicators:toggles'
+const TOGGLE_KEY = 'nk-trader:indicators:toggles:v2'
+/** Pre-2026-12-13 store, when the default was ON. Deleted once on load (see above). */
+const LEGACY_TOGGLE_KEY = 'nk-trader:indicators:toggles'
 
 export function loadIndicatorToggles(): Record<string, boolean> {
   try {
+    // One-time migration: drop the old store so pre-change ON values
+    // never carry over — every user starts with indicators off.
+    if (localStorage.getItem(LEGACY_TOGGLE_KEY) !== null) {
+      localStorage.removeItem(LEGACY_TOGGLE_KEY)
+    }
     const raw = localStorage.getItem(TOGGLE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw) as Record<string, unknown>
@@ -277,11 +297,15 @@ export function saveIndicatorToggles(toggles: Record<string, boolean>): void {
   }
 }
 
-/** Effective visibility: admin must not have disabled it AND the user must not have toggled it off. */
+/**
+ * Effective visibility: admin must not have disabled it AND the user
+ * must have explicitly toggled it on. Absent / false means OFF — a
+ * fresh user sees no indicator until they turn one on.
+ */
 export function isIndicatorVisible(
   def: IndicatorDef,
   toggles: Record<string, boolean>,
 ): boolean {
   if (def.enabled === false) return false
-  return toggles[def.id] !== false
+  return toggles[def.id] === true
 }
