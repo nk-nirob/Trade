@@ -19,19 +19,19 @@ function StatCard({
         ? 'text-slate-400'
         : 'text-accent'
   return (
-    <div className="rounded-2xl border border-ink-700 bg-ink-900 p-4 sm:p-5">
-      <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-slate-400 uppercase">
+    <div className="rounded-2xl border border-ink-700 bg-ink-900 p-3 sm:p-5">
+      <div className="flex items-start gap-1.5 text-[10px] leading-tight font-semibold tracking-wide text-slate-400 uppercase sm:items-center sm:gap-2 sm:text-xs">
         <span className={toneClass}>{icon}</span>
         {label}
       </div>
-      <div className="mt-2 text-3xl font-bold text-white tabular-nums">{value}</div>
+      <div className="mt-1.5 text-2xl font-bold text-white tabular-nums sm:mt-2 sm:text-3xl">{value}</div>
     </div>
   )
 }
 
 export default function StatCards({ stats }: { stats: UserStats }) {
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <div className="grid grid-cols-3 gap-2 sm:gap-3">
       <StatCard
         icon={<Users className="h-4 w-4" />}
         label="Total registered users"

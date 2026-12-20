@@ -83,7 +83,7 @@ export default function UserTable({
   return (
     <>
       {/* Mobile: cards */}
-      <div className="space-y-3 md:hidden">
+      <div className="space-y-3 lg:hidden">
         {users.map((user) => (
           <UserCard
             key={user.uid}
@@ -95,7 +95,7 @@ export default function UserTable({
       </div>
 
       {/* Tablet/desktop: table */}
-      <div className="hidden overflow-x-auto rounded-2xl border border-ink-700 bg-ink-900 md:block">
+      <div className="hidden overflow-x-auto rounded-2xl border border-ink-700 bg-ink-900 lg:block">
         <table className="w-full min-w-[640px] text-left text-sm">
           <thead>
             <tr className="border-b border-ink-700 text-xs tracking-wide text-slate-400 uppercase">

@@ -26,7 +26,13 @@ const inputClassName =
   'w-full rounded-xl border border-ink-600 bg-ink-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none disabled:opacity-60'
 const labelClassName = 'mb-1.5 block text-sm font-semibold text-slate-300'
 
-export default function PaymentSettingsControls() {
+export default function PaymentSettingsControls({
+  showAdd = false,
+}: {
+  /** "Add method" shows ONLY in Add & Manage; Payment Settings is
+   *  edit/reorder/enable/delete only. */
+  showAdd?: boolean
+} = {}) {
   const { user } = useAuth()
   const [methods, setMethods] = useState<DepositMethodSettings[]>([])
   const [usdToBdtRate, setUsdToBdtRate] = useState('122')
@@ -162,11 +168,12 @@ export default function PaymentSettingsControls() {
         <div>
           <h3 className="text-base font-bold text-white">Deposit methods</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Add, edit, reorder, enable/disable or delete deposit methods.
+            {showAdd ? 'Add, edit, reorder, enable/disable or delete deposit methods.' : 'Edit, reorder, enable/disable or delete deposit methods.'}
             A method is shown to users only when it is enabled and has an
             account number/address saved.
           </p>
         </div>
+        {showAdd && (
         <button
           type="button"
           onClick={addMethod}
@@ -175,12 +182,13 @@ export default function PaymentSettingsControls() {
         >
           <Plus className="h-4 w-4" /> Add method
         </button>
+        )}
       </div>
 
       <div className="mt-5 flex flex-col gap-4">
         {methods.length === 0 && (
           <p className="rounded-xl border border-dashed border-ink-600 px-4 py-6 text-center text-sm text-slate-400">
-            No deposit methods. Add one to start accepting deposits.
+            No deposit methods yet.
           </p>
         )}
         {methods.map((method, index) => (

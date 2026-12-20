@@ -439,7 +439,7 @@ export default function Admin({
     window.scrollTo({ top: 0 })
   }, [])
   const toggleSidebar = useCallback(() => {
-    if (window.innerWidth < 768) setMobileNavOpen((v) => !v)
+    if (window.innerWidth < 1024) setMobileNavOpen((v) => !v)
     else setSidebarCollapsed((v) => !v)
   }, [])
 
@@ -540,7 +540,7 @@ export default function Admin({
           type="button"
           aria-label="Close menu"
           onClick={() => setMobileNavOpen(false)}
-          className="fixed inset-0 z-30 bg-black/70 md:hidden"
+          className="fixed inset-0 z-30 bg-black/70 lg:hidden"
         />
       )}
 
@@ -548,27 +548,25 @@ export default function Admin({
           opens only that section. Phone: overlay drawer via the
           3-line (hamburger) button. Desktop: collapsible to icons. */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-ink-700 bg-ink-900 transition-all duration-200 md:sticky md:top-0 md:h-screen md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 max-w-[85vw] shrink-0 flex-col border-r border-ink-700 bg-ink-900 shadow-2xl transition-all duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 lg:shadow-none ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
-        } ${sidebarCollapsed ? 'md:w-[76px]' : 'md:w-64'}`}
+        } ${sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-64'}`}
       >
         <div className="flex items-center gap-2.5 border-b border-ink-700 px-4 py-4">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
             <ShieldAlert className="h-5 w-5" />
           </span>
-          {!sidebarCollapsed && (
-            <span className="min-w-0">
+          <span className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
               <span className="block truncate text-sm font-bold text-white">
                 NS Trader
               </span>
               <span className="block text-xs text-slate-400">Admin Panel</span>
-            </span>
-          )}
+          </span>
           <button
             type="button"
             aria-label="Close menu"
             onClick={() => setMobileNavOpen(false)}
-            className="ml-auto rounded-lg p-1.5 text-slate-400 hover:bg-ink-800 hover:text-white md:hidden"
+            className="ml-auto rounded-lg p-1.5 text-slate-400 hover:bg-ink-800 hover:text-white lg:hidden"
           >
             <X className="h-5 w-5" />
           </button>
@@ -577,11 +575,9 @@ export default function Admin({
         <nav className="flex-1 overflow-y-auto px-3 py-4" aria-label="Admin sections">
           {ADMIN_NAV.map((group) => (
             <div key={group.label} className="mb-5">
-              {!sidebarCollapsed && (
-                <p className="px-2 pb-2 text-[11px] font-bold tracking-wider text-slate-500 uppercase">
-                  {group.label}
-                </p>
-              )}
+              <p className={`px-2 pb-2 text-[11px] font-bold tracking-wider text-slate-500 uppercase ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                {group.label}
+              </p>
               <ul className="space-y-1">
                 {group.items.map((item) => {
                   const Icon = item.icon
@@ -597,10 +593,10 @@ export default function Admin({
                           isActive
                             ? 'bg-accent text-ink-950'
                             : 'text-slate-300 hover:bg-ink-800 hover:text-white'
-                        } ${sidebarCollapsed ? 'md:justify-center md:px-0' : ''}`}
+                        } ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
                       >
                         <Icon className="h-5 w-5 shrink-0" />
-                        <span className={sidebarCollapsed ? 'md:hidden' : ''}>
+                        <span className={sidebarCollapsed ? 'lg:hidden' : ''}>
                           {item.label}
                         </span>
                       </button>
@@ -617,19 +613,19 @@ export default function Admin({
             type="button"
             onClick={onGoTrade}
             title="Trade"
-            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-300 hover:bg-ink-800 hover:text-white ${sidebarCollapsed ? 'md:justify-center md:px-0' : ''}`}
+            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-300 hover:bg-ink-800 hover:text-white ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
           >
             <TrendingUp className="h-5 w-5 shrink-0" />
-            <span className={sidebarCollapsed ? 'md:hidden' : ''}>Trade</span>
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Trade</span>
           </button>
           <button
             type="button"
             onClick={onGoHome}
             title="Back to home"
-            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-300 hover:bg-ink-800 hover:text-white ${sidebarCollapsed ? 'md:justify-center md:px-0' : ''}`}
+            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-300 hover:bg-ink-800 hover:text-white ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
           >
             <ArrowLeft className="h-5 w-5 shrink-0" />
-            <span className={sidebarCollapsed ? 'md:hidden' : ''}>Back to home</span>
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Back to home</span>
           </button>
         </div>
       </aside>
@@ -686,7 +682,7 @@ export default function Admin({
                 {stats ? (
                   <StatCards stats={stats} />
                 ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-3 gap-2 sm:gap-3">
                     {[0, 1, 2].map((i) => (
                       <div key={i} className="h-[92px] animate-pulse rounded-2xl border border-ink-700 bg-ink-900" />
                     ))}
@@ -771,7 +767,7 @@ export default function Admin({
 
           {activeSection === 'markets' && (
             <>
-              {sectionHeading('Markets', 'Add markets, edit payout and trade limits, enable or disable any market.')}
+              {sectionHeading('Markets', 'Edit payout and trade limits, enable or disable any market. New markets are added from Add & Manage.')}
               <div className="mt-6"><MarketControls view="markets" /></div>
             </>
           )}
@@ -794,28 +790,28 @@ export default function Admin({
 
           {activeSection === 'payments' && (
             <>
-              {sectionHeading('Payment Settings', 'Deposit methods are fully admin-managed — add, edit, reorder, enable/disable or delete methods, and set the rate and limits.')}
+              {sectionHeading('Payment Settings', 'Edit, reorder, enable/disable or delete deposit methods, and set the rate and limits. New methods are added from Add & Manage.')}
               <div className="mt-6"><PaymentSettingsControls /></div>
             </>
           )}
 
           {activeSection === 'notifications' && (
             <>
-              {sectionHeading('Notifications', 'Announcements shown behind the Trade bell. Add, edit, enable/disable or delete notifications.')}
+              {sectionHeading('Notifications', 'Announcements shown behind the Trade bell. Edit, enable/disable or delete notifications; new ones are added from Add & Manage.')}
               <div className="mt-6"><NotificationControls /></div>
             </>
           )}
 
           {activeSection === 'indicators' && (
             <>
-              {sectionHeading('Indicators', 'Chart indicators for the Trade page — add new ones, or enable, disable and remove the current ones. Changes apply to every user\u2019s chart live.')}
+              {sectionHeading('Indicators', 'Chart indicators for the Trade page — enable, disable or remove the current ones. New indicators are added from Add & Manage; changes apply to every user\u2019s chart live.')}
               <div className="mt-6"><IndicatorControls adminUid={user.uid} /></div>
             </>
           )}
 
           {activeSection === 'branding' && (
             <>
-              {sectionHeading('Branding', 'Change the site logo shown in the header, on the Sign In / Sign Up pages, and on the loading screen.')}
+              {sectionHeading('Branding', 'The site logo shown in the header, on the Sign In / Sign Up pages, and on the loading screen. Add or change it from Add & Manage.')}
               <div className="mt-6"><BrandingControls /></div>
             </>
           )}
@@ -846,31 +842,31 @@ export default function Admin({
               <section id="add-market" className="mt-10 scroll-mt-24">
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Store className="h-5 w-5 text-accent" /> Add Market</h2>
                 <p className="mt-1 text-sm text-slate-400">Add a new market for every user, or edit payout, trade limits and on/off for the markets below.</p>
-                <div className="mt-4"><MarketControls view="markets" /></div>
+                <div className="mt-4"><MarketControls view="markets" showAdd /></div>
               </section>
 
               <section id="add-indicator" className="mt-12 scroll-mt-24">
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Activity className="h-5 w-5 text-accent" /> Add Indicator</h2>
                 <p className="mt-1 text-sm text-slate-400">Add a chart indicator — it draws on every user’s Trade chart. Drawing tools (lines, rectangle, text) are already built into the Trade chart for users.</p>
-                <div className="mt-4"><IndicatorControls adminUid={user.uid} /></div>
+                <div className="mt-4"><IndicatorControls adminUid={user.uid} showAdd /></div>
               </section>
 
               <section id="add-deposit-option" className="mt-12 scroll-mt-24">
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><CreditCard className="h-5 w-5 text-accent" /> Add Deposit Option</h2>
                 <p className="mt-1 text-sm text-slate-400">Add a deposit method (bKash, Nagad, Binance or any new one), or edit, reorder, enable/disable the methods below.</p>
-                <div className="mt-4"><PaymentSettingsControls /></div>
+                <div className="mt-4"><PaymentSettingsControls showAdd /></div>
               </section>
 
               <section id="add-notification" className="mt-12 scroll-mt-24">
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Bell className="h-5 w-5 text-accent" /> Add Notification</h2>
                 <p className="mt-1 text-sm text-slate-400">Add an announcement behind the Trade bell, or edit, enable/disable the notifications below.</p>
-                <div className="mt-4"><NotificationControls /></div>
+                <div className="mt-4"><NotificationControls showAdd /></div>
               </section>
 
               <section id="add-logo" className="mt-12 scroll-mt-24">
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Palette className="h-5 w-5 text-accent" /> Add Logo</h2>
                 <p className="mt-1 text-sm text-slate-400">Set the site logo shown in the header, on Sign In / Sign Up, and on the loading screen.</p>
-                <div className="mt-4"><BrandingControls /></div>
+                <div className="mt-4"><BrandingControls showAdd /></div>
               </section>
             </>
           )}

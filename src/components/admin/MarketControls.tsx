@@ -80,12 +80,17 @@ function autoEditsFromSettings(
 
 export default function MarketControls({
   view = 'markets',
+  showAdd = false,
 }: {
   /** 'markets' = market list only; 'auto' = Auto Mode settings only.
    *  NIrob asked for each Admin option to have its own name/view, so
    *  Markets and Auto Mode are separate sidebar options sharing this
    *  component's load/save logic (same settings document). */
   view?: 'markets' | 'auto'
+  /** Add-market form shows ONLY in Add & Manage (NIrob: other options
+   *  must not carry add options — it looks bad). Elsewhere this is
+   *  list/edit/enable/delete only. */
+  showAdd?: boolean
 }) {
   const { user } = useAuth()
   const [settings, setSettings] = useState<MarketSettings | null>(null)
@@ -278,11 +283,13 @@ export default function MarketControls({
       <p className="mt-1 max-w-2xl text-sm text-slate-400">
         {view === 'auto'
           ? 'Set Auto Mode per market: toggle, dollar threshold and deciding gap. Click Save changes to publish.'
-          : 'Add markets, edit payout and trade limits, and enable or disable any market. Click Save changes to publish.'}
+          : showAdd
+            ? 'Add a market, edit payout and trade limits, and enable or disable any market. Click Save changes to publish.'
+            : 'Edit payout and trade limits, and enable or disable any market. Click Save changes to publish.'}
       </p>
 
       {/* Add a market */}
-      {view === 'markets' && (
+      {view === 'markets' && showAdd && (
       <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">
         <h4 className="text-sm font-bold text-white">Add a market</h4>
         <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -403,7 +410,7 @@ export default function MarketControls({
               </div>
 
               {view === 'markets' && (
-              <div className="mt-3 grid grid-cols-3 gap-3">
+              <div className="mt-3 grid grid-cols-1 gap-3 min-[480px]:grid-cols-3">
                 <div>
                   <label className={labelClassName} htmlFor={`payout-${id}`}>Payout %</label>
                   <input

@@ -17,7 +17,13 @@ import {
   saveBrandingLogoUrl,
 } from '../../services/brandingAdmin'
 
-export default function BrandingControls() {
+export default function BrandingControls({
+  showAdd = false,
+}: {
+  /** Logo URL input/save shows ONLY in Add & Manage; Branding shows
+   *  the current logo only. */
+  showAdd?: boolean
+} = {}) {
   const { user } = useAuth()
   const [logoUrl, setLogoUrl] = useState('')
   const [loading, setLoading] = useState(true)
@@ -100,9 +106,9 @@ export default function BrandingControls() {
           <h3 className="text-base font-bold text-white">Site logo</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
             The logo shown in the header, on the Sign In / Sign Up pages, and
-            on the loading screen. Enter a full http(s) link or a site-relative
-            path starting with / — leave it empty to use the bundled default
-            NK logo.
+            on the loading screen.{showAdd
+              ? ' Enter a full http(s) link or a site-relative path starting with / — leave it empty to use the bundled default NK logo.'
+              : ' Add or change the logo from Add & Manage.'}
           </p>
         </div>
         <div className="flex items-center gap-3 rounded-xl border border-ink-600 bg-ink-950 px-3 py-2">
@@ -111,6 +117,8 @@ export default function BrandingControls() {
         </div>
       </div>
 
+      {showAdd && (
+      <>
       <label
         htmlFor="branding-logo-url"
         className="mt-5 mb-1.5 block text-sm font-semibold text-slate-300"
@@ -149,6 +157,8 @@ export default function BrandingControls() {
           Reset to default
         </button>
       </div>
+      </>
+      )}
 
       {success && (
         <p className="mt-4 rounded-xl border border-up/40 bg-up/10 px-4 py-3 text-sm font-semibold text-up">

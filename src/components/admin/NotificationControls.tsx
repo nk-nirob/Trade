@@ -39,7 +39,13 @@ function newNotification(existing: SiteNotification[]): SiteNotification {
   }
 }
 
-export default function NotificationControls() {
+export default function NotificationControls({
+  showAdd = false,
+}: {
+  /** "Add notification" shows ONLY in Add & Manage; Notifications is
+   *  edit/enable/delete only. */
+  showAdd?: boolean
+} = {}) {
   const { user } = useAuth()
   const [notifications, setNotifications] = useState<SiteNotification[]>([])
   const [loading, setLoading] = useState(() => user !== null)
@@ -136,10 +142,11 @@ export default function NotificationControls() {
             Bell notifications
           </h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Add, edit, enable/disable or delete announcements. Users see
+            {showAdd ? 'Add, edit, enable/disable or delete announcements.' : 'Edit, enable/disable or delete announcements.'} Users see
             enabled notifications newest-first when they tap the bell.
           </p>
         </div>
+        {showAdd && (
         <button
           type="button"
           onClick={addNotification}
@@ -148,6 +155,7 @@ export default function NotificationControls() {
         >
           <Plus className="h-4 w-4" /> Add notification
         </button>
+        )}
       </div>
 
       <div className="mt-5 flex flex-col gap-4">

@@ -45,7 +45,15 @@ function describeParams(def: IndicatorDef): string {
   }
 }
 
-export default function IndicatorControls({ adminUid }: { adminUid: string }) {
+export default function IndicatorControls({
+  adminUid,
+  showAdd = false,
+}: {
+  adminUid: string
+  /** Add-indicator form shows ONLY in Add & Manage; the Indicators
+   *  view is enable/disable/remove only. */
+  showAdd?: boolean
+}) {
   const [stored, setStored] = useState<IndicatorDef[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
@@ -175,7 +183,14 @@ export default function IndicatorControls({ adminUid }: { adminUid: string }) {
         ))}
       </ul>
 
-      {/* Add a new indicator */}
+      {msg && !showAdd && (
+        <p className={`mt-3 text-xs font-semibold ${msg.kind === 'ok' ? 'text-up' : 'text-down'}`}>
+          {msg.text}
+        </p>
+      )}
+
+      {/* Add a new indicator — Add & Manage only */}
+      {showAdd && (
       <div className="mt-5 border-t border-ink-700 pt-4">
         <h4 className="flex items-center gap-2 text-sm font-bold text-white">
           <Plus className="h-4 w-4 text-accent" /> Add indicator
@@ -340,6 +355,7 @@ export default function IndicatorControls({ adminUid }: { adminUid: string }) {
           </button>
         </div>
       </div>
+      )}
     </div>
   )
 }
