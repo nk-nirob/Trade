@@ -26,13 +26,14 @@
  * that timeframe's current candle. Demo trades never count.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Clock, Trash2, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Clock, Square, Trash2, X, Zap } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
   DEFAULT_AUTO_GAP_PCT,
   DEFAULT_CANDLE_MARGIN_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
+  activeDrift,
   adjustedPriceAtMs,
   candleDirectionMove,
   computeEventMultiplier,
@@ -42,6 +43,7 @@ import {
   marketIdOf,
   parseAutoEventId,
   parseCandleDirectiveEventId,
+  parseDriftEventId,
   runningCandleBucket,
   runningCandleOpenPrice,
   totalsExpiringAtClose,
@@ -55,6 +57,7 @@ import {
   cancelMarketEvent,
   candleDirectionEvent,
   deleteMarketEvent,
+  driftEvent,
   gapMarketEvent,
   getLatestMarketEvents,
   subscribeMarketEvents,
@@ -86,6 +89,8 @@ function directionPill(direction: Direction): string {
 }
 
 function sourceLabel(event: MarketEvent): string {
+  const drift = parseDriftEventId(event.id)
+  if (drift !== null) return drift.action === 'start' ? `DRIFT ${event.direction}` : 'DRIFT STOP'
   if (event.id.startsWith('candle-hold-')) return 'CANDLE HOLD'
   if (parseCandleDirectiveEventId(event.id) !== null) return `CANDLE ${event.direction}`
   if (event.source === 'gap') return 'GAP'
@@ -118,10 +123,10 @@ export default function CandleControls() {
   const [autoGap, setAutoGap] = useState(String(DEFAULT_AUTO_GAP_PCT))
   const [autoSaving, setAutoSaving] = useState(false)
   const autoDirtyRef = useRef(false)
-  // Default target is the local-time candle (1m): NIrob can tap
-  // UP candle / DOWN candle immediately, no selection needed first.
+  // Default target is the local-time candle (1m) for the confirm
+  // prompt, no selection needed first.
   const [candleTimeframe, setCandleTimeframe] = useState(LOCAL_TIME_CANDLE_SECONDS)
-  // 0.5% default: the tap must visibly move/flip the candle.
+  // 0.5% default margin: confirm push size and drift speed per 10s.
   const [candleMargin, setCandleMargin] = useState(DEFAULT_CANDLE_MARGIN_PCT)
   // Only the latest tap may set the status message, so rapid
   // UP -> DOWN -> UP taps never show a stale direction.
@@ -214,12 +219,15 @@ export default function CandleControls() {
     candleOpenPrice !== null && currentPrice !== null
       ? currentPrice >= candleOpenPrice
       : null
+  // Slow drift state (margin press): one press starts drifting
+  // slowly that way, same press again stops, opposite reverses.
+  const drift = activeDrift(events, nowMs)
 
   // Last-10-seconds confirm prompt (NIrob, 2026-12-20): in the final
   // 10s of the selected candle the panel asks him to confirm UP or
-  // DOWN; the confirmed colour closes (same directive + margin +
-  // hold as the UP candle / DOWN candle buttons, latest confirm
-  // wins). No confirm -> Auto Mode fallback exactly as saved for
+  // DOWN; the confirmed colour closes (directive + margin sizing +
+  // hold, latest confirm wins). No confirm -> Auto Mode fallback
+  // exactly as saved for
   // this market (toggle + threshold respected, never overridden).
   const showConfirmPrompt =
     market !== null && isConfirmPromptWindow(nowMs, candleCloseMs, candleTimeframe)
@@ -364,7 +372,68 @@ export default function CandleControls() {
     }
   }
 
-  async function handleCandleDirection(candleDirection: Direction): Promise<void> {
+  /**
+   * Margin press = slow drift (NIrob, 2026-12-20): pressing UP
+   * starts the price drifting SLOWLY up (selected margin % per 10
+   * seconds — no instant jump) and it keeps drifting until he
+   * presses again. Pressing the same direction stops the drift;
+   * pressing the opposite direction reverses it from that instant.
+   */
+  async function handleDriftTap(driftDirection: Direction): Promise<void> {
+    setSuccess(null)
+    setError(null)
+    if (!market) {
+      setError('Pick a market first.')
+      return
+    }
+    if (!user) {
+      setError('You must be signed in to control candles.')
+      return
+    }
+    const tapMs = serverNowMs()
+    const tapEvents = getLatestMarketEvents(activeMarketId)
+    const running = activeDrift(tapEvents.length > 0 ? tapEvents : events, tapMs)
+    const action = running?.direction === driftDirection ? 'stop' : 'start'
+    candleTapRef.current += 1
+    const tapSequence = candleTapRef.current
+    try {
+      await driftEvent({
+        marketId: activeMarketId,
+        marketSymbol: market.symbol,
+        direction: driftDirection,
+        marginPct: candleMargin,
+        action,
+        executeAtMs: tapMs,
+        actorUid: user.uid,
+      })
+      if (candleTapRef.current !== tapSequence) return
+      setSuccess(
+        action === 'stop'
+          ? `${market.symbol} drift stopped — the price now moves naturally again.`
+          : `${market.symbol} is now drifting slowly ${driftDirection} ` +
+              `(${candleMargin}% per 10 seconds). It keeps drifting until you ` +
+              `press ${driftDirection} again to stop, or the opposite ` +
+              'direction to reverse. Total drift is capped at 15%.',
+      )
+    } catch (err) {
+      if (candleTapRef.current !== tapSequence) return
+      setError(
+        err instanceof Error
+          ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
+          : 'Failed to set the drift.',
+      )
+    }
+  }
+
+  /**
+   * Last-10-seconds Confirm UP / Confirm DOWN: the decisive move.
+   * Whichever direction NIrob confirms, that colour candle closes
+   * (margin sizing + hold, latest confirm wins). A drift running
+   * AGAINST the confirmed direction is stopped first so it can
+   * never fight the confirmed close; a same-direction drift keeps
+   * running and helps.
+   */
+  async function handleConfirmDirection(candleDirection: Direction): Promise<void> {
     setSuccess(null)
     setError(null)
     if (!market || candleOpenPrice === null || currentPrice === null) {
@@ -410,12 +479,27 @@ export default function CandleControls() {
       return
     }
     // Buttons stay enabled while the write is in flight: NIrob can
-    // tap UP, then immediately DOWN, then UP again — every tap flips
-    // the candle at once (optimistic local publish) and the latest
-    // tap wins the hold. Only the latest tap sets the status message.
+    // confirm UP, then immediately DOWN, then UP again — every
+    // confirm flips the candle at once (optimistic local publish)
+    // and the latest confirm wins the hold. Only the latest tap
+    // sets the status message.
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
     try {
+      // A drift running against the confirmed direction stops now,
+      // so it cannot fight the confirmed close colour.
+      const runningDrift = activeDrift(sizingEvents, tapMs)
+      if (runningDrift !== null && runningDrift.direction !== candleDirection) {
+        await driftEvent({
+          marketId: activeMarketId,
+          marketSymbol: market.symbol,
+          direction: runningDrift.direction,
+          marginPct: runningDrift.marginPct,
+          action: 'stop',
+          executeAtMs: tapMs,
+          actorUid: user.uid,
+        })
+      }
       await candleDirectionEvent({
         marketId: activeMarketId,
         marketSymbol: market.symbol,
@@ -486,7 +570,7 @@ export default function CandleControls() {
         <div>
           <h3 className="text-base font-bold text-white">Candle control</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Live totals, Auto Mode, running-candle UP / DOWN with the
+            Live totals, Auto Mode, slow margin drift with the
             last-10-seconds confirm, and instant GAP UP / GAP DOWN for any
             market. Every user sees the same move at the same time.
           </p>
@@ -676,13 +760,13 @@ export default function CandleControls() {
           Running candle{market ? ` — ${market.symbol}` : ''}
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          The local time candle (1m) is selected by default — tap UP candle
-          and it moves up and turns green immediately; tap DOWN candle and
-          it moves down and turns red immediately. Tap as many times as you
-          like: the last tap wins and the candle closes that colour. Pick
-          another candle time to control that timeframe instead. In the
-          last 10 seconds the panel asks you to confirm UP or DOWN; if you
-          do not confirm, Auto Mode decides as saved above.
+          Press Drift UP or Drift DOWN once and the price moves SLOWLY that
+          way — the selected margin % every 10 seconds, no instant jump —
+          and keeps drifting until you press again: same direction stops
+          it, opposite direction reverses it. In the last 10 seconds the
+          panel asks you to confirm UP or DOWN; whichever you confirm,
+          that colour candle closes. If you do not confirm, Auto Mode
+          decides as saved above.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time
@@ -739,7 +823,7 @@ export default function CandleControls() {
           </div>
         </div>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
-          Margin beyond open (%)
+          Margin beyond open (%) — also the drift speed per 10 seconds
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           {MARKET_PERCENT_OPTIONS.map((pct) => (
@@ -769,21 +853,57 @@ export default function CandleControls() {
         <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
           <button
             type="button"
-            onClick={() => void handleCandleDirection('UP')}
+            onClick={() => void handleDriftTap('UP')}
             disabled={!market}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-up/50 bg-up/15 px-4 py-3 text-sm font-bold text-up transition-opacity hover:opacity-90 disabled:opacity-60"
+            aria-pressed={drift?.direction === 'UP'}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition-opacity hover:opacity-90 disabled:opacity-60 ${
+              drift?.direction === 'UP'
+                ? 'border-up bg-up text-ink-950'
+                : 'border-up/50 bg-up/15 text-up'
+            }`}
           >
-            <ArrowUp className="h-4 w-4" /> UP candle
+            {drift?.direction === 'UP' ? (
+              <>
+                <Square className="h-4 w-4" /> Stop drift UP
+              </>
+            ) : (
+              <>
+                <ArrowUp className="h-4 w-4" /> Drift UP
+              </>
+            )}
           </button>
           <button
             type="button"
-            onClick={() => void handleCandleDirection('DOWN')}
+            onClick={() => void handleDriftTap('DOWN')}
             disabled={!market}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-down/50 bg-down/15 px-4 py-3 text-sm font-bold text-down transition-opacity hover:opacity-90 disabled:opacity-60"
+            aria-pressed={drift?.direction === 'DOWN'}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition-opacity hover:opacity-90 disabled:opacity-60 ${
+              drift?.direction === 'DOWN'
+                ? 'border-down bg-down text-ink-950'
+                : 'border-down/50 bg-down/15 text-down'
+            }`}
           >
-            <ArrowDown className="h-4 w-4" /> DOWN candle
+            {drift?.direction === 'DOWN' ? (
+              <>
+                <Square className="h-4 w-4" /> Stop drift DOWN
+              </>
+            ) : (
+              <>
+                <ArrowDown className="h-4 w-4" /> Drift DOWN
+              </>
+            )}
           </button>
         </div>
+        <p className="mt-2 text-sm font-semibold text-slate-200" aria-live="polite">
+          {drift !== null
+            ? `Drifting slowly ${drift.direction} — ${drift.marginPct}% per 10 seconds, ` +
+              `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
+              (drift.capped
+                ? ' (15% cap reached — drift is resting).'
+                : `. Press ${drift.direction} again to stop, or the opposite direction to reverse.`)
+            : 'No drift running. Press Drift UP or Drift DOWN and the price ' +
+              'moves slowly that way until you press again.'}
+        </p>
 
         {showConfirmPrompt && market && (
           <div
@@ -833,7 +953,7 @@ export default function CandleControls() {
             <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
               <button
                 type="button"
-                onClick={() => void handleCandleDirection('UP')}
+                onClick={() => void handleConfirmDirection('UP')}
                 aria-pressed={confirmedDirection === 'UP'}
                 className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition-opacity hover:opacity-90 ${
                   confirmedDirection === 'UP'
@@ -846,7 +966,7 @@ export default function CandleControls() {
               </button>
               <button
                 type="button"
-                onClick={() => void handleCandleDirection('DOWN')}
+                onClick={() => void handleConfirmDirection('DOWN')}
                 aria-pressed={confirmedDirection === 'DOWN'}
                 className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition-opacity hover:opacity-90 ${
                   confirmedDirection === 'DOWN'

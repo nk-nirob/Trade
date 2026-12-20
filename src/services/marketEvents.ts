@@ -38,7 +38,7 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { Direction, MarketEvent } from '../types'
-import { buildCandleDirectiveEventId } from './marketControl'
+import { buildCandleDirectiveEventId, buildDriftEventId } from './marketControl'
 import { serverNowMs } from './serverClock'
 
 /** Firestore collection holding one market's candle-control events. */
@@ -345,6 +345,79 @@ export async function candleDirectionEvent(input: {
       marketId: input.marketId,
       marketSymbol: input.marketSymbol,
       candleCloseMs: input.candleCloseMs,
+    })
+  } catch (err) {
+    channel.optimisticEvents.delete(eventId)
+    publishChannelEvents(channel)
+    throw err
+  }
+  return now
+}
+
+/**
+ * Admin: slow drift directive (margin UP / DOWN press). One press
+ * starts a slow continuous drift in that direction (margin % per
+ * 10 seconds, capped at 15% total); pressing the same direction
+ * again writes a stop, pressing the opposite direction writes a
+ * new start that reverses the drift from that instant. The event
+ * id encodes start/stop (see marketControl driftSegments) and the
+ * price function integrates the segment, so every device computes
+ * the identical creeping price — no instant jump, and no
+ * firestore.rules change ('gap' + existing fields only).
+ */
+let driftTapSequence = 0
+
+export async function driftEvent(input: {
+  marketId: string
+  marketSymbol: string
+  direction: Direction
+  /** Selected margin % — drift speed is this % per 10 seconds. */
+  marginPct: number
+  action: 'start' | 'stop'
+  /** Exact tap instant; defaults to now. */
+  executeAtMs?: number
+  actorUid: string
+}): Promise<number> {
+  const { db } = getFirebase()
+  const now = input.executeAtMs ?? serverNowMs()
+  driftTapSequence += 1
+  const eventId = buildDriftEventId(input.action, now, driftTapSequence)
+  // Stop events carry the smallest valid magnitude; the price
+  // engine reads only the id + timestamp for a stop.
+  const magnitudePct = input.action === 'start' ? input.marginPct : 0.01
+  const event: MarketEvent = {
+    id: eventId,
+    direction: input.direction,
+    magnitudePct,
+    executeAtMs: now,
+    source: 'gap',
+    actorUid: input.actorUid,
+    status: 'executed',
+    createdAtMs: now,
+    executedAtMs: now,
+    marketId: input.marketId,
+    marketSymbol: input.marketSymbol,
+  }
+  // Optimistic local publish, same as candle taps: this browser's
+  // Admin status shows the drift state on tap. Removed if the
+  // write fails, so the panel never claims a drift that is not
+  // really running for everyone.
+  const channel = channelFor(input.marketId)
+  channel.optimisticEvents.set(eventId, event)
+  startChannelListener(input.marketId, channel)
+  publishChannelEvents(channel)
+  try {
+    await setDoc(doc(db, marketEventsCollection(input.marketId), eventId), {
+      direction: input.direction,
+      magnitudePct,
+      executeAtMs: now,
+      source: 'gap',
+      actorUid: input.actorUid,
+      status: 'executed',
+      createdAtMs: now,
+      executedAtMs: now,
+      marketId: input.marketId,
+      marketSymbol: input.marketSymbol,
     })
   } catch (err) {
     channel.optimisticEvents.delete(eventId)

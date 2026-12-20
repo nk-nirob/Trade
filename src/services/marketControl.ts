@@ -351,6 +351,188 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
 }
 
 /* ------------------------------------------------------------------ */
+/* Slow drift directive (margin tap = slow continuous move)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * NIrob's margin rule (2026-12-20): pressing the margin UP / DOWN
+ * button must NOT jump the candle at once. One press starts a SLOW
+ * drift in that direction — "the candle is down, I pressed margin
+ * UP, now it keeps moving slowly toward UP until I press margin a
+ * second time". Pressing the same direction again stops the drift;
+ * pressing the opposite direction reverses it. The decisive move
+ * is reserved for the last-10-seconds Confirm UP / Confirm DOWN,
+ * which still sets the close colour exactly as before.
+ *
+ * A drift is an ordinary executed event (source 'gap', existing
+ * fields only — no firestore.rules change) whose document id
+ * encodes the directive:
+ *   drift-{createdMs}-{sequence}       start drifting (direction +
+ *                                      magnitudePct = margin %)
+ *   drift-stop-{createdMs}-{sequence}  stop drifting
+ * The price function INTEGRATES drift segments: a segment that
+ * started at S with margin M% contributes a factor of
+ * 1 ± min(M x elapsed/10s, 15)/100 at any time t — i.e. the
+ * selected margin % of movement per 10 seconds (0.5% margin =
+ * 0.05%/second, slow and visible, never a jump), capped at 15%
+ * total per segment (the existing event cap; at the 0.5% default
+ * the cap is reached after 5 minutes and the drift then rests).
+ * The segment ends at the next drift event (stop or reverse) and
+ * its factor then stays frozen, exactly like a gap that arrived
+ * gradually. Because the factor is a pure function of the event
+ * list and t, every device — including a late-joining client,
+ * historical candles and settlement at expiry — computes the
+ * identical price.
+ */
+export const DRIFT_RATE_WINDOW_MS = 10_000
+/** Total drift cap per segment (%), the existing 15% event cap. */
+export const MAX_DRIFT_TOTAL_PCT = 15
+
+const DRIFT_START_ID_RE = /^drift-(\d+)-(\d+)$/
+const DRIFT_STOP_ID_RE = /^drift-stop-(\d+)-(\d+)$/
+
+/** Deterministic id for a drift start/stop directive event. */
+export function buildDriftEventId(
+  action: 'start' | 'stop',
+  createdAtMs: number,
+  sequence: number,
+): string {
+  return action === 'start'
+    ? `drift-${createdAtMs}-${sequence}`
+    : `drift-stop-${createdAtMs}-${sequence}`
+}
+
+/** Parse a drift event id; null when it is not a drift directive. */
+export function parseDriftEventId(
+  eventId: string,
+): { action: 'start' | 'stop'; createdAtMs: number; sequence: number } | null {
+  const start = DRIFT_START_ID_RE.exec(eventId)
+  if (start) {
+    return { action: 'start', createdAtMs: Number(start[1]), sequence: Number(start[2]) }
+  }
+  const stop = DRIFT_STOP_ID_RE.exec(eventId)
+  if (stop) {
+    return { action: 'stop', createdAtMs: Number(stop[1]), sequence: Number(stop[2]) }
+  }
+  return null
+}
+
+/** True when the event is a drift start/stop directive. */
+export function isDriftEvent(e: MarketEvent): boolean {
+  return parseDriftEventId(e.id) !== null
+}
+
+export interface DriftSegment {
+  direction: Direction
+  /** Selected margin % — the drift moves this % per 10 seconds. */
+  marginPct: number
+  startMs: number
+  /** Stop/reverse instant; null while the drift is still running. */
+  endMs: number | null
+  startEventId: string
+}
+
+/**
+ * Drift segments from the applied drift events, in time order. A
+ * start closes any segment already running at that instant (that
+ * is how reversing works — one tap, no separate stop needed); a
+ * stop closes the running segment and is ignored when none runs.
+ */
+export function driftSegments(events: readonly MarketEvent[]): DriftSegment[] {
+  const driftEvents = events
+    .filter((e) => isAppliedEvent(e) && isDriftEvent(e))
+    .slice()
+    .sort(
+      (a, b) =>
+        a.executeAtMs - b.executeAtMs ||
+        a.createdAtMs - b.createdAtMs ||
+        (parseDriftEventId(a.id)?.sequence ?? 0) -
+          (parseDriftEventId(b.id)?.sequence ?? 0),
+    )
+  const segments: DriftSegment[] = []
+  let open: DriftSegment | null = null
+  for (const event of driftEvents) {
+    const parsed = parseDriftEventId(event.id)
+    if (parsed === null) continue
+    if (open !== null) {
+      open.endMs = event.executeAtMs
+      segments.push(open)
+      open = null
+    }
+    if (parsed.action === 'start') {
+      open = {
+        direction: event.direction,
+        marginPct: clamp(event.magnitudePct, 0.01, MAX_DRIFT_TOTAL_PCT),
+        startMs: event.executeAtMs,
+        endMs: null,
+        startEventId: event.id,
+      }
+    }
+  }
+  if (open !== null) segments.push(open)
+  return segments
+}
+
+/** Drift % accumulated by one segment up to `atMs` (capped). */
+export function driftSegmentPctAt(segment: DriftSegment, atMs: number): number {
+  const effectiveMs = segment.endMs !== null ? Math.min(atMs, segment.endMs) : atMs
+  const elapsedMs = effectiveMs - segment.startMs
+  if (elapsedMs <= 0) return 0
+  return Math.min(
+    (segment.marginPct * elapsedMs) / DRIFT_RATE_WINDOW_MS,
+    MAX_DRIFT_TOTAL_PCT,
+  )
+}
+
+function driftFactorFromSegments(
+  segments: readonly DriftSegment[],
+  atMs: number,
+): number {
+  let factor = 1
+  for (const segment of segments) {
+    if (atMs <= segment.startMs) continue
+    const pct = driftSegmentPctAt(segment, atMs)
+    if (pct > 0) factor *= 1 + (segment.direction === 'UP' ? 1 : -1) * (pct / 100)
+  }
+  return factor
+}
+
+/** Combined drift multiplier at `atMs` (1 when no drift has run). */
+export function driftFactorAt(events: readonly MarketEvent[], atMs: number): number {
+  return driftFactorFromSegments(driftSegments(events), atMs)
+}
+
+export interface ActiveDrift {
+  direction: Direction
+  marginPct: number
+  startMs: number
+  /** Drift % accumulated so far in this segment. */
+  driftedPct: number
+  /** True once the 15% total cap is reached (drift rests). */
+  capped: boolean
+}
+
+/** The drift running at `nowMs`, or null when none is active. */
+export function activeDrift(
+  events: readonly MarketEvent[],
+  nowMs: number,
+): ActiveDrift | null {
+  for (const segment of driftSegments(events)) {
+    if (segment.startMs > nowMs) continue
+    if (segment.endMs !== null && segment.endMs <= nowMs) continue
+    const driftedPct = driftSegmentPctAt(segment, nowMs)
+    return {
+      direction: segment.direction,
+      marginPct: segment.marginPct,
+      startMs: segment.startMs,
+      driftedPct,
+      capped: driftedPct >= MAX_DRIFT_TOTAL_PCT,
+    }
+  }
+  return null
+}
+
+/* ------------------------------------------------------------------ */
 /* Adjusted price series (deterministic base x event multipliers)      */
 /* ------------------------------------------------------------------ */
 
@@ -365,7 +547,10 @@ export function hasAppliedEvents(events: readonly MarketEvent[]): boolean {
 
 /**
  * Event multiplier at `atMs`: product of (1 ± magnitudePct/100) over
- * applied events with executeAtMs <= atMs. 1 when none has fired.
+ * applied instant events with executeAtMs <= atMs, times the slow
+ * drift factor integrated up to atMs. Drift directive events never
+ * apply as an instant jump — only through the drift factor. 1 when
+ * nothing has fired.
  */
 export function computeEventMultiplier(
   events: readonly MarketEvent[],
@@ -374,10 +559,10 @@ export function computeEventMultiplier(
   let multiplier = 1
   for (let i = 0; i < events.length; i++) {
     const e = events[i]
-    if (!isAppliedEvent(e) || e.executeAtMs > atMs) continue
+    if (!isAppliedEvent(e) || e.executeAtMs > atMs || isDriftEvent(e)) continue
     multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
   }
-  return multiplier
+  return multiplier * driftFactorAt(events, atMs)
 }
 
 /** Adjusted price of one market at `atMs` (epoch ms). */
@@ -451,6 +636,21 @@ function includeEventExtremes(
     if (before < range.low) range.low = before
     if (after < range.low) range.low = after
   }
+  // Drift path extremes: a drift segment's start/stop instants are
+  // sampled above (the price is continuous there), and the instant
+  // a segment reaches its 15% cap is sampled here, so the wick
+  // always reaches as far as the slow drift actually pushed price.
+  for (const segment of driftSegments(events)) {
+    if (segment.marginPct <= 0) continue
+    const capMs =
+      segment.startMs +
+      (MAX_DRIFT_TOTAL_PCT / segment.marginPct) * DRIFT_RATE_WINDOW_MS
+    if (capMs <= fromMs || capMs > toMs) continue
+    if (segment.endMs !== null && capMs > segment.endMs) continue
+    const atCap = adjustedPriceAtMs(symbol, basePrice, events, capMs)
+    if (atCap > range.high) range.high = atCap
+    if (atCap < range.low) range.low = atCap
+  }
 }
 
 /** Adjusted 5-second candle (reference implementation). */
@@ -519,10 +719,13 @@ export function adjustedClosedCandle(
     const b = a + Math.floor(bucketSeconds / KNOT_SECONDS)
     const bucketStartMs = bucketStartSec * 1000
     const bucketEndMs = (bucketStartSec + bucketSeconds) * 1000
+    // Instant events step the multiplier at their executeAtMs; drift
+    // directives never jump — their factor is integrated per knot.
     const applied = events
-      .filter(isAppliedEvent)
+      .filter((e) => isAppliedEvent(e) && !isDriftEvent(e))
       .slice()
       .sort((x, y) => x.executeAtMs - y.executeAtMs)
+    const segments = driftSegments(events)
 
     let multiplier = 1
     let ei = 0
@@ -540,7 +743,10 @@ export function adjustedClosedCandle(
         multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
         ei++
       }
-      const w = knotLogPrice(symbol, n) + Math.log(multiplier)
+      const w =
+        knotLogPrice(symbol, n) +
+        Math.log(multiplier) +
+        Math.log(driftFactorFromSegments(segments, knotMs))
       if (w > wMax) wMax = w
       if (w < wMin) wMin = w
     }
@@ -590,10 +796,13 @@ export function adjustedLiveCandle(
   const bucketStartMs = bucketStartSec * 1000
   const a = Math.floor(bucketStartSec / KNOT_SECONDS)
   const m = Math.floor(nowSec / KNOT_SECONDS)
+  // Instant events step the multiplier; drift is integrated per knot
+  // so the live candle creeps slowly instead of jumping.
   const applied = events
-    .filter(isAppliedEvent)
+    .filter((e) => isAppliedEvent(e) && !isDriftEvent(e))
     .slice()
     .sort((x, y) => x.executeAtMs - y.executeAtMs)
+  const segments = driftSegments(events)
 
   let multiplier = 1
   let ei = 0
@@ -611,7 +820,10 @@ export function adjustedLiveCandle(
       multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
       ei++
     }
-    const w = knotLogPrice(symbol, n) + Math.log(multiplier)
+    const w =
+      knotLogPrice(symbol, n) +
+      Math.log(multiplier) +
+      Math.log(driftFactorFromSegments(segments, knotMs))
     if (w > wMax) wMax = w
     if (w < wMin) wMin = w
   }
@@ -1371,9 +1583,9 @@ export function isConfirmPromptWindow(
 }
 
 /**
- * Direction already confirmed for this exact candle (an earlier
- * UP candle / DOWN candle tap counts as the confirm), or null when
- * nothing is confirmed yet. Latest tap wins.
+ * Direction already confirmed for this exact candle, or null when
+ * nothing is confirmed yet. Latest confirm wins. (A margin drift
+ * press is NOT a confirm — it only drifts slowly.)
  */
 export function confirmedDirectionForCandle(
   events: readonly MarketEvent[],

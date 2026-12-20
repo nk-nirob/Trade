@@ -27,7 +27,13 @@ import {
   AUTO_TIMEFRAME_SECONDS,
   DEFAULT_CANDLE_MARGIN_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
+  MAX_DRIFT_TOTAL_PCT,
+  activeDrift,
   buildAutoEventId,
+  buildDriftEventId,
+  driftFactorAt,
+  driftSegments,
+  parseDriftEventId,
   decideAutoForClose,
   hasManualDirectiveAtClose,
   isAutoDecisionWindow,
@@ -925,6 +931,163 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
       trades: exampleTrades, events: [], marketId: 'nkb',
       candleCloseMs: closeMs, nowMs: closeMs - 2_000, thresholdUsd: 5000,
     }) === null)
+}
+
+console.log('slow margin drift (press = drift, press again = stop/reverse)')
+{
+  // Drift directive ids round-trip; other ids are not drift.
+  check('drift start id round-trips',
+    parseDriftEventId(buildDriftEventId('start', T, 3))?.action === 'start' &&
+    parseDriftEventId(buildDriftEventId('start', T, 3))?.sequence === 3)
+  check('drift stop id round-trips',
+    parseDriftEventId(buildDriftEventId('stop', T, 4))?.action === 'stop')
+  check('candle directive id is not drift',
+    parseDriftEventId(buildCandleDirectiveEventId(60, T + 60_000, 0.5, T, 1)) === null)
+
+  const driftUp = (atMs: number, marginPct: number, seq: number): MarketEvent =>
+    ev({
+      id: buildDriftEventId('start', atMs, seq),
+      direction: 'UP', magnitudePct: marginPct,
+      executeAtMs: atMs, createdAtMs: atMs,
+    })
+  const driftDown = (atMs: number, marginPct: number, seq: number): MarketEvent =>
+    ev({
+      id: buildDriftEventId('start', atMs, seq),
+      direction: 'DOWN', magnitudePct: marginPct,
+      executeAtMs: atMs, createdAtMs: atMs,
+    })
+  const driftStop = (atMs: number, direction: 'UP' | 'DOWN', seq: number): MarketEvent =>
+    ev({
+      id: buildDriftEventId('stop', atMs, seq),
+      direction, magnitudePct: 0.01,
+      executeAtMs: atMs, createdAtMs: atMs,
+    })
+
+  // One press: NO instant jump, then slow creep at margin % / 10s.
+  const onePress = [driftUp(T, 0.5, 1)]
+  check('drift press: no instant jump at tap instant',
+    computeEventMultiplier(onePress, T) === 1)
+  check('drift press: +0.05% after 1s (slow, not fast)',
+    approx(driftFactorAt(onePress, T + 1_000), 1.0005))
+  check('drift press: +0.5% after 10s (margin % per 10 seconds)',
+    approx(driftFactorAt(onePress, T + 10_000), 1.005))
+  check('drift keeps going until pressed again (+3% after 60s)',
+    approx(driftFactorAt(onePress, T + 60_000), 1.03))
+  const running = activeDrift(onePress, T + 25_000)
+  check('active drift state: UP, margin, drifted so far',
+    running?.direction === 'UP' && running?.marginPct === 0.5 &&
+    approx(running?.driftedPct ?? 0, 1.25) && running?.capped === false,
+    JSON.stringify(running))
+
+  // Second press same direction = stop: factor freezes where it was.
+  const stopped = [driftUp(T, 0.5, 1), driftStop(T + 30_000, 'UP', 2)]
+  check('stop: factor frozen at stop instant (+1.5%)',
+    approx(driftFactorAt(stopped, T + 30_000), 1.015) &&
+    approx(driftFactorAt(stopped, T + 300_000), 1.015))
+  check('stop: no active drift after stop', activeDrift(stopped, T + 31_000) === null)
+  check('stop: segment end recorded',
+    driftSegments(stopped)[0]?.endMs === T + 30_000)
+
+  // Opposite press = reverse from that instant.
+  const reversed = [driftUp(T, 0.5, 1), driftDown(T + 20_000, 0.5, 2)]
+  check('reverse: factor at reverse instant is the UP drift (+1%)',
+    approx(driftFactorAt(reversed, T + 20_000), 1.01))
+  check('reverse: then creeps DOWN (1.01 x 0.99 after 20s more)',
+    approx(driftFactorAt(reversed, T + 40_000), 1.01 * 0.99))
+  check('reverse: active drift is DOWN',
+    activeDrift(reversed, T + 25_000)?.direction === 'DOWN')
+
+  // Cap: total drift per segment never exceeds 15%.
+  const cappedDrift = [driftUp(T, 15, 1)]
+  check('cap: 15% margin rests at +15% total, never beyond',
+    approx(driftFactorAt(cappedDrift, T + 10_000), 1.15) &&
+    approx(driftFactorAt(cappedDrift, T + 600_000), 1.15) &&
+    MAX_DRIFT_TOTAL_PCT === 15)
+  check('cap: active drift reports capped',
+    activeDrift(cappedDrift, T + 60_000)?.capped === true)
+
+  // Same price on a second device: event order in the list and
+  // late joining cannot change the computed price/candle.
+  const deviceA = [driftUp(T, 0.5, 1), driftStop(T + 30_000, 'UP', 2), driftDown(T + 40_000, 1, 3)]
+  const deviceB = [...deviceA].reverse()
+  check('second device: identical price at every sampled instant',
+    [0, 5_000, 29_000, 30_000, 45_000, 90_000].every((offset) =>
+      adjustedPriceAtMs('NKB', 100, deviceA, T + offset) ===
+      adjustedPriceAtMs('NKB', 100, deviceB, T + offset)))
+  const candleA = adjustedClosedCandle('NKB', 100, deviceA, T / 1000, 60)
+  const candleB = adjustedClosedCandle('NKB', 100, deviceB, T / 1000, 60)
+  check('second device: identical historical candle',
+    JSON.stringify(candleA) === JSON.stringify(candleB))
+
+  // Settlement includes drift exactly up to expiry.
+  const settle = settlementPriceAtExpiryMs('NKB', 100, onePress, T + 60_000)
+  const settleBase = adjustedPriceAtMs('NKB', 100, [], T + 59_999)
+  check('settlement: drift applied up to expiry (~+3%)',
+    approx(settle / settleBase, 1 + (0.5 * 59_999) / 10_000 / 100, 1e-9),
+    `${settle} vs base ${settleBase}`)
+
+  // Drift is not a confirm and does not suppress Auto Mode.
+  check('drift alone confirms nothing',
+    confirmedDirectionForCandle(onePress, 'nkb', 60, T + 60_000, T + 55_000) === null)
+  check('drift alone does not suppress Auto at the close',
+    hasManualDirectiveAtClose(onePress, 'nkb', T + 60_000, T + 55_000) === false)
+
+  // Last-10s Confirm still decisively closes the chosen colour:
+  // candle drifting DOWN, confirm UP at T+50s (UI stops the
+  // opposite drift first), close is green.
+  const driftDownEvents = [driftDown(T, 0.5, 1)]
+  const openPrice = runningCandleOpenPrice('NKB', 100, driftDownEvents, T)
+  const priceAtConfirm = adjustedPriceAtMs('NKB', 100, driftDownEvents, T + 50_000)
+  const confirmMove = candleDirectionMove('UP', openPrice, priceAtConfirm, 0.5)
+  const confirmedEvents = [
+    ...driftDownEvents,
+    driftStop(T + 50_000, 'DOWN', 2),
+    ev({
+      id: buildCandleDirectiveEventId(60, T + 60_000, 0.5, T + 50_000, 1),
+      direction: 'UP', magnitudePct: confirmMove?.magnitudePct ?? 0.5,
+      executeAtMs: T + 50_000, createdAtMs: T + 50_000,
+      candleCloseMs: T + 60_000,
+    }),
+  ]
+  const confirmedCandle = adjustedClosedCandle('NKB', 100, confirmedEvents, T / 1000, 60)
+  check('confirm UP in last 10s closes green despite earlier DOWN drift',
+    confirmMove !== null && confirmedCandle.close > confirmedCandle.open,
+    JSON.stringify(confirmedCandle))
+  check('confirm recorded for the candle',
+    confirmedDirectionForCandle(confirmedEvents, 'nkb', 60, T + 60_000, T + 55_000) === 'UP')
+
+  // Wicks include the drift path: strong UP drift mid-candle, then
+  // stop — the high reaches the drifted peak.
+  const wickEvents = [driftUp(T + 10_000, 15, 1), driftStop(T + 20_000, 'UP', 2)]
+  const wickCandle = adjustedClosedCandle('NKB', 100, wickEvents, T / 1000, 60)
+  const driftPeak = adjustedPriceAtMs('NKB', 100, wickEvents, T + 20_000)
+  check('wick: high reaches the drift peak',
+    wickCandle.high >= driftPeak * (1 - 1e-9),
+    `high ${wickCandle.high} peak ${driftPeak}`)
+  check('wick: low stays at/below open (lower wick kept)',
+    wickCandle.low <= wickCandle.open)
+
+  // Aggregation still holds with drift running.
+  const driftMinute = adjustedClosedCandle('NKB', 100, onePress, T / 1000, 60)
+  const driftParts = Array.from({ length: 12 }, (_, i) =>
+    adjustedFiveSecondCandle('NKB', 100, onePress, T / 5000 + i),
+  )
+  const driftAggregated = aggregateCandles(driftParts)
+  check('1m candle with drift == aggregation of twelve 5s candles',
+    driftAggregated !== null &&
+    approx(driftMinute.open, driftAggregated.open) &&
+    approx(driftMinute.close, driftAggregated.close) &&
+    approx(driftMinute.high, driftAggregated.high, 1e-4) &&
+    approx(driftMinute.low, driftAggregated.low, 1e-4),
+    `${JSON.stringify(driftMinute)} vs ${JSON.stringify(driftAggregated)}`)
+
+  // Panel wiring: margin buttons drift, confirm buttons confirm.
+  const controlsSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('panel: margin buttons start/stop drift',
+    controlsSrc.includes('handleDriftTap') && controlsSrc.includes('Stop drift'))
+  check('panel: confirm buttons keep decisive confirm',
+    controlsSrc.includes('handleConfirmDirection') &&
+    controlsSrc.includes('Confirm UP') && controlsSrc.includes('Confirm DOWN'))
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
