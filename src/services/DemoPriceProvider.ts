@@ -6,29 +6,31 @@
  * a pure function of (market symbol, second), so every user, every
  * browser session, and every reload sees the exact same prices, and
  * the live tick at any second is exactly the price the chart's candles
- * are built from. There is no per-session random walk here any more —
- * the old `Math.random()` tick walk made every user see different
- * candles and made live candles disagree with the seeded history.
+ * are built from.
  *
- * These prices are NOT live market prices, NOT exchange prices, and
- * must always be labelled "DEMO / SIMULATED" in the UI.
+ * CANDLE CONTROL (2026-12-20): EVERY market (built-in and
+ * admin-added custom) additionally multiplies by its admin-event
+ * multiplier (`markets/{marketId}/events` — scheduled moves, forced
+ * GAP UP/DOWN, Auto Mode gaps), so an admin move shifts the price for
+ * every connected user at the same time. With no applied events the
+ * multiplier is 1 and prices are the plain deterministic series,
+ * exactly as before.
  *
- * NKB is the one exception to the plain series: its ticks come from
- * `nkbPrice.nkbPriceAtSecond` — the same deterministic base series
- * times the multiplier from the admin events in Firestore
- * (`markets/nkb/events`) — so an admin UP/DOWN moves the price for
- * every connected user at the same time. Other pairs are untouched.
+ * Markets come from `marketSettings` (built-ins + admin customs);
+ * until the updated Firestore rules are published that layer falls
+ * back to the built-ins silently.
  *
+ * These prices are NOT live market prices, NOT exchange prices.
  * Swap-out plan: replace this class with a real `ExchangePriceProvider`
- * implementing `PriceProvider` (backed by `ExchangeAdapter`) — the UI and
- * the other services consume only the `PriceProvider` interface.
+ * implementing `PriceProvider` (backed by `ExchangeAdapter`).
  */
 import type { Asset, PriceTick } from '../types'
 import type { PriceProvider } from './PriceProvider'
 import { OTC_PAIRS } from './otcPairs'
 import { priceAtSecond } from './deterministicPrice'
-import { getLatestNkbEvents, nkbPriceAtSecond, subscribeNkbEvents } from './nkbPrice'
-import { NKB_SYMBOL } from './otcPairs'
+import { adjustedPriceAtMs, findLatestMarket, marketIdForSymbol } from './marketControl'
+import { getLatestMarketEvents, subscribeMarketEvents } from './marketEvents'
+import { subscribeMarketSettings } from './marketSettings'
 
 const BASE_ASSETS: Asset[] = [
   { symbol: 'BTC', name: 'Bitcoin', priceUsd: 97432.5, change24h: 2.41, volume24hUsd: 28_400_000_000, decimals: 2 },
@@ -41,63 +43,91 @@ const BASE_ASSETS: Asset[] = [
   { symbol: 'USDT', name: 'Tether', priceUsd: 1.0, change24h: 0.01, volume24hUsd: 52_000_000_000, decimals: 4 },
 ]
 
-/** Base price per symbol — the anchor of each market's deterministic series. */
-const BASE_PRICES = new Map<string, number>([
-  ...BASE_ASSETS.map((a) => [a.symbol, a.priceUsd] as [string, number]),
-  ...OTC_PAIRS.map((p) => [p.symbol.toUpperCase(), p.basePrice] as [string, number]),
-])
-
 export class DemoPriceProvider implements PriceProvider {
   readonly kind = 'demo'
   readonly isLive = false
 
   private listeners = new Map<string, Set<(tick: PriceTick) => void>>()
   private timers = new Map<string, ReturnType<typeof setInterval>>()
-  /** Firestore subscription for the NKB admin events (lazy, ref-counted). */
-  private nkbEventsUnsub: (() => void) | null = null
+  /** Base price overrides from subscribe() (e.g. a just-deleted market
+      whose open trades must still settle this session). */
+  private baseOverrides = new Map<string, number>()
+  /** Firestore event subscriptions per subscribed market symbol. */
+  private eventUnsubs = new Map<string, () => void>()
+  private settingsUnsub: (() => void) | null = null
 
-  /**
-   * The price for one symbol at `nowMs`. NKB is the deterministic base
-   * series times the admin-event multiplier; every other pair is the
-   * plain deterministic series, exactly as before.
-   */
-  private priceForSymbol(key: string, base: number, nowMs: number): number {
-    if (key === NKB_SYMBOL) {
-      return nkbPriceAtSecond(getLatestNkbEvents(), nowMs)
-    }
-    return priceAtSecond(key, base, Math.floor(nowMs / 1000))
+  /** Base price anchor for a symbol, or undefined when unknown. */
+  private basePriceFor(symbol: string): number | undefined {
+    const override = this.baseOverrides.get(symbol)
+    if (override !== undefined) return override
+    const market = findLatestMarket(symbol)
+    if (market) return market.basePrice
+    const builtin = OTC_PAIRS.find((p) => p.symbol === symbol)
+    if (builtin) return builtin.basePrice
+    const asset = BASE_ASSETS.find((a) => a.symbol === symbol)
+    return asset?.priceUsd
   }
 
   /**
-   * Start listening to the NKB admin events (once). When a new event
-   * snapshot arrives, NKB listeners get a fresh tick right away — the
-   * price jumps as soon as the backend applies the event, instead of
-   * waiting for the next 1-second tick.
+   * The price for one symbol at `nowMs`: deterministic base series
+   * times the market's admin-event multiplier. Home-ticker assets
+   * (BTC, ETH, …) have no admin events and stay plain.
    */
-  private ensureNkbEvents(): void {
-    if (this.nkbEventsUnsub !== null) return
-    this.nkbEventsUnsub = subscribeNkbEvents(() => {
-      const base = BASE_PRICES.get(NKB_SYMBOL)
-      const set = this.listeners.get(NKB_SYMBOL)
-      if (base === undefined || set === undefined || set.size === 0) return
-      const now = Date.now()
-      const tick: PriceTick = {
-        symbol: NKB_SYMBOL,
-        priceUsd: this.priceForSymbol(NKB_SYMBOL, base, now),
-        timestamp: now,
-        source: 'SIMULATED',
-      }
-      set.forEach((cb) => cb(tick))
+  private priceForSymbol(symbol: string, base: number, nowMs: number): number {
+    const isMarket =
+      findLatestMarket(symbol) !== undefined ||
+      OTC_PAIRS.some((p) => p.symbol === symbol) ||
+      this.baseOverrides.has(symbol)
+    if (!isMarket) return priceAtSecond(symbol, base, Math.floor(nowMs / 1000))
+    const events = getLatestMarketEvents(marketIdForSymbol(symbol))
+    return adjustedPriceAtMs(symbol, base, events, nowMs)
+  }
+
+  private emitTick(symbol: string): void {
+    const base = this.basePriceFor(symbol)
+    const set = this.listeners.get(symbol)
+    if (base === undefined || set === undefined || set.size === 0) return
+    const now = Date.now()
+    const tick: PriceTick = {
+      symbol,
+      priceUsd: this.priceForSymbol(symbol, base, now),
+      timestamp: now,
+      source: 'SIMULATED',
+    }
+    set.forEach((cb) => cb(tick))
+  }
+
+  /**
+   * Listen to one market's admin events (once per subscribed symbol):
+   * when a new snapshot arrives, listeners get a fresh tick right
+   * away — a GAP lands on the chart immediately instead of waiting
+   * for the next 1-second tick.
+   */
+  private ensureMarketEvents(symbol: string): void {
+    if (this.eventUnsubs.has(symbol)) return
+    const unsub = subscribeMarketEvents(marketIdForSymbol(symbol), () => {
+      this.emitTick(symbol)
     })
+    this.eventUnsubs.set(symbol, unsub)
   }
 
-  private stopNkbEventsIfUnused(): void {
-    const set = this.listeners.get(NKB_SYMBOL)
+  private stopMarketEventsIfUnused(symbol: string): void {
+    const set = this.listeners.get(symbol)
     if (set !== undefined && set.size > 0) return
-    if (this.nkbEventsUnsub !== null) {
-      this.nkbEventsUnsub()
-      this.nkbEventsUnsub = null
+    const unsub = this.eventUnsubs.get(symbol)
+    if (unsub) {
+      unsub()
+      this.eventUnsubs.delete(symbol)
     }
+  }
+
+  /** Keep the market list fresh (custom markets appear live). */
+  private ensureSettings(): void {
+    if (this.settingsUnsub !== null) return
+    this.settingsUnsub = subscribeMarketSettings(() => {
+      // A base-price change re-anchors the series; push fresh ticks.
+      for (const symbol of this.listeners.keys()) this.emitTick(symbol)
+    })
   }
 
   async getAssets(): Promise<Asset[]> {
@@ -110,54 +140,56 @@ export class DemoPriceProvider implements PriceProvider {
 
   async getPrice(symbol: string): Promise<PriceTick> {
     const key = symbol.toUpperCase()
-    const base = BASE_PRICES.get(key)
+    const base = this.basePriceFor(key) ?? this.basePriceFor(symbol)
     if (base === undefined) throw new Error(`Unknown demo symbol: ${symbol}`)
     const now = Date.now()
     return {
-      symbol: key,
-      priceUsd: this.priceForSymbol(key, base, now),
+      symbol,
+      priceUsd: this.priceForSymbol(symbol, base, now),
       timestamp: now,
       source: 'SIMULATED',
     }
   }
 
-  subscribe(symbol: string, onTick: (tick: PriceTick) => void): () => void {
-    const key = symbol.toUpperCase()
-    const base = BASE_PRICES.get(key)
+  /**
+   * Subscribe to 1-second ticks for a symbol. `basePrice` may be
+   * passed for markets the settings layer does not know (yet/anymore)
+   * so their prices keep ticking and open trades still settle.
+   * Symbols are case-sensitive market names ("USD/BDT (OTC)"); the
+   * tick carries the symbol exactly as subscribed.
+   */
+  subscribe(
+    symbol: string,
+    onTick: (tick: PriceTick) => void,
+    basePrice?: number,
+  ): () => void {
+    this.ensureSettings()
+    if (basePrice !== undefined && Number.isFinite(basePrice) && basePrice > 0) {
+      this.baseOverrides.set(symbol, basePrice)
+    }
+    const base = this.basePriceFor(symbol)
     if (base === undefined) throw new Error(`Unknown demo symbol: ${symbol}`)
-    if (key === NKB_SYMBOL) this.ensureNkbEvents()
-    let set = this.listeners.get(key)
+    this.ensureMarketEvents(symbol)
+    let set = this.listeners.get(symbol)
     if (set === undefined) {
       set = new Set()
-      this.listeners.set(key, set)
+      this.listeners.set(symbol, set)
     }
     set.add(onTick)
-    if (!this.timers.has(key)) {
-      // One tick per second, taken from the same deterministic series
-      // the candles are built from — so the live candle always matches
-      // the history exactly, for every user.
-      const timer = setInterval(() => {
-        const now = Date.now()
-        const tick: PriceTick = {
-          symbol: key,
-          priceUsd: this.priceForSymbol(key, base, now),
-          timestamp: now,
-          source: 'SIMULATED',
-        }
-        this.listeners.get(key)?.forEach((cb) => cb(tick))
-      }, 1000)
-      this.timers.set(key, timer)
+    if (!this.timers.has(symbol)) {
+      const timer = setInterval(() => this.emitTick(symbol), 1000)
+      this.timers.set(symbol, timer)
     }
     return () => {
       set.delete(onTick)
       if (set.size === 0) {
-        this.listeners.delete(key)
-        const timer = this.timers.get(key)
+        this.listeners.delete(symbol)
+        const timer = this.timers.get(symbol)
         if (timer !== undefined) {
           clearInterval(timer)
-          this.timers.delete(key)
+          this.timers.delete(symbol)
         }
-        if (key === NKB_SYMBOL) this.stopNkbEventsIfUnused()
+        this.stopMarketEventsIfUnused(symbol)
       }
     }
   }

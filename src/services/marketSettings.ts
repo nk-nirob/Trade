@@ -1,0 +1,127 @@
+/**
+ * marketSettings — Firestore sync for admin-managed markets.
+ *
+ * One document, `settings/markets`, holds the custom markets, the
+ * built-in overrides (payout / min / max / enabled) and the per-market
+ * Auto Mode settings (same pattern as settings/payments). Signed-in
+ * users may read it; only admins may write it (firestore.rules).
+ *
+ * GRACEFUL DEGRADATION: until NIrob publishes the updated rules (or
+ * before any admin save creates the document), reads fail closed to
+ * the hard-coded built-in markets — no crash, no console spam — and
+ * the Trade page behaves exactly as before this feature.
+ */
+import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore'
+import { getFirebase } from '../config/firebase'
+import type { OtcPair } from '../types'
+import { requireAdmin } from './admin'
+import {
+  EMPTY_MARKET_SETTINGS,
+  getCachedMarkets,
+  mergeMarkets,
+  normalizeMarketSettings,
+  setCachedMarkets,
+  validateMarketSettings,
+  type MarketSettings,
+} from './marketControl'
+
+export { findLatestMarket } from './marketControl'
+
+const MARKETS_DOC = ['settings', 'markets'] as const
+
+let cachedSettings: MarketSettings = EMPTY_MARKET_SETTINGS
+let firestoreUnsub: (() => void) | null = null
+let settingsLoaded = false
+const listeners = new Set<(settings: MarketSettings, markets: OtcPair[]) => void>()
+
+/** True once Firestore answered (snapshot or error) at least once. */
+export function isMarketSettingsLoaded(): boolean {
+  return settingsLoaded
+}
+
+/** Latest known settings (built-in defaults until the first snapshot). */
+export function getLatestMarketSettings(): MarketSettings {
+  return cachedSettings
+}
+
+/** Latest merged market list (built-ins + customs, incl. disabled). */
+export function getLatestMarkets(): OtcPair[] {
+  return getCachedMarkets()
+}
+
+function publish(settings: MarketSettings): void {
+  cachedSettings = settings
+  setCachedMarkets(mergeMarkets(settings))
+  listeners.forEach((cb) => cb(cachedSettings, getCachedMarkets()))
+}
+
+/**
+ * Subscribe to the admin market settings. One shared Firestore
+ * listener; the callback fires immediately with the cached value,
+ * then on every change. Read failures (rules not published yet)
+ * silently keep the built-in markets.
+ */
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+
+function startSettingsListener(): void {
+  if (firestoreUnsub !== null) return
+  try {
+    const { db } = getFirebase()
+    firestoreUnsub = onSnapshot(
+      doc(db, ...MARKETS_DOC),
+      (snap) => {
+        settingsLoaded = true
+        publish(snap.exists() ? normalizeMarketSettings(snap.data()) : EMPTY_MARKET_SETTINGS)
+      },
+      () => {
+        // Rules not published yet, or auth had not landed when the
+        // listener started (the app boots as a local guest). Keep the
+        // built-ins and retry — a dead listener must never stick.
+        firestoreUnsub = null
+        publish(EMPTY_MARKET_SETTINGS)
+        if (listeners.size > 0 && retryTimer === null) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null
+            if (listeners.size > 0) startSettingsListener()
+          }, 3000)
+        }
+      },
+    )
+  } catch {
+    publish(EMPTY_MARKET_SETTINGS)
+  }
+}
+
+export function subscribeMarketSettings(
+  onChange: (settings: MarketSettings, markets: OtcPair[]) => void,
+): () => void {
+  listeners.add(onChange)
+  startSettingsListener()
+  onChange(cachedSettings, getCachedMarkets())
+  return () => {
+    listeners.delete(onChange)
+    if (listeners.size === 0 && firestoreUnsub !== null) {
+      firestoreUnsub()
+      firestoreUnsub = null
+    }
+  }
+}
+
+/** Admin: validate and save the full market settings document. */
+export async function saveMarketSettings(
+  adminUid: string,
+  input: MarketSettings,
+): Promise<MarketSettings> {
+  const settings = validateMarketSettings(input)
+  await requireAdmin(adminUid)
+  const { db } = getFirebase()
+  await setDoc(doc(db, ...MARKETS_DOC), {
+    customMarkets: settings.customMarkets,
+    overrides: settings.overrides,
+    autoMode: settings.autoMode,
+    updatedAt: serverTimestamp(),
+    updatedBy: adminUid,
+  })
+  publish(settings)
+  return settings
+}

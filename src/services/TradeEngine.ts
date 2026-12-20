@@ -58,6 +58,7 @@ import {
 import { REGISTERED_STARTING_BALANCE_USD } from './WalletService'
 import { MIN_TRADE_USD, type BinarySettlement } from './TradingService'
 import { OTC_PAIRS } from './otcPairs'
+import { findLatestMarket } from './marketControl'
 import { formatUsd } from '../lib/format'
 
 /** Bounds for the demo-balance editor ($0–$100,000). */
@@ -341,7 +342,7 @@ export class TradeEngine {
   async placeTrade(input: PlaceTradeInput): Promise<Position> {
     const mode = input.accountMode ?? 'demo'
     if (mode === 'real') {
-      const pair = OTC_PAIRS.find((p) => p.symbol === input.symbol)
+      const pair = findLatestMarket(input.symbol) ?? OTC_PAIRS.find((p) => p.symbol === input.symbol)
       const minTradeUsd = pair?.minTradeUsd ?? MIN_TRADE_USD
       if (this.realBalanceUsd < minTradeUsd) {
         throw new Error(realBlockedMessage(this.realBalanceUsd))

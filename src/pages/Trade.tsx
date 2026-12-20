@@ -128,12 +128,21 @@ import {
   type DeterministicCandle,
 } from '../services/deterministicPrice'
 import {
-  buildNkbChartCandles,
-  getLatestNkbEvents,
-  nkbClosedCandle,
-  nkbLiveCandle,
-  subscribeNkbEvents,
-} from '../services/nkbPrice'
+  adjustedClosedCandle,
+  adjustedLiveCandle,
+  buildAdjustedChartCandles,
+  enabledMarkets,
+  hasAppliedEvents,
+  marketIdForSymbol,
+  marketIdOf,
+} from '../services/marketControl'
+import { getLatestMarketEvents, subscribeMarketEvents } from '../services/marketEvents'
+import {
+  getLatestMarkets,
+  isMarketSettingsLoaded,
+  subscribeMarketSettings,
+} from '../services/marketSettings'
+import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
 import {
   formatLocalChartTime,
   formatLocalTickMark,
@@ -152,7 +161,6 @@ import {
   OTC_PAIRS,
   TRADE_DURATION_CHIPS,
   formatDurationMmSs,
-  isNkb,
   type ChartType,
 } from '../services/otcPairs'
 import { TradeEngine, realBlockedMessage, type SettledTrade, type TradeSnapshot } from '../services/TradeEngine'
@@ -174,7 +182,7 @@ import {
   DEMO_STARTING_BALANCE_USD,
   REGISTERED_STARTING_BALANCE_USD,
 } from '../services/WalletService'
-import type { AccountMode, BinaryOutcome, Direction, NkbEvent, OtcPair } from '../types'
+import type { AccountMode, BinaryOutcome, Direction, MarketEvent, OtcPair } from '../types'
 import { formatClock, formatUsd } from '../lib/format'
 
 /**
@@ -216,8 +224,8 @@ function readAccountMode(userId: string): AccountMode {
  */
 const LOCAL_CANDLE_SECONDS = 60
 
-/** Stable empty NKB event list — the chart effect's dep while another pair is selected. */
-const EMPTY_NKB_EVENTS: NkbEvent[] = []
+/** Stable empty event list — the chart effect's dep when no pair is selected. */
+const EMPTY_MARKET_EVENTS: MarketEvent[] = []
 
 type Candle = CandlestickData<Time>
 type ChartSeries = ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'> | ISeriesApi<'Area'>
@@ -700,20 +708,84 @@ export default function Trade({
       null,
   )
   /**
-   * Live NKB admin events from Firestore (`markets/nkb/events`).
-   * Only used while NKB is the selected pair: its chart candles come
-   * from buildNkbChartCandles with these events, and its live candle
-   * follows the adjusted series. The ref mirrors the state for the
-   * tick handler, which must always read the newest events.
+   * Admin-managed markets (built-ins + customs, incl. disabled) from
+   * settings/markets. Falls back to the built-ins until the updated
+   * Firestore rules are published. The picker offers enabled markets
+   * only; prices keep ticking for disabled markets so open trades
+   * still settle.
    */
-  const [nkbEvents, setNkbEvents] = useState<NkbEvent[]>(() => getLatestNkbEvents())
-  const nkbEventsRef = useRef(nkbEvents)
+  const [markets, setMarkets] = useState<OtcPair[]>(() => getLatestMarkets())
+  const [marketsLoaded, setMarketsLoaded] = useState(() => isMarketSettingsLoaded())
+  /** Saved tab symbols from before settings loaded (custom tabs must
+      survive a refresh even though they are unknown at first render). */
+  const savedTabSymbolsRef = useRef<string[] | null>(null)
+  const savedTabsRestoredRef = useRef(false)
+  if (savedTabSymbolsRef.current === null) {
+    savedTabSymbolsRef.current = engine.getActivePairSymbols() ?? []
+  }
   useEffect(() => {
-    return subscribeNkbEvents((events) => {
-      nkbEventsRef.current = events
-      setNkbEvents(events)
+    return subscribeMarketSettings((_settings, nextMarkets) => {
+      setMarkets(nextMarkets)
+      if (isMarketSettingsLoaded()) setMarketsLoaded(true)
     })
   }, [])
+  const tradableMarkets = enabledMarkets(markets)
+  // Reconcile tabs + selection when the admin edits markets: tabs get
+  // the fresh payout/limits, disabled/deleted markets leave the tabs,
+  // and a disabled/deleted selection moves to the first enabled market.
+  useEffect(() => {
+    const bySymbol = new Map(markets.map((m) => [m.symbol, m]))
+    // Restore saved custom tabs once, when settings first arrive
+    // (never again — a tab the user removes stays removed).
+    let restoreSymbols: string[] = []
+    if (marketsLoaded && !savedTabsRestoredRef.current) {
+      savedTabsRestoredRef.current = true
+      restoreSymbols = savedTabSymbolsRef.current ?? []
+    }
+    setActivePairs((prev) => {
+      const next = prev
+        .map((tab) => bySymbol.get(tab.symbol))
+        .filter((m): m is OtcPair => m !== undefined && m.enabled !== false)
+      for (const symbol of restoreSymbols) {
+        const saved = bySymbol.get(symbol)
+        if (saved && saved.enabled !== false && !next.some((m) => m.symbol === symbol)) {
+          next.push(saved)
+        }
+      }
+      const unchanged =
+        next.length === prev.length && next.every((m, i) => m === prev[i])
+      return unchanged ? prev : next
+    })
+    setPair((prev) => {
+      if (prev === null) return prev
+      const fresh = bySymbol.get(prev.symbol)
+      if (fresh && fresh.enabled !== false) return fresh === prev ? prev : fresh
+      return enabledMarkets(markets)[0] ?? null
+    })
+  }, [markets, marketsLoaded])
+  /**
+   * Live admin candle events for the SELECTED market
+   * (`markets/{marketId}/events` — scheduled moves, GAPs, Auto Mode).
+   * Its chart candles come from the adjusted series; with no applied
+   * events the plain deterministic series is used, unchanged. The ref
+   * mirrors the state for the tick handler.
+   */
+  const selectedMarketId = pair ? marketIdOf(pair) : null
+  const [marketEvents, setMarketEvents] = useState<MarketEvent[]>(() =>
+    selectedMarketId ? getLatestMarketEvents(selectedMarketId) : [],
+  )
+  const marketEventsRef = useRef(marketEvents)
+  useEffect(() => {
+    if (!selectedMarketId) {
+      marketEventsRef.current = []
+      setMarketEvents([])
+      return
+    }
+    return subscribeMarketEvents(selectedMarketId, (events) => {
+      marketEventsRef.current = events
+      setMarketEvents(events)
+    })
+  }, [selectedMarketId])
 
   /** Which sidebar panel/modal is open (null = the Trade view itself). */
   const [panel, setPanel] = useState<TradePanelId | null>(null)
@@ -1059,8 +1131,11 @@ export default function Trade({
   // Runs again when the engine is re-keyed to a new user (auth upgrade),
   // so the fresh engine picks up the current tabs.
   useEffect(() => {
+    // Never overwrite saved tabs before market settings load — a saved
+    // custom tab is unknown at first render and would be lost.
+    if (!marketsLoaded) return
     engine.setActivePairSymbols(activePairs.map((p) => p.symbol))
-  }, [activePairs, engine])
+  }, [activePairs, engine, marketsLoaded])
 
   /** Add a market tab (from the + button / Market picker) and select it. */
   const addPair = (p: OtcPair) => {
@@ -1199,6 +1274,42 @@ export default function Trade({
     void syncOwnLeaderboardEntry(user.uid, name, ownRealStats)
   }, [user, isLocalGuest, profile, snapshot, ownRealStats])
 
+  // Publish open LIVE (Real-mode) trades to liveTrades/{tradeId} for
+  // the Admin panel's UP/DOWN totals + Auto Mode, and delete each doc
+  // when its trade settles. DEMO trades are never published. Local
+  // guests have no Firebase session, so they never write. Best-effort:
+  // until the updated rules are published the writes are silently
+  // denied and trading is unaffected.
+  const publishedLiveTradeIdsRef = useRef(new Set<string>())
+  useEffect(() => {
+    if (!user || isLocalGuest || !snapshot) return
+    const openReal = snapshot.openPositions.filter(
+      (pos) => (pos.accountMode ?? 'demo') === 'real',
+    )
+    const openIds = new Set(openReal.map((pos) => pos.id))
+    for (const id of [...publishedLiveTradeIdsRef.current]) {
+      if (!openIds.has(id)) {
+        publishedLiveTradeIdsRef.current.delete(id)
+        void removeLiveTrade(id)
+      }
+    }
+    for (const pos of openReal) {
+      if (publishedLiveTradeIdsRef.current.has(pos.id)) continue
+      publishedLiveTradeIdsRef.current.add(pos.id)
+      void publishLiveTrade({
+        id: pos.id,
+        uid: user.uid,
+        marketId: marketIdForSymbol(pos.symbol),
+        symbol: pos.symbol,
+        direction: pos.direction,
+        amountUsd: pos.amountUsd,
+        entryPrice: pos.entryPriceUsd,
+        expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
+        createdAtMs: pos.createdAt,
+      })
+    }
+  }, [snapshot, user, isLocalGuest])
+
   // Subscribe to the engine so balance / positions / history re-render.
   useEffect(() => engine.subscribe(() => void refresh()), [engine])
 
@@ -1223,12 +1334,11 @@ export default function Trade({
   }, [engine])
 
   /**
-   * The NKB events the chart build depends on — the live event list
-   * while NKB is selected, a stable empty list otherwise, so an admin
-   * event never rebuilds the chart of another pair (and never yanks a
-   * panned view back to live).
+   * The selected market's admin events the chart build depends on —
+   * a stable empty list when no pair is selected, so an admin event
+   * on another market never rebuilds this chart.
    */
-  const nkbEventsForChart = isNkb(pair) ? nkbEvents : EMPTY_NKB_EVENTS
+  const marketEventsForChart = pair ? marketEvents : EMPTY_MARKET_EVENTS
 
   // Chart: rebuild when the pair, timeframe or chart type changes.
   // The candles come from ONE deterministic series per market
@@ -1247,13 +1357,22 @@ export default function Trade({
     if (!pair) return
     const nowMs = Date.now()
     const lastBucket = Math.floor(localBucketStartMs(nowMs, timeframeSeconds) / 1000)
-    // NKB candles come from the admin-event-adjusted series
-    // (nkbPrice.ts); every other pair uses the plain deterministic
-    // series. Either way the candles are the same underlying ticks,
-    // so switching timeframe never changes the history.
+    // With applied admin events (scheduled move / GAP / Auto Mode)
+    // candles come from the adjusted series; otherwise the plain
+    // deterministic series, byte-identical to before candle control.
+    // Either way every timeframe aggregates the same underlying
+    // ticks, so switching timeframe never changes the history.
     const candles = (
-      isNkb(pair)
-        ? buildNkbChartCandles(nkbEventsForChart, timeframeSeconds, lastBucket, nowMs, SEED_CANDLES)
+      hasAppliedEvents(marketEventsForChart)
+        ? buildAdjustedChartCandles(
+            pair.symbol,
+            pair.basePrice,
+            marketEventsForChart,
+            timeframeSeconds,
+            lastBucket,
+            nowMs,
+            SEED_CANDLES,
+          )
         : buildChartCandles(
             pair.symbol,
             pair.basePrice,
@@ -1484,12 +1603,13 @@ export default function Trade({
     return () => {
       cleanups.forEach((fn) => fn())
     }
-  }, [pair, timeframeSeconds, chartType, nkbEventsForChart])
+  }, [pair, timeframeSeconds, chartType, marketEventsForChart])
 
-  // Live simulated prices for ALL OTC pairs (so positions keep settling
-  // even when the user is looking at a different pair).
+  // Live simulated prices for ALL markets — built-ins, admin customs
+  // and disabled ones (so positions keep settling even when the user
+  // is looking at a different pair, or the admin disabled theirs).
   useEffect(() => {
-    const unsubscribes = OTC_PAIRS.map((p) =>
+    const unsubscribes = markets.map((p) =>
       demoPriceProvider.subscribe(p.symbol, (tick) => {
         priceMapRef.current.set(tick.symbol, tick.priceUsd)
         if (pairRef.current !== null && tick.symbol === pairRef.current.symbol) {
@@ -1557,8 +1677,8 @@ export default function Trade({
               // match the history exactly. NKB uses the
               // admin-event-adjusted series instead.
               const updated = toChartCandle(
-                isNkb(livePair)
-                  ? nkbLiveCandle(nkbEventsRef.current, bucket, candleSeconds, tick.timestamp)
+                hasAppliedEvents(marketEventsRef.current)
+                  ? adjustedLiveCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, bucket, candleSeconds, tick.timestamp)
                   : liveCandle(livePair.symbol, livePair.basePrice, bucket, candleSeconds, tick.timestamp),
               )
               candles[candles.length - 1] = updated
@@ -1571,16 +1691,16 @@ export default function Trade({
               // skipped while the tab was in the background, then start
               // the new live candle — all from the same series.
               const finalized = toChartCandle(
-                isNkb(livePair)
-                  ? nkbClosedCandle(nkbEventsRef.current, lastTime, candleSeconds)
+                hasAppliedEvents(marketEventsRef.current)
+                  ? adjustedClosedCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, lastTime, candleSeconds)
                   : closedCandle(livePair.symbol, livePair.basePrice, lastTime, candleSeconds),
               )
               candles[candles.length - 1] = finalized
               pushToAll(finalized, updateHa(finalized, false))
               for (let t = lastTime + candleSeconds; t < bucket; t += candleSeconds) {
                 const c = toChartCandle(
-                  isNkb(livePair)
-                    ? nkbClosedCandle(nkbEventsRef.current, t, candleSeconds)
+                  hasAppliedEvents(marketEventsRef.current)
+                    ? adjustedClosedCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, t, candleSeconds)
                     : closedCandle(livePair.symbol, livePair.basePrice, t, candleSeconds),
                 )
                 candles.push(c)
@@ -1592,8 +1712,8 @@ export default function Trade({
                 pushToAll(c, updateHa(c, true))
               }
               const next = toChartCandle(
-                isNkb(livePair)
-                  ? nkbLiveCandle(nkbEventsRef.current, bucket, candleSeconds, tick.timestamp)
+                hasAppliedEvents(marketEventsRef.current)
+                  ? adjustedLiveCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, bucket, candleSeconds, tick.timestamp)
                   : liveCandle(livePair.symbol, livePair.basePrice, bucket, candleSeconds, tick.timestamp),
               )
               candles.push(next)
@@ -1610,11 +1730,11 @@ export default function Trade({
           recordSettled(settled)
           if (settled.length > 0) void refresh()
         })
-      }),
+      }, p.basePrice),
     )
     return () => unsubscribes.forEach((fn) => fn())
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine])
+  }, [engine, markets])
 
   /**
    * Indicators: overlay lines on the price pane (MA / EMA / Bollinger)
@@ -4238,6 +4358,7 @@ export default function Trade({
         {/* All-markets bottom sheet */}
         {mobileMarketOpen && (
           <MobileMarketSheet
+            markets={tradableMarkets}
             onSelect={(p) => {
               addPair(p)
               setMobileMarketOpen(false)
@@ -5016,6 +5137,7 @@ export default function Trade({
       {/* Sidebar panels / modals */}
       {panel === 'market' && (
         <AddMarketModal
+          markets={tradableMarkets}
           activeSymbols={activePairs.map((p) => p.symbol)}
           onAdd={addPair}
           onClose={() => setPanel(null)}

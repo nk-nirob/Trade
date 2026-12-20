@@ -52,6 +52,14 @@ rules_version = '2';
 //  settings/notifications        — admin-managed bell notifications; admin-write, signed-in read
 //  depositRequests/{id}          — manual deposit requests; owner-create/read own,
 //                                  admin-read all + pending-only review
+//  settings/markets              — custom markets + built-in overrides + Auto Mode;
+//                                  admin-write, signed-in read
+//  markets/{marketId}/events/{id} — candle-control events for ANY market
+//                                  (nkb keeps its original path); admin-create,
+//                                  scheduler claim/execute exception
+//  markets/{marketId}/executions/{id} — scheduler execution records
+//  liveTrades/{tradeId}          — open LIVE trades for admin UP/DOWN totals;
+//                                  owner-write own, admin-read all, nobody else reads
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -204,7 +212,9 @@ service cloud.firestore {
         && (d.direction == 'UP' || d.direction == 'DOWN')
         && d.magnitudePct is number
         && d.executeAtMs is number
-        && d.keys().hasAll(['eventId', 'direction', 'magnitudePct', 'executeAtMs', 'executedAtMs', 'claimedBy']);
+        && d.keys().hasAll(['eventId', 'direction', 'magnitudePct', 'executeAtMs', 'executedAtMs', 'claimedBy'])
+        && d.keys().hasOnly(['eventId', 'marketId', 'direction', 'magnitudePct', 'executeAtMs', 'executedAtMs', 'claimedBy'])
+        && (!d.keys().hasAny(['marketId']) || d.marketId is string);
     }
 
     // ---- Live-account leaderboard ---------------------------------
@@ -357,6 +367,91 @@ service cloud.firestore {
         && d.updatedBy == request.auth.uid;
     }
 
+    // ---- Market settings + candle control + live totals -----------
+    // settings/markets holds admin-added custom markets, built-in
+    // overrides (payout/min/max/enabled) and per-market Auto Mode
+    // (toggle + threshold + gap %). The admin service validates every
+    // entry; these rules validate the document envelope. Only admins
+    // may write; signed-in users read (Trade picker + scheduler).
+    function validMarketSettings() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['customMarkets', 'overrides', 'autoMode',
+          'updatedAt', 'updatedBy'])
+        && d.customMarkets is list
+        && d.customMarkets.size() <= 50
+        && d.overrides is map
+        && d.autoMode is map
+        && d.updatedAt is timestamp
+        && d.updatedBy == request.auth.uid;
+    }
+
+    // An admin-created candle event for any market: scheduled
+    // ('pending', source 'manual'), instant GAP ('executed', source
+    // 'gap') or Auto Mode ('executed', source 'auto', with the totals
+    // that triggered it). Magnitude is capped at 15% like the UI.
+    // Legacy NKB events without marketId/marketSymbol still validate.
+    function validMarketEventCreate(marketId) {
+      let d = request.resource.data;
+      return d.actorUid == request.auth.uid
+        && (d.direction == 'UP' || d.direction == 'DOWN')
+        && d.magnitudePct is number
+        && d.magnitudePct > 0
+        && d.magnitudePct <= 15
+        && d.executeAtMs is number
+        && d.createdAtMs is number
+        && (d.source == 'manual' || d.source == 'scheduled'
+          || d.source == 'gap' || d.source == 'auto')
+        && (d.status == 'pending' || d.status == 'executed')
+        && (d.status != 'pending' || d.source == 'manual' || d.source == 'scheduled')
+        && d.keys().hasAll(['direction', 'magnitudePct', 'executeAtMs',
+            'source', 'actorUid', 'status', 'createdAtMs'])
+        && d.keys().hasOnly(['direction', 'magnitudePct', 'executeAtMs',
+            'source', 'actorUid', 'status', 'createdAtMs', 'executedAtMs',
+            'marketId', 'marketSymbol', 'upTotalUsd', 'downTotalUsd',
+            'thresholdUsd', 'candleCloseMs'])
+        && (!d.keys().hasAny(['marketId']) || d.marketId == marketId)
+        && (!d.keys().hasAny(['marketSymbol'])
+          || (d.marketSymbol is string && d.marketSymbol.size() <= 40))
+        && (!d.keys().hasAny(['executedAtMs']) || d.executedAtMs is number)
+        && (!d.keys().hasAny(['upTotalUsd']) || d.upTotalUsd is number)
+        && (!d.keys().hasAny(['downTotalUsd']) || d.downTotalUsd is number)
+        && (!d.keys().hasAny(['thresholdUsd']) || d.thresholdUsd is number)
+        && (!d.keys().hasAny(['candleCloseMs']) || d.candleCloseMs is number);
+    }
+
+    // Admin cancelling a pending event: only the status may change,
+    // and only to 'cancelled'.
+    function validAdminEventCancel() {
+      let d = request.resource.data;
+      return resource.data.status == 'pending'
+        && d.status == 'cancelled'
+        && d.diff(resource.data).changedKeys().hasOnly(['status']);
+    }
+
+    // One open LIVE trade published by its owner for the admin totals.
+    // Exact shape, own uid only. Demo trades are never published.
+    function validLiveTradeDoc() {
+      let d = request.resource.data;
+      return d.uid == request.auth.uid
+        && d.keys().hasOnly(['uid', 'marketId', 'symbol', 'direction',
+            'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs'])
+        && d.keys().hasAll(['uid', 'marketId', 'symbol', 'direction',
+            'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs'])
+        && d.marketId is string
+        && d.marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && d.symbol is string
+        && d.symbol.size() > 0
+        && d.symbol.size() <= 40
+        && (d.direction == 'UP' || d.direction == 'DOWN')
+        && d.amountUsd is number
+        && d.amountUsd > 0
+        && d.amountUsd <= 1000000
+        && d.entryPrice is number
+        && d.entryPrice > 0
+        && d.expiryMs is number
+        && d.createdAtMs is number;
+    }
+
     // ---- User documents -------------------------------------------
 
     match /users/{uid} {
@@ -417,10 +512,21 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    match /markets/nkb/events/{eventId} {
-      allow read: if isSignedIn();
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || isSchedulerClaim() || isSchedulerExecute();
+    // Candle-control events for ANY market (built-in or custom).
+    // NKB's original path markets/nkb/events is the marketId='nkb'
+    // case of this match, so existing NKB events are untouched.
+    // Signed-in users read (every chart applies the same events);
+    // only admins create (scheduled / GAP / Auto) or delete; updates
+    // are admin-cancel or the scheduler claim/execute transitions.
+    match /markets/{marketId}/events/{eventId} {
+      allow read: if isSignedIn()
+        && marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$');
+      allow create: if isAdmin()
+        && marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && validMarketEventCreate(marketId);
+      allow delete: if isAdmin();
+      allow update: if (isAdmin() && validAdminEventCancel())
+        || isSchedulerClaim() || isSchedulerExecute();
     }
 
     // Execution history for scheduled NKB events (spec §5–§6):
@@ -428,8 +534,9 @@ service cloud.firestore {
     // executed. Readable by any signed-in user; never editable or
     // deletable once written. Without this match the default-deny
     // rule below blocked every execution record.
-    match /markets/nkb/executions/{executionId} {
-      allow read: if isSignedIn();
+    match /markets/{marketId}/executions/{executionId} {
+      allow read: if isSignedIn()
+        && marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$');
       allow create: if isSignedIn() && validExecutionCreate();
       allow update, delete: if false;
     }
@@ -501,6 +608,29 @@ service cloud.firestore {
       allow create: if validDepositCreate();
       allow update: if isAdmin() && validDepositReview();
       allow delete: if false;
+    }
+
+    // ---- Market settings ------------------------------------------
+    // Custom markets + built-in overrides + Auto Mode (see
+    // `src/services/marketSettings.ts` and the Admin Panel Markets
+    // section). Signed-in read (Trade picker, price provider,
+    // scheduler); only admins write.
+    match /settings/markets {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() && validMarketSettings();
+    }
+
+    // ---- Live trade totals ----------------------------------------
+    // Open LIVE trades published by their owners (see
+    // `src/services/liveTrades.ts`). Only admins may read them (the
+    // UP/DOWN totals + Auto Mode); other users can never see another
+    // user's live trades. Owners create/update/delete only their
+    // own docs; admins may delete stale docs.
+    match /liveTrades/{tradeId} {
+      allow read: if isAdmin();
+      allow create, update: if isSignedIn() && validLiveTradeDoc()
+        && (resource == null || resource.data.uid == request.auth.uid);
+      allow delete: if isOwner(resource.data.uid) || isAdmin();
     }
 
     // Everything else denied by default.

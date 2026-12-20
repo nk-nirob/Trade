@@ -21,7 +21,9 @@
  * This page is exported only — the coordinator wires the route and
  * the navbar link. It also renders the deposit review queue, the
  * fully admin-managed Payment Settings (dynamic deposit methods),
- * and the NKB market controls (`NkbControls`). No withdrawal yet.
+ * market management + Auto Mode (`MarketControls`), live UP/DOWN
+ * totals (`LiveTotalsControls`) and candle control for every market
+ * (`CandleControls`). No withdrawal yet.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, RefreshCw, Search, ShieldAlert, TrendingUp } from 'lucide-react'
@@ -40,12 +42,13 @@ import BrandingControls from '../components/admin/BrandingControls'
 import DepositRequestsControls from '../components/admin/DepositRequestsControls'
 import PaymentSettingsControls from '../components/admin/PaymentSettingsControls'
 import IndicatorControls from '../components/admin/IndicatorControls'
-import NkbControls from '../components/admin/NkbControls'
+import CandleControls from '../components/admin/CandleControls'
+import LiveTotalsControls from '../components/admin/LiveTotalsControls'
+import MarketControls from '../components/admin/MarketControls'
 import NotificationControls from '../components/admin/NotificationControls'
 import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
-import { OTC_PAIRS } from '../services/otcPairs'
 
 const inputClassName =
   'w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none'
@@ -339,33 +342,21 @@ export default function Admin({
       <section className="mt-8">
         <h2 className="text-lg font-bold text-white">Markets</h2>
         <p className="mt-1 text-sm text-slate-400">
-          The {OTC_PAIRS.length} active markets.
+          Add markets, edit payout and limits, enable/disable, and set Auto Mode.
         </p>
-        <div className="mt-3 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-900">
-          <table className="w-full min-w-[560px] text-left text-sm">
-            <thead>
-              <tr className="border-b border-ink-700 text-xs tracking-wide text-slate-400 uppercase">
-                <th className="px-4 py-3 font-semibold">Market</th>
-                <th className="px-4 py-3 font-semibold">Base price</th>
-                <th className="px-4 py-3 font-semibold">Payout</th>
-                <th className="px-4 py-3 font-semibold">Min / Max trade</th>
-              </tr>
-            </thead>
-            <tbody>
-              {OTC_PAIRS.map((pair) => (
-                <tr key={pair.symbol} className="border-b border-ink-800 last:border-b-0">
-                  <td className="px-4 py-3 font-semibold text-white">{pair.symbol}</td>
-                  <td className="px-4 py-3 text-slate-300">
-                    {pair.basePrice.toFixed(pair.decimals)}
-                  </td>
-                  <td className="px-4 py-3 text-slate-300">{pair.payoutPercent}%</td>
-                  <td className="px-4 py-3 text-slate-300">
-                    ${pair.minTradeUsd} / ${pair.maxTradeUsd.toLocaleString('en-US')}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="mt-3">
+          <MarketControls />
+        </div>
+      </section>
+
+      <section className="mt-8">
+        <h2 className="text-lg font-bold text-white">Live trade totals</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          UP vs DOWN live dollars expiring in the current candle, per market and
+          candle time.
+        </p>
+        <div className="mt-3">
+          <LiveTotalsControls />
         </div>
       </section>
 
@@ -381,12 +372,12 @@ export default function Admin({
       </section>
 
       <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">NKB market controls</h2>
+        <h2 className="text-lg font-bold text-white">Candle control</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Schedule UP / DOWN moves for the custom NKB market.
+          Schedule UP / DOWN moves or force a GAP for any market.
         </p>
         <div className="mt-3">
-          <NkbControls />
+          <CandleControls />
         </div>
       </section>
 

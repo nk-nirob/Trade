@@ -1,0 +1,770 @@
+/**
+ * marketControl — PURE logic for admin market management, candle
+ * control, live-trade totals and Auto Mode (2026-12-20).
+ *
+ * No Firebase imports here on purpose: everything in this file is a
+ * pure function of its inputs so it is unit-testable in plain node
+ * (scripts/test-market-control.ts). The Firestore sync layers live in
+ * `marketSettings.ts` (settings/markets), `marketEvents.ts`
+ * (markets/{marketId}/events), `liveTrades.ts` (liveTrades) and the
+ * scheduler in `nkbScheduler.ts`.
+ *
+ * PRICE MODEL (generalised from the NKB engine to every market):
+ *   price(t) = deterministic base series(symbol, basePrice, t)
+ *              x product of applied admin-event multipliers
+ * Only 'executing'/'executed' events with executeAtMs <= t apply, so
+ * a pending event never moves a price. Candles aggregate the same
+ * adjusted 5-second series at every timeframe, exactly like
+ * `deterministicPrice` — a 1m candle is its twelve 5s candles.
+ */
+import type { Direction, MarketEvent, OtcPair } from '../types'
+import { OTC_PAIRS } from './otcPairs'
+import {
+  KNOT_SECONDS,
+  knotLogPrice,
+  priceAtSecond,
+  type DeterministicCandle,
+} from './deterministicPrice'
+
+/* ------------------------------------------------------------------ */
+/* Market identity                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Stable market id from a symbol: lowercase slug, e.g.
+ * "NKB" -> "nkb" (the existing markets/nkb/events path is preserved),
+ * "USD/BDT (OTC)" -> "usd-bdt-otc", "GBP/USD" -> "gbp-usd".
+ */
+export function marketIdForSymbol(symbol: string): string {
+  const slug = symbol
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '')
+  return slug || 'market'
+}
+
+/** The id of a pair (explicit id wins, else derived from the symbol). */
+export function marketIdOf(pair: Pick<OtcPair, 'id' | 'symbol'>): string {
+  return pair.id && pair.id.trim() ? pair.id : marketIdForSymbol(pair.symbol)
+}
+
+/** Sensible display decimals from the base-price magnitude. */
+export function decimalsForBasePrice(basePrice: number): number {
+  if (!Number.isFinite(basePrice) || basePrice <= 0) return 2
+  if (basePrice >= 100) return 2
+  if (basePrice >= 10) return 3
+  if (basePrice >= 1) return 4
+  if (basePrice >= 0.1) return 5
+  return 6
+}
+
+/* ------------------------------------------------------------------ */
+/* Market settings (Firestore settings/markets document shape)         */
+/* ------------------------------------------------------------------ */
+
+/** An admin-added custom market, stored in settings/markets. */
+export interface CustomMarket {
+  id: string
+  symbol: string
+  payoutPercent: number
+  basePrice: number
+  decimals: number
+  minTradeUsd: number
+  maxTradeUsd: number
+  enabled: boolean
+}
+
+/** Admin overrides for one BUILT-IN market (keyed by market id). */
+export interface MarketOverride {
+  payoutPercent?: number
+  minTradeUsd?: number
+  maxTradeUsd?: number
+  enabled?: boolean
+}
+
+/** Per-market Auto Mode setting (keyed by market id). */
+export interface AutoModeSetting {
+  enabled: boolean
+  /** Fire only when the larger side's live total EXCEEDS this ($). */
+  thresholdUsd: number
+  /** Size of the deciding gap move, percent (default 0.2). */
+  gapPct: number
+}
+
+export interface MarketSettings {
+  customMarkets: CustomMarket[]
+  overrides: Record<string, MarketOverride>
+  autoMode: Record<string, AutoModeSetting>
+}
+
+export const EMPTY_MARKET_SETTINGS: MarketSettings = {
+  customMarkets: [],
+  overrides: {},
+  autoMode: {},
+}
+
+export const MAX_CUSTOM_MARKETS = 50
+export const DEFAULT_AUTO_GAP_PCT = 0.2
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+/** Sanitize one stored custom market; null when unusable. */
+function normalizeCustomMarket(raw: unknown): CustomMarket | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const symbol = typeof item.symbol === 'string' ? item.symbol.trim().slice(0, 40) : ''
+  const payoutPercent = num(item.payoutPercent)
+  const basePrice = num(item.basePrice)
+  const minTradeUsd = num(item.minTradeUsd)
+  const maxTradeUsd = num(item.maxTradeUsd)
+  if (!symbol || payoutPercent === null || basePrice === null) return null
+  if (minTradeUsd === null || maxTradeUsd === null) return null
+  if (basePrice <= 0 || minTradeUsd <= 0 || maxTradeUsd < minTradeUsd) return null
+  const decimals = num(item.decimals)
+  return {
+    id: marketIdForSymbol(symbol),
+    symbol,
+    payoutPercent: clamp(payoutPercent, 1, 500),
+    basePrice,
+    decimals:
+      decimals !== null && decimals >= 0 && decimals <= 8
+        ? Math.round(decimals)
+        : decimalsForBasePrice(basePrice),
+    minTradeUsd,
+    maxTradeUsd,
+    enabled: item.enabled !== false,
+  }
+}
+
+/**
+ * Normalize a stored settings/markets document into safe settings.
+ * Anything malformed is dropped — the app must never crash on a
+ * hand-edited or half-published document; it falls back to the
+ * built-in markets.
+ */
+export function normalizeMarketSettings(data: unknown): MarketSettings {
+  const root = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+  const builtinIds = new Set(OTC_PAIRS.map((p) => marketIdForSymbol(p.symbol)))
+  const builtinSymbols = new Set(OTC_PAIRS.map((p) => p.symbol.toUpperCase()))
+
+  const customMarkets: CustomMarket[] = []
+  const seenIds = new Set<string>()
+  const seenSymbols = new Set<string>()
+  const rawCustom = Array.isArray(root.customMarkets) ? root.customMarkets : []
+  for (const raw of rawCustom.slice(0, MAX_CUSTOM_MARKETS)) {
+    const market = normalizeCustomMarket(raw)
+    if (!market) continue
+    if (builtinIds.has(market.id) || seenIds.has(market.id)) continue
+    if (builtinSymbols.has(market.symbol.toUpperCase())) continue
+    if (seenSymbols.has(market.symbol.toUpperCase())) continue
+    seenIds.add(market.id)
+    seenSymbols.add(market.symbol.toUpperCase())
+    customMarkets.push(market)
+  }
+
+  const overrides: Record<string, MarketOverride> = {}
+  const rawOverrides =
+    root.overrides && typeof root.overrides === 'object'
+      ? (root.overrides as Record<string, unknown>)
+      : {}
+  for (const [id, raw] of Object.entries(rawOverrides)) {
+    if (!builtinIds.has(id) || !raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    const override: MarketOverride = {}
+    const payout = num(item.payoutPercent)
+    const min = num(item.minTradeUsd)
+    const max = num(item.maxTradeUsd)
+    if (payout !== null) override.payoutPercent = clamp(payout, 1, 500)
+    if (min !== null && min > 0) override.minTradeUsd = min
+    if (max !== null && max > 0) override.maxTradeUsd = max
+    if (typeof item.enabled === 'boolean') override.enabled = item.enabled
+    if (Object.keys(override).length > 0) overrides[id] = override
+  }
+
+  const autoMode: Record<string, AutoModeSetting> = {}
+  const rawAuto =
+    root.autoMode && typeof root.autoMode === 'object'
+      ? (root.autoMode as Record<string, unknown>)
+      : {}
+  for (const [id, raw] of Object.entries(rawAuto)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) continue
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    const threshold = num(item.thresholdUsd)
+    const gap = num(item.gapPct)
+    autoMode[id] = {
+      enabled: item.enabled === true,
+      thresholdUsd: threshold !== null && threshold > 0 ? threshold : 100,
+      gapPct: gap !== null && gap > 0 ? clamp(gap, 0.01, 15) : DEFAULT_AUTO_GAP_PCT,
+    }
+  }
+
+  return { customMarkets, overrides, autoMode }
+}
+
+/**
+ * The full market list: built-ins (with admin overrides applied)
+ * followed by custom markets. Disabled markets stay in the list with
+ * `enabled: false` — callers filter for the picker, but prices must
+ * keep ticking so open trades on a disabled market still settle.
+ */
+export function mergeMarkets(settings: MarketSettings): OtcPair[] {
+  const builtins = OTC_PAIRS.map((pair) => {
+    const id = marketIdForSymbol(pair.symbol)
+    const override = settings.overrides[id]
+    return {
+      ...pair,
+      id,
+      custom: false,
+      enabled: override?.enabled !== false,
+      payoutPercent: override?.payoutPercent ?? pair.payoutPercent,
+      minTradeUsd: override?.minTradeUsd ?? pair.minTradeUsd,
+      maxTradeUsd: Math.max(
+        override?.minTradeUsd ?? pair.minTradeUsd,
+        override?.maxTradeUsd ?? pair.maxTradeUsd,
+      ),
+    }
+  })
+  const customs = settings.customMarkets.map((market) => ({
+    symbol: market.symbol,
+    payoutPercent: market.payoutPercent,
+    basePrice: market.basePrice,
+    decimals: market.decimals,
+    kind: 'demo' as const,
+    minTradeUsd: market.minTradeUsd,
+    maxTradeUsd: market.maxTradeUsd,
+    id: market.id,
+    enabled: market.enabled,
+    custom: true,
+  }))
+  return [...builtins, ...customs]
+}
+
+/** Markets a user may pick/trade right now. */
+export function enabledMarkets(markets: readonly OtcPair[]): OtcPair[] {
+  return markets.filter((m) => m.enabled !== false)
+}
+
+/**
+ * Validate settings typed by the admin; returns the exact document
+ * payload to store. Throws a user-facing message for anything
+ * unusable (duplicate names, bad ranges, …).
+ */
+export function validateMarketSettings(input: MarketSettings): MarketSettings {
+  if (input.customMarkets.length > MAX_CUSTOM_MARKETS) {
+    throw new Error(`You can have at most ${MAX_CUSTOM_MARKETS} custom markets.`)
+  }
+  const builtinSymbols = new Set(OTC_PAIRS.map((p) => p.symbol.toUpperCase()))
+  const builtinIds = new Set(OTC_PAIRS.map((p) => marketIdForSymbol(p.symbol)))
+  const seenSymbols = new Set<string>()
+  const seenIds = new Set<string>()
+  const customMarkets = input.customMarkets.map((market) => {
+    const symbol = market.symbol.trim()
+    if (!symbol) throw new Error('Every custom market needs a name.')
+    if (symbol.length > 40) throw new Error('Market names can be at most 40 characters.')
+    const id = marketIdForSymbol(symbol)
+    if (builtinSymbols.has(symbol.toUpperCase()) || builtinIds.has(id)) {
+      throw new Error(`"${symbol}" already exists as a built-in market.`)
+    }
+    if (seenSymbols.has(symbol.toUpperCase()) || seenIds.has(id)) {
+      throw new Error(`Duplicate market name "${symbol}".`)
+    }
+    seenSymbols.add(symbol.toUpperCase())
+    seenIds.add(id)
+    if (!Number.isFinite(market.payoutPercent) || market.payoutPercent < 1 || market.payoutPercent > 500) {
+      throw new Error(`Payout for ${symbol} must be between 1% and 500%.`)
+    }
+    if (!Number.isFinite(market.basePrice) || market.basePrice <= 0) {
+      throw new Error(`Base price for ${symbol} must be above 0.`)
+    }
+    if (!Number.isFinite(market.minTradeUsd) || market.minTradeUsd <= 0) {
+      throw new Error(`Minimum trade for ${symbol} must be above $0.`)
+    }
+    if (!Number.isFinite(market.maxTradeUsd) || market.maxTradeUsd < market.minTradeUsd) {
+      throw new Error(`Maximum trade for ${symbol} must be at least its minimum.`)
+    }
+    return {
+      id,
+      symbol,
+      payoutPercent: market.payoutPercent,
+      basePrice: market.basePrice,
+      decimals: decimalsForBasePrice(market.basePrice),
+      minTradeUsd: market.minTradeUsd,
+      maxTradeUsd: market.maxTradeUsd,
+      enabled: market.enabled !== false,
+    }
+  })
+
+  const overrides: Record<string, MarketOverride> = {}
+  for (const pair of OTC_PAIRS) {
+    const id = marketIdForSymbol(pair.symbol)
+    const raw = input.overrides[id]
+    if (!raw) continue
+    const override: MarketOverride = {}
+    if (raw.payoutPercent !== undefined) {
+      if (!Number.isFinite(raw.payoutPercent) || raw.payoutPercent < 1 || raw.payoutPercent > 500) {
+        throw new Error(`Payout for ${pair.symbol} must be between 1% and 500%.`)
+      }
+      override.payoutPercent = raw.payoutPercent
+    }
+    const min = raw.minTradeUsd ?? pair.minTradeUsd
+    const max = raw.maxTradeUsd ?? pair.maxTradeUsd
+    if (!Number.isFinite(min) || min <= 0) {
+      throw new Error(`Minimum trade for ${pair.symbol} must be above $0.`)
+    }
+    if (!Number.isFinite(max) || max < min) {
+      throw new Error(`Maximum trade for ${pair.symbol} must be at least its minimum.`)
+    }
+    if (raw.minTradeUsd !== undefined) override.minTradeUsd = raw.minTradeUsd
+    if (raw.maxTradeUsd !== undefined) override.maxTradeUsd = raw.maxTradeUsd
+    if (raw.enabled !== undefined) override.enabled = raw.enabled
+    if (Object.keys(override).length > 0) overrides[id] = override
+  }
+
+  const autoMode: Record<string, AutoModeSetting> = {}
+  for (const [id, raw] of Object.entries(input.autoMode)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) continue
+    if (!Number.isFinite(raw.thresholdUsd) || raw.thresholdUsd <= 0) {
+      throw new Error('Auto Mode threshold must be above $0.')
+    }
+    if (!Number.isFinite(raw.gapPct) || raw.gapPct <= 0 || raw.gapPct > 15) {
+      throw new Error('Auto Mode gap must be between 0.01% and 15%.')
+    }
+    autoMode[id] = {
+      enabled: raw.enabled === true,
+      thresholdUsd: raw.thresholdUsd,
+      gapPct: raw.gapPct,
+    }
+  }
+
+  return { customMarkets, overrides, autoMode }
+}
+
+/* ------------------------------------------------------------------ */
+/* Adjusted price series (deterministic base x event multipliers)      */
+/* ------------------------------------------------------------------ */
+
+/** An event only moves the price once it has been applied. */
+export function isAppliedEvent(e: MarketEvent): boolean {
+  return e.status === 'executed' || e.status === 'executing'
+}
+
+export function hasAppliedEvents(events: readonly MarketEvent[]): boolean {
+  return events.some(isAppliedEvent)
+}
+
+/**
+ * Event multiplier at `atMs`: product of (1 ± magnitudePct/100) over
+ * applied events with executeAtMs <= atMs. 1 when none has fired.
+ */
+export function computeEventMultiplier(
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  let multiplier = 1
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]
+    if (!isAppliedEvent(e) || e.executeAtMs > atMs) continue
+    multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
+  }
+  return multiplier
+}
+
+/** Adjusted price of one market at `atMs` (epoch ms). */
+export function adjustedPriceAtMs(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  const second = Math.floor(atMs / 1000)
+  return priceAtSecond(symbol, basePrice, second) * computeEventMultiplier(events, atMs)
+}
+
+/** Adjusted 5-second candle (reference implementation). */
+export function adjustedFiveSecondCandle(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  knotIndex: number,
+): DeterministicCandle {
+  const startSec = knotIndex * KNOT_SECONDS
+  const endSec = startSec + KNOT_SECONDS - 1
+  const open = adjustedPriceAtMs(symbol, basePrice, events, startSec * 1000)
+  const close = adjustedPriceAtMs(symbol, basePrice, events, endSec * 1000)
+  let high = Math.max(open, close)
+  let low = Math.min(open, close)
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]
+    if (!isAppliedEvent(e)) continue
+    if (e.executeAtMs <= startSec * 1000 || e.executeAtMs > endSec * 1000) continue
+    const eventSec = Math.ceil(e.executeAtMs / 1000)
+    if (eventSec < startSec || eventSec > endSec) continue
+    const baseAtEventSec = priceAtSecond(symbol, basePrice, eventSec)
+    const before = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs - 1)
+    const after = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs)
+    high = Math.max(high, before, after)
+    low = Math.min(low, before, after)
+  }
+  return { time: startSec, open, high, low, close }
+}
+
+const ADJUSTED_CACHE_MAX = 10000
+const adjustedCache = new Map<string, DeterministicCandle>()
+
+function eventsSignature(events: readonly MarketEvent[]): string {
+  return events
+    .filter(isAppliedEvent)
+    .map((e) => `${e.id}:${e.executeAtMs}:${e.direction}:${e.magnitudePct}:${e.status}`)
+    .sort()
+    .join('|')
+}
+
+/**
+ * Fully-closed adjusted candle. Same construction as
+ * `deterministicPrice.closedCandle` on the adjusted series: extremes
+ * are the adjusted knot prices inside the bucket, both sides of each
+ * event jump inside it, and the close.
+ */
+export function adjustedClosedCandle(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  bucketStartSec: number,
+  bucketSeconds: number,
+): DeterministicCandle {
+  const key = `${symbol}|${basePrice}|${eventsSignature(events)}|${bucketSeconds}|${bucketStartSec}`
+  const cached = adjustedCache.get(key)
+  if (cached !== undefined) return { ...cached }
+
+  let candle: DeterministicCandle
+  if (bucketSeconds % KNOT_SECONDS !== 0) {
+    const endSec = bucketStartSec + bucketSeconds
+    const open = adjustedPriceAtMs(symbol, basePrice, events, bucketStartSec * 1000)
+    const close = adjustedPriceAtMs(symbol, basePrice, events, (endSec - 1) * 1000)
+    let high = Math.max(open, close)
+    let low = Math.min(open, close)
+    for (let s = bucketStartSec + 1; s < endSec - 1; s++) {
+      const p = adjustedPriceAtMs(symbol, basePrice, events, s * 1000)
+      high = Math.max(high, p)
+      low = Math.min(low, p)
+    }
+    candle = { time: bucketStartSec, open, high, low, close }
+  } else {
+    const a = Math.floor(bucketStartSec / KNOT_SECONDS)
+    const b = a + Math.floor(bucketSeconds / KNOT_SECONDS)
+    const bucketStartMs = bucketStartSec * 1000
+    const bucketEndMs = (bucketStartSec + bucketSeconds) * 1000
+    const applied = events
+      .filter(isAppliedEvent)
+      .slice()
+      .sort((x, y) => x.executeAtMs - y.executeAtMs)
+
+    let multiplier = 1
+    let ei = 0
+    while (ei < applied.length && applied[ei].executeAtMs <= a * KNOT_SECONDS * 1000) {
+      const e = applied[ei]
+      multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
+      ei++
+    }
+    const openMultiplier = multiplier
+    let wMax = -Infinity
+    let wMin = Infinity
+    for (let n = a; n <= b - 1; n++) {
+      const knotMs = n * KNOT_SECONDS * 1000
+      while (ei < applied.length && applied[ei].executeAtMs <= knotMs) {
+        const e = applied[ei]
+        multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
+        ei++
+      }
+      const w = knotLogPrice(symbol, n) + Math.log(multiplier)
+      if (w > wMax) wMax = w
+      if (w < wMin) wMin = w
+    }
+    const logBase = Math.log(basePrice)
+    const open = Math.exp(logBase + knotLogPrice(symbol, a) + Math.log(openMultiplier))
+    const close = adjustedPriceAtMs(
+      symbol,
+      basePrice,
+      events,
+      (bucketStartSec + bucketSeconds - 1) * 1000,
+    )
+    let high = Math.max(Math.exp(logBase + wMax), close)
+    let low = Math.min(Math.exp(logBase + wMin), close)
+    for (let i = 0; i < applied.length; i++) {
+      const e = applied[i]
+      if (e.executeAtMs <= bucketStartMs || e.executeAtMs >= bucketEndMs) continue
+      const eventSec = Math.ceil(e.executeAtMs / 1000)
+      const baseAtEventSec = priceAtSecond(symbol, basePrice, eventSec)
+      const before = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs - 1)
+      const after = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs)
+      high = Math.max(high, before, after)
+      low = Math.min(low, before, after)
+    }
+    candle = { time: bucketStartSec, open, high, low, close }
+  }
+
+  if (adjustedCache.size >= ADJUSTED_CACHE_MAX) {
+    const oldest = adjustedCache.keys().next()
+    if (!oldest.done) adjustedCache.delete(oldest.value)
+  }
+  adjustedCache.set(key, { ...candle })
+  return candle
+}
+
+/** Still-open adjusted candle; becomes the closed candle at bucket end. */
+export function adjustedLiveCandle(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  bucketStartSec: number,
+  bucketSeconds: number,
+  nowMs: number,
+): DeterministicCandle {
+  const nowSec = Math.floor(nowMs / 1000)
+  const bucketEndSec = bucketStartSec + bucketSeconds
+  if (nowSec >= bucketEndSec) {
+    return adjustedClosedCandle(symbol, basePrice, events, bucketStartSec, bucketSeconds)
+  }
+  const bucketStartMs = bucketStartSec * 1000
+  const a = Math.floor(bucketStartSec / KNOT_SECONDS)
+  const m = Math.floor(nowSec / KNOT_SECONDS)
+  const applied = events
+    .filter(isAppliedEvent)
+    .slice()
+    .sort((x, y) => x.executeAtMs - y.executeAtMs)
+
+  let multiplier = 1
+  let ei = 0
+  while (ei < applied.length && applied[ei].executeAtMs <= a * KNOT_SECONDS * 1000) {
+    const e = applied[ei]
+    multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
+    ei++
+  }
+  const openMultiplier = multiplier
+  let wMax = -Infinity
+  let wMin = Infinity
+  for (let n = a; n <= m; n++) {
+    const knotMs = n * KNOT_SECONDS * 1000
+    while (ei < applied.length && applied[ei].executeAtMs <= knotMs) {
+      const e = applied[ei]
+      multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
+      ei++
+    }
+    const w = knotLogPrice(symbol, n) + Math.log(multiplier)
+    if (w > wMax) wMax = w
+    if (w < wMin) wMin = w
+  }
+  const logBase = Math.log(basePrice)
+  const open = Math.exp(logBase + knotLogPrice(symbol, a) + Math.log(openMultiplier))
+  const close = adjustedPriceAtMs(symbol, basePrice, events, nowMs)
+  let high = Math.max(Math.exp(logBase + wMax), close)
+  let low = Math.min(Math.exp(logBase + wMin), close)
+  for (let i = 0; i < applied.length; i++) {
+    const e = applied[i]
+    if (e.executeAtMs <= bucketStartMs || e.executeAtMs > nowMs) continue
+    const eventSec = Math.ceil(e.executeAtMs / 1000)
+    const baseAtEventSec = priceAtSecond(symbol, basePrice, eventSec)
+    const before = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs - 1)
+    const after = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs)
+    high = Math.max(high, before, after)
+    low = Math.min(low, before, after)
+  }
+  return { time: bucketStartSec, open, high, low, close }
+}
+
+/** Chart candle array: count-1 closed adjusted candles + the live one. */
+export function buildAdjustedChartCandles(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  bucketSeconds: number,
+  lastBucketStartSec: number,
+  nowMs: number,
+  count: number,
+): DeterministicCandle[] {
+  const candles: DeterministicCandle[] = []
+  for (let i = count - 2; i >= 0; i--) {
+    candles.push(
+      adjustedClosedCandle(
+        symbol,
+        basePrice,
+        events,
+        lastBucketStartSec - (i + 1) * bucketSeconds,
+        bucketSeconds,
+      ),
+    )
+  }
+  candles.push(
+    adjustedLiveCandle(symbol, basePrice, events, lastBucketStartSec, bucketSeconds, nowMs),
+  )
+  return candles
+}
+
+/* ------------------------------------------------------------------ */
+/* Live trade totals + Auto Mode decision                              */
+/* ------------------------------------------------------------------ */
+
+/** One open LIVE (Real-mode) trade, as published to liveTrades/{id}. */
+export interface LiveTradeDoc {
+  id: string
+  uid: string
+  marketId: string
+  symbol: string
+  direction: Direction
+  amountUsd: number
+  entryPrice: number
+  expiryMs: number
+  createdAtMs: number
+}
+
+export interface DirectionTotals {
+  upUsd: number
+  downUsd: number
+  upCount: number
+  downCount: number
+}
+
+export const EMPTY_TOTALS: DirectionTotals = {
+  upUsd: 0,
+  downUsd: 0,
+  upCount: 0,
+  downCount: 0,
+}
+
+function addToTotals(totals: DirectionTotals, trade: LiveTradeDoc): void {
+  if (trade.direction === 'UP') {
+    totals.upUsd += trade.amountUsd
+    totals.upCount += 1
+  } else {
+    totals.downUsd += trade.amountUsd
+    totals.downCount += 1
+  }
+}
+
+function roundTotals(totals: DirectionTotals): DirectionTotals {
+  return {
+    ...totals,
+    upUsd: Math.round(totals.upUsd * 100) / 100,
+    downUsd: Math.round(totals.downUsd * 100) / 100,
+  }
+}
+
+/**
+ * Totals for the Admin panel: open live trades on one market whose
+ * expiry falls inside the CURRENT candle of the selected timeframe.
+ * The window is (bucketStartMs, bucketEndMs] — a local-time trade
+ * expiring exactly at the candle close belongs to THAT candle (it
+ * settles on its close), while one expiring exactly at the bucket
+ * start belonged to the previous candle. Stale docs (expiry already
+ * past, e.g. a disconnected client that never deleted its doc) are
+ * excluded.
+ */
+export function totalsForCandle(
+  trades: readonly LiveTradeDoc[],
+  marketId: string,
+  bucketStartMs: number,
+  bucketSeconds: number,
+  nowMs: number,
+): DirectionTotals {
+  const bucketEndMs = bucketStartMs + bucketSeconds * 1000
+  const totals = { ...EMPTY_TOTALS }
+  for (const trade of trades) {
+    if (trade.marketId !== marketId) continue
+    if (trade.expiryMs <= nowMs) continue
+    if (trade.expiryMs <= bucketStartMs || trade.expiryMs > bucketEndMs) continue
+    addToTotals(totals, trade)
+  }
+  return roundTotals(totals)
+}
+
+/**
+ * Totals of open live trades on one market expiring AT one candle
+ * close (Auto Mode's input). Local-time expiries are exact minute
+ * marks; a sub-second tolerance absorbs clock rounding. Stale docs
+ * (expiry in the past) never count.
+ */
+export function totalsExpiringAtClose(
+  trades: readonly LiveTradeDoc[],
+  marketId: string,
+  candleCloseMs: number,
+  nowMs: number,
+): DirectionTotals {
+  const totals = { ...EMPTY_TOTALS }
+  for (const trade of trades) {
+    if (trade.marketId !== marketId) continue
+    if (trade.expiryMs <= nowMs) continue
+    if (Math.abs(trade.expiryMs - candleCloseMs) > 999) continue
+    addToTotals(totals, trade)
+  }
+  return roundTotals(totals)
+}
+
+export interface AutoModeDecision {
+  /** Direction of the deciding gap (opposite the majority side). */
+  gapDirection: Direction
+  /** The side with more dollars — the side that must lose. */
+  majorityDirection: Direction
+  upUsd: number
+  downUsd: number
+}
+
+/**
+ * NIrob's Auto Mode rule: when the LARGER side's live total exceeds
+ * the admin's threshold, the side with MORE dollars loses and the
+ * side with FEWER dollars wins — so the gap goes AGAINST the
+ * majority (UP majority -> GAP DOWN, DOWN majority -> GAP UP).
+ * Equal sides, or a larger side at/below the threshold, decide
+ * nothing: the candle closes naturally.
+ */
+export function decideAutoMode(
+  totals: Pick<DirectionTotals, 'upUsd' | 'downUsd'>,
+  thresholdUsd: number,
+): AutoModeDecision | null {
+  const { upUsd, downUsd } = totals
+  if (upUsd === downUsd) return null
+  const larger = Math.max(upUsd, downUsd)
+  if (larger <= thresholdUsd) return null
+  const majorityDirection: Direction = upUsd > downUsd ? 'UP' : 'DOWN'
+  return {
+    gapDirection: majorityDirection === 'UP' ? 'DOWN' : 'UP',
+    majorityDirection,
+    upUsd,
+    downUsd,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Latest-markets cache (pure; filled by marketSettings sync)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * In-memory cache of the latest merged market list. It lives in this
+ * pure module (not the Firestore sync layer) so the trading engine
+ * can read admin-edited limits without importing Firebase — that
+ * keeps the engine unit-testable in plain node. `marketSettings`
+ * updates it on every snapshot; until then it holds the built-ins.
+ */
+let cachedMarkets: OtcPair[] = mergeMarkets(EMPTY_MARKET_SETTINGS)
+
+export function setCachedMarkets(markets: OtcPair[]): void {
+  cachedMarkets = markets
+}
+
+export function getCachedMarkets(): OtcPair[] {
+  return cachedMarkets
+}
+
+/** Latest market by symbol, or undefined when unknown/deleted. */
+export function findLatestMarket(symbol: string): OtcPair | undefined {
+  return cachedMarkets.find((m) => m.symbol === symbol)
+}

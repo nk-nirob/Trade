@@ -38,6 +38,17 @@ export interface OtcPair {
   minTradeUsd: number
   /** Maximum trade amount for this pair, in USD. */
   maxTradeUsd: number
+  /**
+   * Stable market id (slug of the symbol, e.g. "nkb", "usd-bdt-otc",
+   * "gbp-usd"). Admin candle events live at `markets/{id}/events`.
+   * Absent on the hard-coded built-ins — derive with
+   * `marketIdForSymbol` (src/services/marketControl.ts).
+   */
+  id?: string
+  /** False when an admin disabled the market (hidden from the picker). */
+  enabled?: boolean
+  /** True for admin-added custom markets (deletable); built-ins are not. */
+  custom?: boolean
 }
 
 /**
@@ -56,8 +67,12 @@ export interface NkbEvent {
   magnitudePct: number
   /** When the move takes effect, epoch ms. */
   executeAtMs: number
-  /** 'manual' = admin clicked UP/DOWN now; 'scheduled' = backend scheduler fired it. */
-  source: 'manual' | 'scheduled'
+  /**
+   * 'manual' = admin scheduled it; 'scheduled' = legacy label;
+   * 'gap' = admin forced an instant GAP UP/DOWN; 'auto' = Auto Mode
+   * fired it because one side's live dollars exceeded the threshold.
+   */
+  source: 'manual' | 'scheduled' | 'gap' | 'auto'
   /** Firebase uid of the admin who created the event. */
   actorUid: string
   status: 'pending' | 'executing' | 'executed' | 'cancelled'
@@ -65,7 +80,22 @@ export interface NkbEvent {
   createdAtMs: number
   /** When the backend marked the event executed, epoch ms. */
   executedAtMs?: number
+  /** Market id this event belongs to (absent on legacy NKB events). */
+  marketId?: string
+  /** Market symbol snapshot for history display. */
+  marketSymbol?: string
+  /** Auto Mode only: live UP total ($) that triggered the move. */
+  upTotalUsd?: number
+  /** Auto Mode only: live DOWN total ($) that triggered the move. */
+  downTotalUsd?: number
+  /** Auto Mode only: the threshold ($) that was exceeded. */
+  thresholdUsd?: number
+  /** Auto Mode only: the 1-minute candle close the move targeted. */
+  candleCloseMs?: number
 }
+
+/** One admin candle-control event for ANY market (generalised NKB event). */
+export type MarketEvent = NkbEvent
 
 export type OrderSide = 'BUY' | 'SELL'
 

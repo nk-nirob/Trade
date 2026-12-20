@@ -10,7 +10,8 @@
     "test:local-time": "TZ=Asia/Dhaka node scripts/test-local-time.ts",
     "test:account-mode": "node_modules/.bin/tsc --ignoreConfig scripts/test-account-mode.ts --outDir /tmp/nk-trader-test-account-mode --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-account-mode/scripts/test-account-mode.js",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:market-control": "node_modules/.bin/tsc --ignoreConfig scripts/test-market-control.ts --outDir /tmp/nk-trader-test-market-control --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-market-control/scripts/test-market-control.js"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

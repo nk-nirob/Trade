@@ -21,6 +21,7 @@ import {
   OTC_PAIRS,
   formatDurationMmSs,
 } from './otcPairs'
+import { findLatestMarket } from './marketControl'
 import {
   MAX_TRADE_USD,
   MIN_TRADE_USD,
@@ -33,7 +34,9 @@ import {
 
 /** This pair's trade limits — NKB trades $5–$25,000, the others $0.40–$3,000. */
 function pairLimits(symbol: string): { minTradeUsd: number; maxTradeUsd: number } {
-  const pair = OTC_PAIRS.find((p) => p.symbol === symbol)
+  // Admin-managed markets first (custom markets + edited limits),
+  // hard-coded built-ins as the fallback.
+  const pair = findLatestMarket(symbol) ?? OTC_PAIRS.find((p) => p.symbol === symbol)
   return {
     minTradeUsd: pair?.minTradeUsd ?? MIN_TRADE_USD,
     maxTradeUsd: pair?.maxTradeUsd ?? MAX_TRADE_USD,

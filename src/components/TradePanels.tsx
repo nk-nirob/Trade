@@ -181,10 +181,13 @@ export function TradeSidebar({
 
 export function AddMarketModal({
   activeSymbols,
+  markets = OTC_PAIRS,
   onAdd,
   onClose,
 }: {
   activeSymbols: string[]
+  /** Enabled markets to offer (built-ins + admin customs). */
+  markets?: OtcPair[]
   /** Called when a pair is tapped — adds it as an active tab and selects it. */
   onAdd: (pair: OtcPair) => void
   onClose: () => void
@@ -192,8 +195,8 @@ export function AddMarketModal({
   const [search, setSearch] = useState('')
   const visible = useMemo(() => {
     const q = search.trim().toUpperCase()
-    return OTC_PAIRS.filter((p) => q === '' || p.symbol.toUpperCase().includes(q))
-  }, [search])
+    return markets.filter((p) => q === '' || p.symbol.toUpperCase().includes(q))
+  }, [search, markets])
 
   return (
     <Modal title="Add a market" onClose={onClose}>
@@ -270,9 +273,12 @@ export function AddMarketModal({
  * Tapping a market selects it immediately and closes the sheet.
  */
 export function MobileMarketSheet({
+  markets = OTC_PAIRS,
   onSelect,
   onClose,
 }: {
+  /** Enabled markets to offer (built-ins + admin customs). */
+  markets?: OtcPair[]
   /** Called with the tapped pair — the caller selects it and closes the sheet. */
   onSelect: (pair: OtcPair) => void
   onClose: () => void
@@ -280,8 +286,8 @@ export function MobileMarketSheet({
   const [search, setSearch] = useState('')
   const visible = useMemo(() => {
     const q = search.trim().toUpperCase()
-    return OTC_PAIRS.filter((p) => q === '' || p.symbol.toUpperCase().includes(q))
-  }, [search])
+    return markets.filter((p) => q === '' || p.symbol.toUpperCase().includes(q))
+  }, [search, markets])
 
   return (
     <div

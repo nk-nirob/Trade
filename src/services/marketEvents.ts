@@ -1,0 +1,290 @@
+/**
+ * marketEvents — Firestore sync for admin candle-control events,
+ * generalised from NKB to EVERY market (2026-12-20).
+ *
+ * Events live at `markets/{marketId}/events` — for NKB that is the
+ * exact same `markets/nkb/events` collection as before, so existing
+ * NKB events keep working with no migration and no data loss.
+ *
+ * Event kinds:
+ * - scheduled (source 'manual', status 'pending'): the in-app
+ *   scheduler claims it at executeAtMs (transactional, no duplicates)
+ *   and marks it 'executed'; only then does the price move.
+ * - GAP (source 'gap', status 'executed', executeAtMs = now): an
+ *   instant admin-forced jump, visible as a gap on every chart.
+ * - Auto Mode (source 'auto', status 'executed'): fired by the
+ *   scheduler on an admin client when one side's live dollars exceed
+ *   the threshold; carries the totals that triggered it.
+ *
+ * Only admins may create/cancel/delete events; any signed-in client
+ * may perform the scheduler's claim/execute transitions
+ * (firestore.rules). Read failures degrade silently to "no events"
+ * (plain deterministic prices) until the rules are published.
+ */
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  setDoc,
+  updateDoc,
+  type DocumentData,
+} from 'firebase/firestore'
+import { getFirebase } from '../config/firebase'
+import type { Direction, MarketEvent } from '../types'
+
+/** Firestore collection holding one market's candle-control events. */
+export function marketEventsCollection(marketId: string): string {
+  return `markets/${marketId}/events`
+}
+
+/** The 10 % move options the admin picks from. */
+export const MARKET_PERCENT_OPTIONS = [0.1, 0.25, 0.5, 1, 2, 3, 5, 7, 10, 15] as const
+
+/** The 10 delay options (when a scheduled move happens, from now). */
+export const MARKET_DELAY_OPTIONS = [
+  { label: '5s', ms: 5_000 },
+  { label: '10s', ms: 10_000 },
+  { label: '15s', ms: 15_000 },
+  { label: '30s', ms: 30_000 },
+  { label: '1m', ms: 60_000 },
+  { label: '2m', ms: 120_000 },
+  { label: '5m', ms: 300_000 },
+  { label: '10m', ms: 600_000 },
+  { label: '15m', ms: 900_000 },
+  { label: '30m', ms: 1_800_000 },
+] as const
+
+/** Validate one Firestore document into a MarketEvent; null when unusable. */
+export function parseMarketEvent(
+  id: string,
+  marketId: string,
+  data: DocumentData,
+): MarketEvent | null {
+  if (typeof data !== 'object' || data === null) return null
+  if (data.direction !== 'UP' && data.direction !== 'DOWN') return null
+  if (!Number.isFinite(data.magnitudePct) || !Number.isFinite(data.executeAtMs)) return null
+  if (!Number.isFinite(data.createdAtMs)) return null
+  const status = data.status
+  if (
+    status !== 'pending' &&
+    status !== 'executing' &&
+    status !== 'executed' &&
+    status !== 'cancelled'
+  ) {
+    return null
+  }
+  const source =
+    data.source === 'gap' || data.source === 'auto' || data.source === 'scheduled'
+      ? data.source
+      : 'manual'
+  const event: MarketEvent = {
+    id,
+    direction: data.direction,
+    magnitudePct: data.magnitudePct,
+    executeAtMs: data.executeAtMs,
+    source,
+    actorUid: typeof data.actorUid === 'string' ? data.actorUid : '',
+    status,
+    createdAtMs: data.createdAtMs,
+    marketId: typeof data.marketId === 'string' ? data.marketId : marketId,
+  }
+  if (Number.isFinite(data.executedAtMs)) event.executedAtMs = data.executedAtMs
+  if (typeof data.marketSymbol === 'string') event.marketSymbol = data.marketSymbol
+  if (Number.isFinite(data.upTotalUsd)) event.upTotalUsd = data.upTotalUsd
+  if (Number.isFinite(data.downTotalUsd)) event.downTotalUsd = data.downTotalUsd
+  if (Number.isFinite(data.thresholdUsd)) event.thresholdUsd = data.thresholdUsd
+  if (Number.isFinite(data.candleCloseMs)) event.candleCloseMs = data.candleCloseMs
+  return event
+}
+
+interface MarketEventChannel {
+  events: MarketEvent[]
+  listeners: Set<(events: MarketEvent[]) => void>
+  unsub: (() => void) | null
+}
+
+const channels = new Map<string, MarketEventChannel>()
+
+function channelFor(marketId: string): MarketEventChannel {
+  let channel = channels.get(marketId)
+  if (!channel) {
+    channel = { events: [], listeners: new Set(), unsub: null }
+    channels.set(marketId, channel)
+  }
+  return channel
+}
+
+/** Latest known events for one market (empty until first snapshot). */
+export function getLatestMarketEvents(marketId: string): MarketEvent[] {
+  return channels.get(marketId)?.events ?? []
+}
+
+/**
+ * Subscribe to one market's events (shared listener per market).
+ * Fires immediately with the cached list, then on every snapshot.
+ * A failed listener keeps the last known events and stays silent —
+ * prices keep working on the deterministic base series.
+ */
+function startChannelListener(marketId: string, channel: MarketEventChannel): void {
+  if (channel.unsub !== null) return
+  try {
+    const { db } = getFirebase()
+    const eventsQuery = query(
+      collection(db, marketEventsCollection(marketId)),
+      orderBy('executeAtMs'),
+    )
+    channel.unsub = onSnapshot(
+      eventsQuery,
+      (snapshot) => {
+        const next: MarketEvent[] = []
+        snapshot.forEach((d) => {
+          const parsed = parseMarketEvent(d.id, marketId, d.data())
+          if (parsed !== null) next.push(parsed)
+        })
+        channel.events = next
+        channel.listeners.forEach((cb) => cb(next))
+      },
+      () => {
+        // Rules not published yet, or auth had not landed when the
+        // listener started — keep last known events and retry, so a
+        // dead listener never sticks for the whole session.
+        channel.unsub = null
+        if (channel.listeners.size > 0) {
+          setTimeout(() => {
+            if (channel.listeners.size > 0) startChannelListener(marketId, channel)
+          }, 3000)
+        }
+      },
+    )
+  } catch {
+    // Firebase unavailable — deterministic prices keep working.
+  }
+}
+
+export function subscribeMarketEvents(
+  marketId: string,
+  onChange: (events: MarketEvent[]) => void,
+): () => void {
+  const channel = channelFor(marketId)
+  channel.listeners.add(onChange)
+  startChannelListener(marketId, channel)
+  onChange(channel.events)
+  return () => {
+    channel.listeners.delete(onChange)
+    if (channel.listeners.size === 0 && channel.unsub !== null) {
+      channel.unsub()
+      channel.unsub = null
+    }
+  }
+}
+
+export interface ScheduleEventInput {
+  marketId: string
+  marketSymbol: string
+  direction: Direction
+  magnitudePct: number
+  /** Delay from now, ms. */
+  delayMs: number
+  actorUid: string
+}
+
+/** Admin: schedule a candle move (pending until the scheduler fires it). */
+export async function scheduleMarketEvent(input: ScheduleEventInput): Promise<number> {
+  const { db } = getFirebase()
+  const executeAtMs = Date.now() + input.delayMs
+  await addDoc(collection(db, marketEventsCollection(input.marketId)), {
+    direction: input.direction,
+    magnitudePct: input.magnitudePct,
+    executeAtMs,
+    source: 'manual',
+    actorUid: input.actorUid,
+    status: 'pending',
+    createdAtMs: Date.now(),
+    marketId: input.marketId,
+    marketSymbol: input.marketSymbol,
+  })
+  return executeAtMs
+}
+
+/** Admin: force an instant GAP UP/DOWN (executed immediately). */
+export async function gapMarketEvent(input: {
+  marketId: string
+  marketSymbol: string
+  direction: Direction
+  magnitudePct: number
+  actorUid: string
+}): Promise<number> {
+  const { db } = getFirebase()
+  const now = Date.now()
+  await addDoc(collection(db, marketEventsCollection(input.marketId)), {
+    direction: input.direction,
+    magnitudePct: input.magnitudePct,
+    executeAtMs: now,
+    source: 'gap',
+    actorUid: input.actorUid,
+    status: 'executed',
+    createdAtMs: now,
+    executedAtMs: now,
+    marketId: input.marketId,
+    marketSymbol: input.marketSymbol,
+  })
+  return now
+}
+
+/**
+ * Auto Mode: write the deciding gap with a DETERMINISTIC document id
+ * (`auto-{candleCloseMs}`), so two admin clients racing the same
+ * candle close cannot both fire — the transaction in the scheduler
+ * checks existence first; this helper is the plain write.
+ */
+export async function writeAutoModeEvent(input: {
+  marketId: string
+  marketSymbol: string
+  direction: Direction
+  magnitudePct: number
+  actorUid: string
+  upTotalUsd: number
+  downTotalUsd: number
+  thresholdUsd: number
+  candleCloseMs: number
+}): Promise<void> {
+  const { db } = getFirebase()
+  const now = Date.now()
+  await setDoc(
+    doc(db, marketEventsCollection(input.marketId), `auto-${input.candleCloseMs}`),
+    {
+      direction: input.direction,
+      magnitudePct: input.magnitudePct,
+      executeAtMs: now,
+      source: 'auto',
+      actorUid: input.actorUid,
+      status: 'executed',
+      createdAtMs: now,
+      executedAtMs: now,
+      marketId: input.marketId,
+      marketSymbol: input.marketSymbol,
+      upTotalUsd: input.upTotalUsd,
+      downTotalUsd: input.downTotalUsd,
+      thresholdUsd: input.thresholdUsd,
+      candleCloseMs: input.candleCloseMs,
+    },
+  )
+}
+
+/** Admin: cancel a pending event (the price engine ignores it). */
+export async function cancelMarketEvent(marketId: string, eventId: string): Promise<void> {
+  const { db } = getFirebase()
+  await updateDoc(doc(db, marketEventsCollection(marketId), eventId), {
+    status: 'cancelled',
+  })
+}
+
+/** Admin: delete an event document. */
+export async function deleteMarketEvent(marketId: string, eventId: string): Promise<void> {
+  const { db } = getFirebase()
+  await deleteDoc(doc(db, marketEventsCollection(marketId), eventId))
+}

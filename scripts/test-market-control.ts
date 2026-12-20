@@ -1,0 +1,263 @@
+/**
+ * Tests for src/services/marketControl.ts — run with:
+ *
+ *   npm run test:market-control
+ *
+ * Proves:
+ *   (a) market merge: built-ins keep their values, admin overrides
+ *       apply (payout/min/max/enabled), custom markets append with
+ *       slug ids, disabled markets stay listed but not tradable;
+ *   (b) settings validation: duplicate/built-in names and bad ranges
+ *       are rejected; decimals come from base-price magnitude;
+ *   (c) totals bucketing: expiry inside the current candle counts
+ *       (expiry exactly at the close belongs to that candle, exactly
+ *       at the start belonged to the previous one), stale/other-
+ *       market trades never count;
+ *   (d) Auto Mode decision: majority side loses (gap against it),
+ *       larger side must EXCEED the threshold, equal sides and
+ *       at/below threshold decide nothing;
+ *   (e) adjusted candles for a custom market: a 1m candle equals the
+ *       aggregation of its twelve adjusted 5s candles, GAP events
+ *       move the price, pending events do not.
+ *
+ * No test runner dependency — plain node (type stripping).
+ */
+import {
+  adjustedClosedCandle,
+  adjustedFiveSecondCandle,
+  adjustedPriceAtMs,
+  computeEventMultiplier,
+  decideAutoMode,
+  decimalsForBasePrice,
+  enabledMarkets,
+  marketIdForSymbol,
+  mergeMarkets,
+  normalizeMarketSettings,
+  totalsExpiringAtClose,
+  totalsForCandle,
+  validateMarketSettings,
+  type LiveTradeDoc,
+  type MarketSettings,
+} from '../src/services/marketControl.ts'
+import { aggregateCandles } from '../src/services/deterministicPrice.ts'
+import type { MarketEvent } from '../src/types/index.ts'
+
+let failures = 0
+let checks = 0
+function check(name: string, cond: boolean, detail = ''): void {
+  checks++
+  if (cond) console.log(`  ok   ${name}`)
+  else {
+    failures++
+    console.log(`  FAIL ${name}${detail ? ` — ${detail}` : ''}`)
+  }
+}
+function approx(a: number, b: number, eps = 1e-9): boolean {
+  return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * eps
+}
+
+console.log('market identity + decimals')
+check('NKB id stays nkb (existing events path)', marketIdForSymbol('NKB') === 'nkb')
+check('USD/BDT (OTC) slug', marketIdForSymbol('USD/BDT (OTC)') === 'usd-bdt-otc')
+check('GBP/USD slug', marketIdForSymbol('GBP/USD') === 'gbp-usd')
+check('decimals 122.5 -> 2', decimalsForBasePrice(122.5) === 2)
+check('decimals 1.2725 -> 4', decimalsForBasePrice(1.2725) === 4)
+check('decimals 17.248 -> 3', decimalsForBasePrice(17.248) === 3)
+check('decimals 0.3241 -> 5', decimalsForBasePrice(0.3241) === 5)
+
+console.log('merge markets')
+const settings: MarketSettings = {
+  customMarkets: [
+    {
+      id: 'gbp-usd',
+      symbol: 'GBP/USD',
+      payoutPercent: 91,
+      basePrice: 1.2725,
+      decimals: 4,
+      minTradeUsd: 0.4,
+      maxTradeUsd: 3000,
+      enabled: true,
+    },
+    {
+      id: 'xau-usd',
+      symbol: 'XAU/USD',
+      payoutPercent: 85,
+      basePrice: 2380,
+      decimals: 2,
+      minTradeUsd: 1,
+      maxTradeUsd: 5000,
+      enabled: false,
+    },
+  ],
+  overrides: {
+    nkb: { payoutPercent: 95, minTradeUsd: 10, maxTradeUsd: 50000 },
+    'eur-usd-otc': { enabled: false },
+  },
+  autoMode: { nkb: { enabled: true, thresholdUsd: 1000, gapPct: 0.2 } },
+}
+const markets = mergeMarkets(settings)
+check('3 built-ins + 2 customs', markets.length === 5)
+const nkb = markets.find((m) => m.symbol === 'NKB')
+check('NKB override payout/min/max', nkb?.payoutPercent === 95 && nkb?.minTradeUsd === 10 && nkb?.maxTradeUsd === 50000)
+check('NKB base price untouched', nkb?.basePrice === 100)
+const eur = markets.find((m) => m.symbol === 'EUR/USD (OTC)')
+check('EUR/USD disabled by override, still listed', eur?.enabled === false)
+const gbp = markets.find((m) => m.symbol === 'GBP/USD')
+check('custom market tradable shape', gbp?.custom === true && gbp?.id === 'gbp-usd' && gbp?.enabled === true)
+check(
+  'enabledMarkets hides disabled',
+  enabledMarkets(markets).map((m) => m.symbol).join(',') === 'USD/BDT (OTC),NKB,GBP/USD',
+)
+const defaults = mergeMarkets({ customMarkets: [], overrides: {}, autoMode: {} })
+check(
+  'no settings -> original 3 markets unchanged',
+  defaults.length === 3 &&
+    defaults[0].payoutPercent === 94 &&
+    defaults[1].payoutPercent === 92 &&
+    defaults[2].payoutPercent === 90 &&
+    defaults[2].minTradeUsd === 5 &&
+    defaults[2].maxTradeUsd === 25000,
+)
+
+console.log('normalize + validate')
+const normalized = normalizeMarketSettings({
+  customMarkets: [
+    { symbol: 'GBP/USD', payoutPercent: 91, basePrice: 1.2725, minTradeUsd: 0.4, maxTradeUsd: 3000 },
+    { symbol: 'NKB', payoutPercent: 90, basePrice: 100, minTradeUsd: 5, maxTradeUsd: 25000 },
+    { symbol: 'GBP/USD', payoutPercent: 80, basePrice: 1.3, minTradeUsd: 1, maxTradeUsd: 100 },
+    { symbol: 'BROKEN', payoutPercent: 'x', basePrice: -1, minTradeUsd: 0, maxTradeUsd: 0 },
+  ],
+  overrides: { nkb: { payoutPercent: 93 }, 'unknown-id': { payoutPercent: 50 } },
+  autoMode: { nkb: { enabled: true, thresholdUsd: 500, gapPct: 0.5 } },
+})
+check('normalize keeps 1 valid custom (dup/builtin/broken dropped)', normalized.customMarkets.length === 1)
+check('normalize keeps builtin override only', normalized.overrides.nkb?.payoutPercent === 93 && !('unknown-id' in normalized.overrides))
+check('normalize auto mode', normalized.autoMode.nkb?.thresholdUsd === 500)
+check('normalize garbage -> empty', normalizeMarketSettings('junk').customMarkets.length === 0)
+
+function throws(fn: () => void): boolean {
+  try {
+    fn()
+    return false
+  } catch {
+    return true
+  }
+}
+check(
+  'validate rejects built-in name reuse',
+  throws(() =>
+    validateMarketSettings({
+      customMarkets: [{ id: 'nkb', symbol: 'NKB', payoutPercent: 90, basePrice: 100, decimals: 2, minTradeUsd: 5, maxTradeUsd: 100, enabled: true }],
+      overrides: {},
+      autoMode: {},
+    }),
+  ),
+)
+check(
+  'validate rejects max < min',
+  throws(() =>
+    validateMarketSettings({
+      customMarkets: [{ id: 'a-b', symbol: 'A/B', payoutPercent: 90, basePrice: 10, decimals: 3, minTradeUsd: 100, maxTradeUsd: 50, enabled: true }],
+      overrides: {},
+      autoMode: {},
+    }),
+  ),
+)
+check(
+  'validate rejects auto threshold 0',
+  throws(() =>
+    validateMarketSettings({
+      customMarkets: [],
+      overrides: {},
+      autoMode: { nkb: { enabled: true, thresholdUsd: 0, gapPct: 0.2 } },
+    }),
+  ),
+)
+
+console.log('live totals bucketing')
+// Current 1m candle: [T, T+60s). now = T+20s.
+const T = 1_767_000_000_000
+const now = T + 20_000
+function trade(partial: Partial<LiveTradeDoc> & { id: string }): LiveTradeDoc {
+  return {
+    uid: 'u1',
+    marketId: 'nkb',
+    symbol: 'NKB',
+    direction: 'UP',
+    amountUsd: 100,
+    entryPrice: 100,
+    expiryMs: T + 60_000,
+    createdAtMs: T,
+    ...partial,
+  }
+}
+const trades: LiveTradeDoc[] = [
+  trade({ id: 'a', direction: 'UP', amountUsd: 1000, expiryMs: T + 60_000 }), // at close: counts
+  trade({ id: 'b', direction: 'UP', amountUsd: 250, expiryMs: T + 45_000 }), // inside: counts
+  trade({ id: 'c', direction: 'DOWN', amountUsd: 300, expiryMs: T + 60_000 }),
+  trade({ id: 'd', direction: 'DOWN', amountUsd: 999, expiryMs: T }), // at start: previous candle
+  trade({ id: 'e', direction: 'UP', amountUsd: 999, expiryMs: T + 120_000 }), // next candle
+  trade({ id: 'f', direction: 'UP', amountUsd: 999, expiryMs: T + 10_000 }), // stale (past)
+  trade({ id: 'g', direction: 'DOWN', amountUsd: 999, marketId: 'gbp-usd', expiryMs: T + 60_000 }), // other market
+]
+const totals = totalsForCandle(trades, 'nkb', T, 60, now)
+check('UP total $1,250 (close + inside)', totals.upUsd === 1250 && totals.upCount === 2, JSON.stringify(totals))
+check('DOWN total $300', totals.downUsd === 300 && totals.downCount === 1)
+const totals5m = totalsForCandle(trades, 'nkb', T, 300, now)
+check('5m candle also includes next-minute expiry', totals5m.upUsd === 2249)
+const atClose = totalsExpiringAtClose(trades, 'nkb', T + 60_000, now)
+check('expiring-at-close totals (auto input)', atClose.upUsd === 1000 && atClose.downUsd === 300)
+
+console.log('auto mode decision')
+const upMajority = decideAutoMode({ upUsd: 1250, downUsd: 300 }, 1000)
+check('UP majority over threshold -> GAP DOWN', upMajority?.gapDirection === 'DOWN' && upMajority?.majorityDirection === 'UP')
+const downMajority = decideAutoMode({ upUsd: 100, downUsd: 2000 }, 1000)
+check('DOWN majority over threshold -> GAP UP', downMajority?.gapDirection === 'UP' && downMajority?.majorityDirection === 'DOWN')
+check('larger == threshold -> no fire (must exceed)', decideAutoMode({ upUsd: 1000, downUsd: 10 }, 1000) === null)
+check('larger below threshold -> no fire', decideAutoMode({ upUsd: 999, downUsd: 10 }, 1000) === null)
+check('equal sides -> no fire', decideAutoMode({ upUsd: 5000, downUsd: 5000 }, 100) === null)
+check('no trades -> no fire', decideAutoMode({ upUsd: 0, downUsd: 0 }, 100) === null)
+check('small threshold $100 fires', decideAutoMode({ upUsd: 101, downUsd: 0 }, 100)?.gapDirection === 'DOWN')
+
+console.log('adjusted candles (custom market + GAP)')
+function ev(partial: Partial<MarketEvent> & { id: string }): MarketEvent {
+  return {
+    direction: 'UP',
+    magnitudePct: 2,
+    executeAtMs: T + 30_000,
+    source: 'gap',
+    actorUid: 'admin-1',
+    status: 'executed',
+    createdAtMs: T,
+    marketId: 'gbp-usd',
+    ...partial,
+  }
+}
+const events = [ev({ id: 'g1' })]
+check('gap multiplier 1.02 after executeAt', approx(computeEventMultiplier(events, T + 30_000), 1.02))
+check('no multiplier before executeAt', computeEventMultiplier(events, T + 29_999) === 1)
+check(
+  'pending event never moves price',
+  computeEventMultiplier([ev({ id: 'p1', status: 'pending', executeAtMs: T })], T + 60_000) === 1,
+)
+const bucketStartSec = T / 1000
+const oneMinute = adjustedClosedCandle('GBP/USD', 1.2725, events, bucketStartSec, 60)
+const fiveSecParts = Array.from({ length: 12 }, (_, i) =>
+  adjustedFiveSecondCandle('GBP/USD', 1.2725, events, bucketStartSec / 5 + i),
+)
+const aggregated = aggregateCandles(fiveSecParts)
+check(
+  '1m adjusted candle == aggregation of twelve 5s candles',
+  aggregated !== null &&
+    approx(oneMinute.open, aggregated.open) &&
+    approx(oneMinute.close, aggregated.close) &&
+    approx(oneMinute.high, aggregated.high) &&
+    approx(oneMinute.low, aggregated.low),
+  `${JSON.stringify(oneMinute)} vs ${JSON.stringify(aggregated)}`,
+)
+const priceBefore = adjustedPriceAtMs('GBP/USD', 1.2725, events, T + 29_000)
+const priceAfter = adjustedPriceAtMs('GBP/USD', 1.2725, events, T + 31_000)
+check('gap jumps price up ~2%', priceAfter > priceBefore * 1.015, `${priceBefore} -> ${priceAfter}`)
+
+console.log(`\n${checks - failures}/${checks} checks passed`)
+if (failures > 0) process.exitCode = 1
