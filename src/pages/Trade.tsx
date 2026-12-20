@@ -55,7 +55,7 @@
  *   across devices. Trading requires a signed-in Firebase account —
  *   the engine runs under the user's real uid, never a shared demo id.
  */
-import { Fragment, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import {
   AreaSeries,
   BarSeries,
@@ -154,6 +154,11 @@ import {
   type ChartType,
 } from '../services/otcPairs'
 import { TradeEngine, realBlockedMessage, type SettledTrade, type TradeSnapshot } from '../services/TradeEngine'
+import {
+  computeRealTradeStats,
+  leaderboardDisplayName,
+  syncOwnLeaderboardEntry,
+} from '../services/leaderboard'
 import { FirestoreAccountPersistence, seedTradingAccountMirrorIfNeeded } from '../services/firestoreAccount'
 import { useAuth } from '../context/AuthContext'
 import { nextAmountDown, nextAmountUp, percentAmount } from '../services/amountStep'
@@ -615,7 +620,7 @@ export default function Trade({
   /** OTC pair to open pre-selected (e.g. from the Home page OTC list). */
   initialPair?: OtcPair
 }) {
-  const { user, profile, signOut } = useAuth()
+  const { user, profile, isLocalGuest, signOut } = useAuth()
   /**
    * The engine runs under the signed-in user's uid with
    * Firestore-backed persistence. AuthContext provides an immediate
@@ -1162,6 +1167,28 @@ export default function Trade({
     if (!profile) return
     engine.syncRealBalanceFromProfile(profile.realBalanceUsd ?? 0)
   }, [engine, profile])
+
+  // Live-account leaderboard: keep this user's own `leaderboard/{uid}`
+  // doc in sync with their settled LIVE trades (NIrob's rule: top 20
+  // by live profit; a live loss is visible only to its owner; demo
+  // results never count — see src/services/leaderboard.ts). Runs on
+  // load (first snapshot with history) and after every real trade
+  // settles (history changes); the key dedupes repeat writes. Local
+  // guests have no Firebase session, so they never write a doc.
+  const ownRealStats = useMemo(
+    () => computeRealTradeStats(snapshot?.history ?? []),
+    [snapshot],
+  )
+  const leaderboardSyncKeyRef = useRef('')
+  useEffect(() => {
+    if (!user || isLocalGuest || !snapshot) return
+    if (ownRealStats.realTradeCount <= 0) return
+    const name = leaderboardDisplayName(profile?.displayName, profile?.isAnonymous)
+    const key = `${user.uid}|${name}|${ownRealStats.realProfitUsd}|${ownRealStats.realTradeCount}`
+    if (leaderboardSyncKeyRef.current === key) return
+    leaderboardSyncKeyRef.current = key
+    void syncOwnLeaderboardEntry(user.uid, name, ownRealStats)
+  }, [user, isLocalGuest, profile, snapshot, ownRealStats])
 
   // Subscribe to the engine so balance / positions / history re-render.
   useEffect(() => engine.subscribe(() => void refresh()), [engine])
@@ -5041,13 +5068,8 @@ export default function Trade({
       )}
       {panel === 'leaderboard' && (
         <LeaderboardModal
-          userPnlUsd={snapshot?.totalPnlUsd ?? 0}
-          userTrades={snapshot?.totalTrades ?? 0}
-          userWinRate={
-            snapshot && snapshot.totalTrades > 0
-              ? Math.round((snapshot.wins / snapshot.totalTrades) * 100)
-              : null
-          }
+          uid={isLocalGuest ? null : (user?.uid ?? null)}
+          ownStats={ownRealStats}
           onClose={() => setPanel(null)}
         />
       )}

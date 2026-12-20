@@ -7,13 +7,14 @@
  *   button that opens the same options.
  * - Trade History is NOT rendered inline below the Trade view any more —
  *   it opens as a modal from the sidebar or the trade panel.
- * - Support / Account / Leaderboard open as modals. All data shown here
- *   is practice data: the leaderboard ranks simulated traders, and the
- *   account panel shows the signed-in Firebase user's real profile
- *   (name, email, account id) with the practice balance. No real money,
- *   no real traders.
+ * - Support / Account / Leaderboard open as modals. The leaderboard
+ *   is LIVE-account only (top 20 by net live profit; a live loss is
+ *   visible only to its owner; demo results never show; no fake
+ *   people — see `src/services/leaderboard.ts`). The account panel
+ *   shows the signed-in Firebase user's real profile (name, email,
+ *   account id) with the practice balance.
  */
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   CandlestickChart,
   ChevronRight,
@@ -33,6 +34,12 @@ import {
   X,
 } from 'lucide-react'
 import { OTC_PAIRS } from '../services/otcPairs'
+import {
+  fetchOwnLeaderboardEntry,
+  fetchTopLeaderboard,
+  type LeaderboardEntry,
+  type RealTradeStats,
+} from '../services/leaderboard'
 import PairBadges from './PairBadges'
 import DemoBalanceInlineEditor from './DemoBalanceInlineEditor'
 import type { AccountMode, OtcPair, TradeRecord } from '../types'
@@ -877,122 +884,180 @@ export function AccountModal({
 }
 
 /* ------------------------------------------------------------------ */
-/* Leaderboard modal — demo ranking by profit / loss                   */
+/* Leaderboard modal — LIVE account only, top 20 by profit             */
 /* ------------------------------------------------------------------ */
 
-interface DemoTrader {
-  name: string
-  pnlUsd: number
-  trades: number
-  winRate: number
-}
-
-/** Fixed demo leaderboard rows — simulated demo traders, clearly labelled. */
-const DEMO_TRADERS: DemoTrader[] = [
-  { name: 'Rahim_Trader', pnlUsd: 1248.4, trades: 46, winRate: 63 },
-  { name: 'FX_Hunter_BD', pnlUsd: 986.2, trades: 39, winRate: 58 },
-  { name: 'CryptoQueen', pnlUsd: 742.1, trades: 51, winRate: 55 },
-  { name: 'DhakaBull', pnlUsd: 388.75, trades: 28, winRate: 52 },
-  { name: 'SilentWolf', pnlUsd: 120.0, trades: 33, winRate: 49 },
-  { name: 'PipMaster', pnlUsd: -86.4, trades: 24, winRate: 44 },
-  { name: 'Newbie_99', pnlUsd: -214.9, trades: 19, winRate: 37 },
-]
-
+/**
+ * NIrob's leaderboard rule (2026-12-20): only people who trade with a
+ * LIVE (Real) account appear; the board shows the top 20 by net live
+ * profit; a live loss is visible only to the trader who made it
+ * (losers never appear to others — enforced by the query filter and
+ * by firestore.rules); demo profit/loss never shows; no fake people.
+ * The signed-in user always sees their own standing: highlighted in
+ * the top 20 when they are in it, otherwise as a pinned "You" row
+ * below the board. Data comes from `leaderboard/{uid}` docs (see
+ * `src/services/leaderboard.ts`); until the updated firestore.rules
+ * are deployed the reads are denied and the empty state shows.
+ */
 export function LeaderboardModal({
-  userPnlUsd,
-  userTrades,
-  userWinRate,
+  uid,
+  ownStats,
   onClose,
 }: {
-  userPnlUsd: number
-  userTrades: number
-  userWinRate: number | null
+  /** Signed-in Firebase uid, or null for a local guest (no doc to read). */
+  uid: string | null
+  /** Own live stats computed from local history (fallback standing). */
+  ownStats: RealTradeStats | null
   onClose: () => void
 }) {
-  const rows = useMemo(() => {
-    const all: DemoTrader[] = [
-      ...DEMO_TRADERS,
-      { name: 'You (Trader)', pnlUsd: userPnlUsd, trades: userTrades, winRate: userWinRate ?? 0 },
-    ]
-    return [...all].sort((a, b) => b.pnlUsd - a.pnlUsd)
-  }, [userPnlUsd, userTrades, userWinRate])
+  const [loading, setLoading] = useState(true)
+  const [top, setTop] = useState<LeaderboardEntry[]>([])
+  const [ownDoc, setOwnDoc] = useState<LeaderboardEntry | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const [topRows, own] = await Promise.all([
+        fetchTopLeaderboard(20),
+        uid ? fetchOwnLeaderboardEntry(uid) : Promise.resolve(null),
+      ])
+      if (cancelled) return
+      setTop(topRows)
+      setOwnDoc(own)
+      setLoading(false)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [uid])
+
+  // Own standing: the Firestore doc when readable (it follows the
+  // user across devices), else the locally computed live stats, so
+  // the user sees their own profit/loss even before the rules deploy.
+  const own: LeaderboardEntry | null =
+    ownDoc ??
+    (ownStats && ownStats.realTradeCount > 0
+      ? {
+          uid: uid ?? '',
+          displayName: 'You',
+          realProfitUsd: ownStats.realProfitUsd,
+          realTradeCount: ownStats.realTradeCount,
+        }
+      : null)
+  const ownInTop = uid !== null && top.some((row) => row.uid === uid)
+  const showPinnedOwn = own !== null && !ownInTop
+
+  const profitText = (value: number) => (value > 0 ? `+${formatUsd(value)}` : formatUsd(value))
+  const tradesText = (count: number) => `${count} live ${count === 1 ? 'trade' : 'trades'}`
+  const youPill = (
+    <span className="ml-1.5 rounded-full bg-accent/20 px-1.5 py-0.5 align-middle text-[10px] font-bold text-accent">
+      You
+    </span>
+  )
 
   return (
     <Modal title="Leaderboard" onClose={onClose} wide>
       <p className="mb-4 text-sm text-slate-400">
-        Practice leaderboard — simulated traders and practice profit/loss only. Your own row is
-        computed from your trade history.
+        Top 20 live traders by profit. Only Live account results count — Demo profit and loss are
+        never shown here, and a live loss is visible only to the trader who made it.
       </p>
-      {/* Mobile: one card per trader — no horizontal scrolling. */}
-      <ul className="space-y-2.5 sm:hidden">
-        {rows.map((row, i) => {
-          const isYou = row.name.startsWith('You ')
-          return (
-            <li
-              key={row.name}
-              className={`rounded-xl border px-3.5 py-3 ${
-                isYou ? 'border-accent/50 bg-accent/10' : 'border-white/10 bg-ink-850'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <p className="min-w-0 truncate text-sm font-bold text-white">
-                  <span className="mr-1.5 font-mono text-slate-400">#{i + 1}</span>
-                  {row.name}
-                </p>
-                <span
-                  className={`shrink-0 font-mono text-sm font-bold whitespace-nowrap ${
-                    row.pnlUsd >= 0 ? 'text-up' : 'text-down'
+      {loading ? (
+        <p className="py-6 text-center text-sm text-slate-400">Loading leaderboard…</p>
+      ) : top.length === 0 ? (
+        own === null && (
+          <p className="py-6 text-center text-sm text-slate-400">No live traders yet.</p>
+        )
+      ) : (
+        <>
+          {/* Mobile: one card per trader — no horizontal scrolling. */}
+          <ul className="space-y-2.5 sm:hidden">
+            {top.map((row, i) => {
+              const isYou = uid !== null && row.uid === uid
+              return (
+                <li
+                  key={row.uid}
+                  className={`rounded-xl border px-3.5 py-3 ${
+                    isYou ? 'border-accent/50 bg-accent/10' : 'border-white/10 bg-ink-850'
                   }`}
                 >
-                  {row.pnlUsd >= 0 ? '+' : ''}
-                  {formatUsd(row.pnlUsd)}
-                </span>
-              </div>
-              <p className="mt-1 text-xs text-slate-400">
-                {row.trades} trades · Win rate {row.trades > 0 ? `${row.winRate}%` : '—'}
-              </p>
-            </li>
-          )
-        })}
-      </ul>
-      {/* Tablet/desktop: full table. */}
-      <div className="hidden overflow-x-auto sm:block">
-        <table className="w-full min-w-[520px] text-left text-sm">
-          <thead>
-            <tr className="border-b border-white/10 text-xs tracking-wider text-slate-500 uppercase">
-              <th className="py-2 pr-3 font-semibold">Rank</th>
-              <th className="py-2 pr-3 font-semibold">Trader</th>
-              <th className="py-2 pr-3 font-semibold">Trades</th>
-              <th className="py-2 pr-3 font-semibold">Win rate</th>
-              <th className="py-2 font-semibold">Profit / Loss</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, i) => {
-              const isYou = row.name.startsWith('You ')
-              return (
-                <tr
-                  key={row.name}
-                  className={`border-b border-white/5 ${isYou ? 'bg-accent/10 text-white' : 'text-slate-300'}`}
-                >
-                  <td className="py-2.5 pr-3 font-mono font-bold whitespace-nowrap text-white">#{i + 1}</td>
-                  <td className="py-2.5 pr-3 font-semibold whitespace-nowrap text-white">{row.name}</td>
-                  <td className="py-2.5 pr-3 font-mono">{row.trades}</td>
-                  <td className="py-2.5 pr-3 font-mono">
-                    {row.trades > 0 ? `${row.winRate}%` : '—'}
-                  </td>
-                  <td
-                    className={`py-2.5 font-mono font-bold whitespace-nowrap ${row.pnlUsd >= 0 ? 'text-up' : 'text-down'}`}
-                  >
-                    {row.pnlUsd >= 0 ? '+' : ''}
-                    {formatUsd(row.pnlUsd)}
-                  </td>
-                </tr>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="min-w-0 truncate text-sm font-bold text-white">
+                      <span className="mr-1.5 font-mono text-slate-400">#{i + 1}</span>
+                      {row.displayName}
+                      {isYou && youPill}
+                    </p>
+                    <span className="shrink-0 font-mono text-sm font-bold whitespace-nowrap text-up">
+                      {profitText(row.realProfitUsd)}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">{tradesText(row.realTradeCount)}</p>
+                </li>
               )
             })}
-          </tbody>
-        </table>
-      </div>
+          </ul>
+          {/* Tablet/desktop: full table. */}
+          <div className="hidden overflow-x-auto sm:block">
+            <table className="w-full min-w-[520px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-white/10 text-xs tracking-wider text-slate-500 uppercase">
+                  <th className="py-2 pr-3 font-semibold">Rank</th>
+                  <th className="py-2 pr-3 font-semibold">Trader</th>
+                  <th className="py-2 pr-3 font-semibold">Live trades</th>
+                  <th className="py-2 font-semibold">Profit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {top.map((row, i) => {
+                  const isYou = uid !== null && row.uid === uid
+                  return (
+                    <tr
+                      key={row.uid}
+                      className={`border-b border-white/5 ${isYou ? 'bg-accent/10 text-white' : 'text-slate-300'}`}
+                    >
+                      <td className="py-2.5 pr-3 font-mono font-bold whitespace-nowrap text-white">
+                        #{i + 1}
+                      </td>
+                      <td className="py-2.5 pr-3 font-semibold whitespace-nowrap text-white">
+                        {row.displayName}
+                        {isYou && youPill}
+                      </td>
+                      <td className="py-2.5 pr-3 font-mono">{row.realTradeCount}</td>
+                      <td className="py-2.5 font-mono font-bold whitespace-nowrap text-up">
+                        {profitText(row.realProfitUsd)}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {/* Own standing below the board (outside the top 20, or in
+          loss — a loss is visible only here, only to its owner). */}
+      {!loading && showPinnedOwn && own && (
+        <div className="mt-4 rounded-xl border border-accent/50 bg-accent/10 px-3.5 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-bold text-white">You</p>
+            <span
+              className={`shrink-0 font-mono text-sm font-bold whitespace-nowrap ${
+                own.realProfitUsd >= 0 ? 'text-up' : 'text-down'
+              }`}
+            >
+              {profitText(own.realProfitUsd)}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            {tradesText(own.realTradeCount)}
+            {own.realProfitUsd > 0 ? ' · Not in the top 20 yet' : ' · Only you can see this'}
+          </p>
+        </div>
+      )}
+      {!loading && own === null && (
+        <p className="mt-4 text-center text-sm text-slate-400">
+          Trade with your Live account to appear on the leaderboard.
+        </p>
+      )}
     </Modal>
   )
 }

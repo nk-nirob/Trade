@@ -45,6 +45,8 @@ rules_version = '2';
 //  markets/config                — market configuration
 //  settings/branding             — site logo override (logoUrl); admin-write, signed-in read
 //  settings/indicators           — chart indicator list (admin-managed); admin-write, signed-in read
+//  leaderboard/{uid}             — live-account leaderboard entry; owner-write,
+//                                  others read only when realProfitUsd > 0
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -199,6 +201,35 @@ service cloud.firestore {
         && d.keys().hasAll(['eventId', 'direction', 'magnitudePct', 'executeAtMs', 'executedAtMs', 'claimedBy']);
     }
 
+    // ---- Live-account leaderboard ---------------------------------
+    // NIrob's rule (2026-12-20): the leaderboard shows ONLY live
+    // (Real) account traders, top 20 by net live profit; a live loss
+    // is visible ONLY to the trader who made it; demo results never
+    // count; no fake people. Each client maintains only its own
+    // `leaderboard/{uid}` doc (see `src/services/leaderboard.ts`).
+    // Shape: exactly {uid, displayName, realProfitUsd,
+    // realTradeCount, updatedAt} with sane bounds. The read rule
+    // below is what enforces loser privacy server-side: another user
+    // may read a doc only when its profit is positive (the top-20
+    // query's `where('realProfitUsd', '>', 0)` filter is what makes
+    // that query pass these rules); the owner may always read their
+    // own doc, profit or loss.
+    function validLeaderboardDoc(uid) {
+      let d = request.resource.data;
+      return d.uid == uid
+        && d.keys().hasOnly(['uid', 'displayName', 'realProfitUsd', 'realTradeCount', 'updatedAt'])
+        && d.displayName is string
+        && d.displayName.size() > 0
+        && d.displayName.size() <= 60
+        && d.realProfitUsd is number
+        && d.realProfitUsd >= -1000000
+        && d.realProfitUsd <= 1000000
+        && d.realTradeCount is int
+        && d.realTradeCount >= 0
+        && d.realTradeCount <= 1000000
+        && d.updatedAt is timestamp;
+    }
+
     // ---- User documents -------------------------------------------
 
     match /users/{uid} {
@@ -300,6 +331,17 @@ service cloud.firestore {
     match /settings/indicators {
       allow read: if isSignedIn();
       allow write: if isAdmin();
+    }
+
+    // ---- Live-account leaderboard ---------------------------------
+    // Owner writes their own entry; the owner may always read it
+    // (profit or loss — a loss is visible only to its owner). Any
+    // other signed-in user may read an entry ONLY when its live
+    // profit is positive, so losers never appear to anyone else.
+    match /leaderboard/{uid} {
+      allow read: if isSignedIn() && (resource.data.realProfitUsd > 0 || isOwner(uid));
+      allow create, update: if isOwner(uid) && validLeaderboardDoc(uid);
+      allow delete: if false;
     }
 
     // Everything else denied by default.
