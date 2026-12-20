@@ -24,6 +24,7 @@ import {
   candleDirectionMove,
   computeEventMultiplier,
   marketIdOf,
+  parseAutoEventId,
   parseCandleDirectiveEventId,
   runningCandleBucket,
   type MarketSettings,
@@ -64,7 +65,10 @@ function sourceLabel(event: MarketEvent): string {
   if (event.id.startsWith('candle-hold-')) return 'CANDLE HOLD'
   if (parseCandleDirectiveEventId(event.id) !== null) return `CANDLE ${event.direction}`
   if (event.source === 'gap') return 'GAP'
-  if (event.source === 'auto') return 'AUTO'
+  if (event.source === 'auto') {
+    const auto = parseAutoEventId(event.id)
+    return auto ? `AUTO ${timeframeLabel(auto.timeframeSeconds)}` : 'AUTO'
+  }
   return 'scheduled'
 }
 
@@ -441,10 +445,12 @@ export default function CandleControls() {
           </button>
         </div>
         <p className="mt-1 text-xs text-slate-400">
-          At each 1-minute candle close, if one side&apos;s live total exceeds the
-          threshold, that side loses and the smaller side wins. Set the threshold
-          to any dollar amount (for example 100 or 1000). An admin must be signed
-          in online near the close for Auto Mode to fire.
+          Auto Mode decides every timeframe candle close (5s to 1d): if one
+          side&apos;s live total expiring at that close exceeds the threshold,
+          that side loses and the smaller side wins — unless you manually set
+          that candle UP or DOWN, which always wins. Set the threshold to any
+          dollar amount (for example 100 or 1000). An admin must be signed in
+          online near the close for Auto Mode to fire.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-3 sm:max-w-md">
           <div>
@@ -780,6 +786,12 @@ export default function CandleControls() {
                       {timeframeLabel(parseCandleDirectiveEventId(event.id)!.timeframeSeconds)}{' '}
                       candle, closes{' '}
                       {formatTime(parseCandleDirectiveEventId(event.id)!.candleCloseMs)}
+                    </span>
+                  )}
+                  {event.source === 'auto' && parseAutoEventId(event.id) !== null && (
+                    <span className="text-xs text-slate-400">
+                      {timeframeLabel(parseAutoEventId(event.id)!.timeframeSeconds)} candle,
+                      closes {formatTime(parseAutoEventId(event.id)!.candleCloseMs)}
                     </span>
                   )}
                   {event.source === 'auto' &&

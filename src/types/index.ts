@@ -90,7 +90,7 @@ export interface NkbEvent {
   downTotalUsd?: number
   /** Auto Mode only: the threshold ($) that was exceeded. */
   thresholdUsd?: number
-  /** Auto Mode only: the 1-minute candle close the move targeted. */
+  /** Candle close the move targeted (Auto Mode / running-candle). */
   candleCloseMs?: number
 }
 

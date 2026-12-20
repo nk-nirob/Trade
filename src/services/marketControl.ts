@@ -18,7 +18,7 @@
  * `deterministicPrice` — a 1m candle is its twelve 5s candles.
  */
 import type { Direction, MarketEvent, OtcPair } from '../types'
-import { OTC_PAIRS } from './otcPairs'
+import { CHART_TIMEFRAMES, OTC_PAIRS } from './otcPairs'
 import {
   KNOT_SECONDS,
   knotLogPrice,
@@ -963,6 +963,165 @@ export function latestCandleDirectives(
     }
   }
   return [...byKey.values()].sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+}
+
+/* ------------------------------------------------------------------ */
+/* Auto Mode across every timeframe (manual directive wins)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * NIrob's rule (2026-12-20): "At whichever timeframe I give UP or
+ * DOWN, only that timeframe's candle becomes UP or DOWN; the rest
+ * stay on the auto system — whichever side has more dollar trades,
+ * that side loses."
+ *
+ * Local-time trades expire on the selected chart timeframe's candle
+ * close, so Auto Mode decides EVERY timeframe's candle close, not
+ * just 1m. Timeframe closes coincide (a minute mark is also a
+ * 5s/10s/15s/30s close) and every trade expiring at one timestamp
+ * settles on the same price, so the decision is made ONCE per
+ * (market, close timestamp) from the combined totals expiring
+ * there — never stacked per timeframe. The event id encodes the
+ * largest timeframe closing at that timestamp for history:
+ *   auto-{timeframeSeconds}-{candleCloseMs}
+ * The 1m close keeps its legacy id `auto-{candleCloseMs}` so a
+ * deploy straddling a close can never double-fire. Source stays
+ * 'auto' with the existing fields — no firestore.rules change.
+ *
+ * MANUAL WINS: if NIrob directed any timeframe's candle closing at
+ * timestamp T (running-candle UP/DOWN tap), Auto Mode is suppressed
+ * for that market at T — one price series cannot close two ways at
+ * the same instant, and his tap (plus its hold correction) decides.
+ */
+
+/** Every timeframe Auto Mode decides (the chart timeframe list). */
+export const AUTO_TIMEFRAME_SECONDS: readonly number[] = CHART_TIMEFRAMES.map(
+  (t) => t.seconds,
+)
+
+/**
+ * Decision window before a close: late enough that totals are final
+ * (local-time entry cutoffs are >= 2.5s even on the 5s candle),
+ * early enough for the gap to reach clients before settlement.
+ * Fits inside the shortest (5s) candle cycle; the scheduler sweeps
+ * every 200ms so the window is never missed.
+ */
+export const AUTO_DECISION_WINDOW_MS = { startMs: 2200, endMs: 1000 } as const
+
+/** True when `nowMs` is inside the auto decision window for a close. */
+export function isAutoDecisionWindow(nowMs: number, candleCloseMs: number): boolean {
+  const msToClose = candleCloseMs - nowMs
+  return msToClose <= AUTO_DECISION_WINDOW_MS.startMs && msToClose >= AUTO_DECISION_WINDOW_MS.endMs
+}
+
+/**
+ * Next candle-close timestamp Auto Mode must consider: every
+ * timeframe close is a 5s local-clock boundary, so the next 5s
+ * boundary is the next possible decision point.
+ */
+export function nextAutoCloseMs(nowMs: number): number {
+  return runningCandleBucket(nowMs, AUTO_TIMEFRAME_SECONDS[0]).closeMs
+}
+
+/**
+ * Largest timeframe whose candle closes exactly at `candleCloseMs`
+ * (e.g. an hour mark -> 3600, a plain 5m mark -> 300). Falls back to
+ * the smallest timeframe for a non-boundary timestamp.
+ */
+export function largestTimeframeClosingAt(candleCloseMs: number): number {
+  let largest = AUTO_TIMEFRAME_SECONDS[0]
+  for (const tf of AUTO_TIMEFRAME_SECONDS) {
+    if (runningCandleBucket(candleCloseMs - 1, tf).closeMs === candleCloseMs) {
+      largest = tf
+    }
+  }
+  return largest
+}
+
+/** Deterministic Auto Mode event id (legacy form kept for 1m). */
+export function buildAutoEventId(timeframeSeconds: number, candleCloseMs: number): string {
+  return timeframeSeconds === LOCAL_TIME_CANDLE_SECONDS
+    ? `auto-${candleCloseMs}`
+    : `auto-${timeframeSeconds}-${candleCloseMs}`
+}
+
+const AUTO_EVENT_ID_RE = /^auto-(\d+)(?:-(\d+))?$/
+
+/** Parse an Auto Mode event id; legacy `auto-{close}` means 1m. */
+export function parseAutoEventId(
+  eventId: string,
+): { timeframeSeconds: number; candleCloseMs: number } | null {
+  const match = AUTO_EVENT_ID_RE.exec(eventId)
+  if (!match) return null
+  if (match[2] === undefined) {
+    const candleCloseMs = Number(match[1])
+    return candleCloseMs > 0
+      ? { timeframeSeconds: LOCAL_TIME_CANDLE_SECONDS, candleCloseMs }
+      : null
+  }
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  if (!AUTO_TIMEFRAME_SECONDS.includes(timeframeSeconds) || candleCloseMs <= 0) return null
+  return { timeframeSeconds, candleCloseMs }
+}
+
+/**
+ * True when a manual running-candle directive exists for a candle
+ * of this market closing at `candleCloseMs` (any timeframe) — Auto
+ * Mode must then stay silent at that timestamp.
+ */
+export function hasManualDirectiveAtClose(
+  events: readonly MarketEvent[],
+  marketId: string,
+  candleCloseMs: number,
+  nowMs: number,
+): boolean {
+  return latestCandleDirectives(events, marketId, nowMs).some(
+    (d) => d.candleCloseMs === candleCloseMs,
+  )
+}
+
+export interface AutoCloseDecision {
+  decision: AutoModeDecision
+  /** Largest timeframe closing at this timestamp (history label). */
+  timeframeSeconds: number
+  candleCloseMs: number
+}
+
+/**
+ * Full Auto Mode decision for one close timestamp: null when a
+ * manual directive owns the close, when no live trades expire there,
+ * or when the larger side does not exceed the threshold. Otherwise
+ * the majority-loses decision for the combined totals expiring at
+ * that exact close.
+ */
+export function decideAutoForClose(input: {
+  trades: readonly LiveTradeDoc[]
+  events: readonly MarketEvent[]
+  marketId: string
+  candleCloseMs: number
+  nowMs: number
+  thresholdUsd: number
+}): AutoCloseDecision | null {
+  if (
+    hasManualDirectiveAtClose(input.events, input.marketId, input.candleCloseMs, input.nowMs)
+  ) {
+    return null
+  }
+  const totals = totalsExpiringAtClose(
+    input.trades,
+    input.marketId,
+    input.candleCloseMs,
+    input.nowMs,
+  )
+  if (totals.upCount + totals.downCount === 0) return null
+  const decision = decideAutoMode(totals, input.thresholdUsd)
+  if (decision === null) return null
+  return {
+    decision,
+    timeframeSeconds: largestTimeframeClosingAt(input.candleCloseMs),
+    candleCloseMs: input.candleCloseMs,
+  }
 }
 
 /* ------------------------------------------------------------------ */

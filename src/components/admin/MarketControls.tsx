@@ -7,8 +7,10 @@
  *   included; disabled = hidden from the picker, open trades still
  *   settle). Custom markets can also be deleted; built-ins cannot.
  * - Per-market Auto Mode: toggle + dollar threshold + deciding gap %.
- *   When the larger side's live total at a 1-minute candle close
- *   exceeds the threshold, that side loses (gap against it).
+ *   At every timeframe candle close (5s-1d), when the larger side's
+ *   live total expiring there exceeds the threshold, that side loses
+ *   (gap against it) — unless a manual UP/DOWN directive owns that
+ *   close, which always wins.
  *
  * Everything is stored in Firestore `settings/markets` (admin-write,
  * signed-in read). Until the updated rules are published, saving
@@ -438,8 +440,10 @@ export default function MarketControls() {
                   </button>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  At each 1-minute candle close, if one side&apos;s live total exceeds the
-                  threshold, that side loses and the smaller side wins.
+                  Auto Mode decides every timeframe candle close (5s to 1d) by
+                  majority dollars: the side with more live dollars expiring at
+                  that close loses — unless you manually set that candle UP or
+                  DOWN, which always wins.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">
                   <div>

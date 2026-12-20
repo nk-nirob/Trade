@@ -23,7 +23,15 @@
  * No test runner dependency — plain node (type stripping).
  */
 import {
+  AUTO_TIMEFRAME_SECONDS,
   LOCAL_TIME_CANDLE_SECONDS,
+  buildAutoEventId,
+  decideAutoForClose,
+  hasManualDirectiveAtClose,
+  isAutoDecisionWindow,
+  largestTimeframeClosingAt,
+  nextAutoCloseMs,
+  parseAutoEventId,
   adjustedClosedCandle,
   adjustedFiveSecondCandle,
   adjustedPriceAtMs,
@@ -331,6 +339,59 @@ check(
   '30s rule: trade placed at 14:25:45 expires 14:27:00',
   planLocalTrade(at(14, 25, 45), 60).expiresAtMs === at(14, 27, 0),
 )
+
+
+console.log('auto mode every timeframe + manual wins')
+// All 15 chart timeframes are auto-decided.
+check('auto covers all 15 timeframes', AUTO_TIMEFRAME_SECONDS.length === 15 && AUTO_TIMEFRAME_SECONDS[0] === 5 && AUTO_TIMEFRAME_SECONDS[14] === 86400)
+// Coincident closes label by the largest timeframe closing there.
+check('14:25:35 close is a 5s candle', largestTimeframeClosingAt(at(14, 25, 35)) === 5)
+check('14:25:30 close is a 30s candle', largestTimeframeClosingAt(at(14, 25, 30)) === 30)
+check('14:26:00 close is a 2m candle (even minute)', largestTimeframeClosingAt(at(14, 26, 0)) === 120)
+check('14:27:00 close is a 1m candle (odd minute)', largestTimeframeClosingAt(at(14, 27, 0)) === 60)
+check('14:30:00 close is a 30m candle', largestTimeframeClosingAt(at(14, 30, 0)) === 1800)
+check('15:00:00 close is a 1h candle', largestTimeframeClosingAt(at(15, 0, 0)) === 3600)
+check('midnight close is a 1d candle', largestTimeframeClosingAt(at(24, 0, 0)) === 86400)
+// Next decision point is the next 5s boundary.
+check('next auto close is next 5s boundary', nextAutoCloseMs(at(14, 25, 32)) === at(14, 25, 35))
+check('next auto close after exact boundary', nextAutoCloseMs(at(14, 25, 35)) === at(14, 25, 40))
+// Decision window fits the 5s cycle and ends before settlement.
+check('auto window 2.2s..1.0s before close', isAutoDecisionWindow(at(14, 25, 33), at(14, 25, 35)) && !isAutoDecisionWindow(at(14, 25, 32), at(14, 25, 35)) && !isAutoDecisionWindow(at(14, 25, 34) + 500, at(14, 25, 35)))
+// Event ids: per timeframe, legacy 1m form kept, round-trip parse.
+check('auto id encodes timeframe', buildAutoEventId(300, at(14, 30, 0)) === `auto-300-${at(14, 30, 0)}`)
+check('auto id legacy for 1m', buildAutoEventId(60, at(14, 26, 0)) === `auto-${at(14, 26, 0)}`)
+check('auto id round-trips', parseAutoEventId(buildAutoEventId(5, at(14, 25, 35)))?.timeframeSeconds === 5)
+check('legacy auto id parses as 1m', parseAutoEventId(`auto-${at(14, 26, 0)}`)?.timeframeSeconds === 60)
+check('non-auto id rejected', parseAutoEventId('candle-60-1-10-2') === null && parseAutoEventId('auto-7-123') === null)
+// Decision per timeframe bucket: 5s close, majority loses.
+const close5s = at(14, 25, 35)
+const trades5s: LiveTradeDoc[] = [
+  trade({ id: 's1', direction: 'DOWN', amountUsd: 800, expiryMs: close5s }),
+  trade({ id: 's2', direction: 'UP', amountUsd: 100, expiryMs: close5s }),
+  trade({ id: 's3', direction: 'UP', amountUsd: 5000, expiryMs: at(14, 26, 0) }),
+]
+const auto5s = decideAutoForClose({ trades: trades5s, events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 })
+check('5s close: DOWN majority -> GAP UP, labelled 5s', auto5s?.decision.gapDirection === 'UP' && auto5s?.timeframeSeconds === 5)
+// 5m close combines every trade expiring at that timestamp once.
+const close5m = at(14, 30, 0)
+const trades5m: LiveTradeDoc[] = [
+  trade({ id: 'm1', direction: 'UP', amountUsd: 2000, expiryMs: close5m }),
+  trade({ id: 'm2', direction: 'DOWN', amountUsd: 50, expiryMs: close5m }),
+]
+const auto5m = decideAutoForClose({ trades: trades5m, events: [], marketId: 'nkb', candleCloseMs: close5m, nowMs: at(14, 29, 58), thresholdUsd: 1000 })
+check('30m-mark close: UP majority -> GAP DOWN, labelled 30m', auto5m?.decision.gapDirection === 'DOWN' && auto5m?.timeframeSeconds === 1800)
+// Manual directive at the same timestamp suppresses auto (any timeframe).
+const manualAt5m = [ev({ id: buildCandleDirectiveEventId(60, close5m, 0.1, at(14, 29, 40)), direction: 'UP', marketId: 'nkb' })]
+check('manual directive detected at close', hasManualDirectiveAtClose(manualAt5m, 'nkb', close5m, at(14, 29, 58)))
+check('manual wins: auto suppressed at same timestamp', decideAutoForClose({ trades: trades5m, events: manualAt5m, marketId: 'nkb', candleCloseMs: close5m, nowMs: at(14, 29, 58), thresholdUsd: 1000 }) === null)
+// Manual directive for a DIFFERENT close does not suppress this one.
+const manualElsewhere = [ev({ id: buildCandleDirectiveEventId(60, at(14, 31, 0), 0.1, at(14, 29, 40)), direction: 'UP', marketId: 'nkb' })]
+check('manual elsewhere: auto still decides', decideAutoForClose({ trades: trades5m, events: manualElsewhere, marketId: 'nkb', candleCloseMs: close5m, nowMs: at(14, 29, 58), thresholdUsd: 1000 }) !== null)
+// No trades expiring at the close -> no-op (no event spam on 5s cycle).
+check('no trades at close -> no-op', decideAutoForClose({ trades: trades5m, events: [], marketId: 'nkb', candleCloseMs: at(14, 25, 35), nowMs: at(14, 25, 33), thresholdUsd: 1 }) === null)
+// Threshold boundary at a non-1m close: equal does not fire.
+const tradesBoundary: LiveTradeDoc[] = [trade({ id: 'b1', direction: 'UP', amountUsd: 100, expiryMs: close5s })]
+check('larger == threshold at 5s close -> no fire', decideAutoForClose({ trades: tradesBoundary, events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 }) === null)
 
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

@@ -10,13 +10,17 @@
  * The transactional claim is the duplicate-execution guard: exactly
  * one racing client flips 'pending' -> 'executing'.
  *
- * AUTO MODE: shortly before each 1-minute candle close, totals of
- * open live trades expiring at that close are checked per market
- * with Auto Mode on. If the larger side exceeds the admin's
- * threshold, an instant gap event (source 'auto') is written against
- * the majority side so it loses. The event document id is
- * deterministic (`auto-{candleCloseMs}`) and written in a
- * transaction, so two admin clients cannot both fire.
+ * AUTO MODE: shortly before EVERY timeframe candle close (5s-1d),
+ * totals of open live trades expiring at that close timestamp are
+ * checked per market with Auto Mode on. If the larger side exceeds
+ * the admin's threshold, an instant gap event (source 'auto') is
+ * written against the majority side so it loses. Coincident closes
+ * decide once per (market, timestamp). A manual running-candle
+ * directive for a candle closing at that timestamp suppresses Auto
+ * Mode there — NIrob's tap always wins. The event document id is
+ * deterministic (`auto-{timeframeSeconds}-{candleCloseMs}`, legacy
+ * `auto-{candleCloseMs}` for 1m) and written in a transaction, so
+ * two admin clients cannot both fire.
  *
  * WHY AUTO MODE RUNS ON AN ADMIN CLIENT: liveTrades are readable
  * only by admins and candle events are creatable only by admins
@@ -52,16 +56,17 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { MarketEvent, OtcPair } from '../types'
-import { localBucketStartMs } from './localTime'
 import {
   adjustedPriceAtMs,
+  buildAutoEventId,
   buildCandleHoldEventId,
   candleHoldWindowMs,
-  decideAutoMode,
+  decideAutoForClose,
   decideCandleHold,
+  isAutoDecisionWindow,
   latestCandleDirectives,
   marketIdOf,
-  totalsExpiringAtClose,
+  nextAutoCloseMs,
   type CandleDirective,
   type LiveTradeDoc,
   type MarketSettings,
@@ -80,14 +85,6 @@ export const NKB_EXECUTIONS_COLLECTION = 'markets/nkb/executions'
 /** How often the scheduler sweeps for due events / auto checks. */
 export const NKB_SCHEDULER_SWEEP_MS = 1000
 
-/**
- * Auto Mode fires inside this window before the candle close: late
- * enough that the totals are (almost) final — local-time trades for
- * this close stop joining 30s before it — early enough that the gap
- * reaches every client before expiry settlement samples the price.
- */
-const AUTO_WINDOW_START_MS = 3500
-const AUTO_WINDOW_END_MS = 1200
 
 /** Pure helper (testable): pending and its execution time reached. */
 export function isEventDue(
@@ -303,9 +300,15 @@ async function fireAutoModeEvent(input: {
   downUsd: number
   thresholdUsd: number
   candleCloseMs: number
+  timeframeSeconds: number
 }): Promise<void> {
   const db = getFirestore()
   const ref = doc(
+    db,
+    marketEventsCollection(input.marketId),
+    buildAutoEventId(input.timeframeSeconds, input.candleCloseMs),
+  )
+  const legacyRef = doc(
     db,
     marketEventsCollection(input.marketId),
     `auto-${input.candleCloseMs}`,
@@ -314,6 +317,12 @@ async function fireAutoModeEvent(input: {
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref)
     if (snap.exists()) return // another admin client already fired
+    // Deploy-straddle guard: the pre-all-timeframe build fired the
+    // legacy 1m id at minute marks; never stack a second gap on it.
+    if (legacyRef.path !== ref.path) {
+      const legacySnap = await tx.get(legacyRef)
+      if (legacySnap.exists()) return
+    }
     tx.set(ref, {
       direction: input.gapDirection,
       magnitudePct: input.gapPct,
@@ -334,18 +343,19 @@ async function fireAutoModeEvent(input: {
 }
 
 /**
- * Auto Mode check, run on the 1s sweep: inside the pre-close window
- * of a 1-minute candle, decide per auto-enabled market from the live
- * totals expiring at that close. Targets candle-close (local-time)
- * expiries; duration trades expiring mid-candle are not individually
- * targeted, though the gap move affects the chart for everyone.
+ * Auto Mode check, run on the fast (200ms) sweep: inside the
+ * decision window before the next candle-close timestamp (every
+ * timeframe close is a 5s boundary), decide once per auto-enabled
+ * market from the combined live totals expiring at that timestamp.
+ * A manual running-candle directive closing at the same timestamp
+ * suppresses Auto Mode — NIrob's tap wins. No trades expiring there
+ * means no action, so short timeframes never spam events.
  */
 function sweepAutoMode(): void {
   if (!isAdminClient || latestSettings === null) return
   const now = Date.now()
-  const candleCloseMs = localBucketStartMs(now, 60) + 60_000
-  const msToClose = candleCloseMs - now
-  if (msToClose > AUTO_WINDOW_START_MS || msToClose < AUTO_WINDOW_END_MS) return
+  const candleCloseMs = nextAutoCloseMs(now)
+  if (!isAutoDecisionWindow(now, candleCloseMs)) return
 
   for (const market of latestMarkets) {
     const marketId = marketIdOf(market)
@@ -355,25 +365,32 @@ function sweepAutoMode(): void {
     if (autoHandled.has(key)) continue
     autoHandled.add(key)
 
-    const totals = totalsExpiringAtClose(liveTradesCache, marketId, candleCloseMs, now)
-    const decision = decideAutoMode(totals, setting.thresholdUsd)
-    if (!decision) continue
+    const result = decideAutoForClose({
+      trades: liveTradesCache,
+      events: allEventsByMarket.get(marketId) ?? [],
+      marketId,
+      candleCloseMs,
+      nowMs: now,
+      thresholdUsd: setting.thresholdUsd,
+    })
+    if (!result) continue
     void fireAutoModeEvent({
       market,
       marketId,
-      gapDirection: decision.gapDirection,
+      gapDirection: result.decision.gapDirection,
       gapPct: setting.gapPct,
-      upUsd: decision.upUsd,
-      downUsd: decision.downUsd,
+      upUsd: result.decision.upUsd,
+      downUsd: result.decision.downUsd,
       thresholdUsd: setting.thresholdUsd,
       candleCloseMs,
+      timeframeSeconds: result.timeframeSeconds,
     }).catch(() => {
       // Already fired elsewhere or rules not published — the handled
-      // mark stays, so this candle is never retried into a late gap.
+      // mark stays, so this close is never retried into a late gap.
     })
   }
 
-  // Prune handled marks for closes long past.
+  // Prune handled marks for closes long past (closes come every 5s).
   if (autoHandled.size > 200) {
     for (const key of [...autoHandled]) {
       const close = Number(key.split(':').pop())
@@ -485,10 +502,13 @@ export function startNkbScheduler(): void {
     sweepTimer = setInterval(() => {
       sweepDueEvents()
       void refreshAdminClient()
-      sweepAutoMode()
     }, NKB_SCHEDULER_SWEEP_MS)
-    // Fast sweep so short-candle (5s/10s) hold windows are never missed.
-    candleHoldTimer = setInterval(sweepCandleHolds, 200)
+    // Fast sweep so short-candle (5s/10s) hold and Auto Mode
+    // decision windows are never missed.
+    candleHoldTimer = setInterval(() => {
+      sweepCandleHolds()
+      sweepAutoMode()
+    }, 200)
   } catch {
     // Scheduler failures must never break the app.
   }
