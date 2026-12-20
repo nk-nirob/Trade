@@ -41,6 +41,10 @@ import {
   candleDirectionMove,
   candleHoldWindowMs,
   computeEventMultiplier,
+  confirmFallback,
+  confirmPromptWindowMs,
+  confirmedDirectionForCandle,
+  isConfirmPromptWindow,
   decideAutoMode,
   decideCandleHold,
   latestCandleDirectives,
@@ -652,6 +656,140 @@ console.log('Admin/Trade closing-time label at boundaries')
       )
     }
   }
+}
+
+// Last-10-seconds confirm prompt: appears at T-10s, confirm decides
+// the close colour, change of mind (last confirm) wins, no confirm
+// falls back to Auto majority-loses (toggle + threshold respected),
+// sub-10s timeframe prompt covers the whole candle.
+console.log('last-10s confirm prompt')
+{
+  const bucket = runningCandleBucket(at(21, 10, 5), 60)
+  const close = bucket.closeMs
+  check('prompt hidden at T-11s', !isConfirmPromptWindow(close - 11_000, close, 60))
+  check('prompt appears at T-10s', isConfirmPromptWindow(close - 10_000, close, 60))
+  check('prompt still up at T-1s', isConfirmPromptWindow(close - 1_000, close, 60))
+  check('prompt gone at close (next candle resets)', !isConfirmPromptWindow(close, close, 60))
+  check('5s candle: prompt window = whole candle', confirmPromptWindowMs(5) === 5000)
+  const bucket5 = runningCandleBucket(at(21, 10, 1), 5)
+  check(
+    '5s candle: prompt up from candle start',
+    isConfirmPromptWindow(bucket5.bucketStartMs + 1, bucket5.closeMs, 5),
+  )
+  check('1d candle: prompt window still 10s', confirmPromptWindowMs(86400) === 10_000)
+
+  const open = runningCandleOpenPrice('NKB', 100, [], bucket.bucketStartMs)
+  // Confirm UP inside the prompt window -> green close; then change
+  // mind to DOWN -> red close (last confirm wins).
+  const confirmEvents: MarketEvent[] = []
+  const confirms = [
+    { direction: 'UP' as const, atMs: close - 8_000 },
+    { direction: 'DOWN' as const, atMs: close - 3_000 },
+  ]
+  confirms.forEach((tap, i) => {
+    const pre = adjustedPriceAtMs('NKB', 100, confirmEvents, tap.atMs)
+    const move = candleDirectionMove(tap.direction, open, pre, DEFAULT_CANDLE_MARGIN_PCT)
+    confirmEvents.push(
+      ev({
+        id: buildCandleDirectiveEventId(60, close, DEFAULT_CANDLE_MARGIN_PCT, tap.atMs, i + 1),
+        direction: tap.direction,
+        magnitudePct: move?.magnitudePct ?? 0,
+        executeAtMs: tap.atMs,
+        createdAtMs: tap.atMs,
+        marketId: 'nkb',
+        candleCloseMs: close,
+      }),
+    )
+    check(
+      `confirm ${tap.direction} shown as current confirmed direction`,
+      confirmedDirectionForCandle(confirmEvents, 'nkb', 60, close, tap.atMs + 100) ===
+        tap.direction,
+    )
+  })
+  const closedAfterChange = adjustedClosedCandle(
+    'NKB', 100, confirmEvents, bucket.bucketStartMs / 1000, 60,
+  )
+  check(
+    'change of mind: last confirm (DOWN) closes red',
+    closedAfterChange.close < closedAfterChange.open,
+    `open=${closedAfterChange.open} close=${closedAfterChange.close}`,
+  )
+  check(
+    'confirmed candle: fallback state manual, auto suppressed',
+    confirmFallback({
+      confirmedDirection: 'DOWN',
+      autoEnabled: true,
+      thresholdUsd: 100,
+      totals: { upUsd: 5000, downUsd: 10, upCount: 3, downCount: 1 },
+    }).state === 'manual',
+  )
+  check(
+    'earlier tap counts as confirm; other timeframe does not',
+    confirmedDirectionForCandle(confirmEvents, 'nkb', 300, close, close - 2_000) === null,
+  )
+
+  // No confirm -> auto majority-loses, exactly as configured.
+  const majorityTotals = { upUsd: 2000, downUsd: 300, upCount: 4, downCount: 2 }
+  const autoFallback = confirmFallback({
+    confirmedDirection: null,
+    autoEnabled: true,
+    thresholdUsd: 1000,
+    totals: majorityTotals,
+  })
+  check(
+    'no confirm + auto on + over threshold: UP majority loses (gap DOWN)',
+    autoFallback.state === 'auto-decides' &&
+      autoFallback.decision?.majorityDirection === 'UP' &&
+      autoFallback.decision?.gapDirection === 'DOWN',
+  )
+  check(
+    'no confirm + auto OFF: natural close (toggle never overridden)',
+    confirmFallback({
+      confirmedDirection: null,
+      autoEnabled: false,
+      thresholdUsd: 1000,
+      totals: majorityTotals,
+    }).state === 'auto-off',
+  )
+  check(
+    'no confirm + larger side at threshold: threshold-not-met',
+    confirmFallback({
+      confirmedDirection: null,
+      autoEnabled: true,
+      thresholdUsd: 2000,
+      totals: majorityTotals,
+    }).state === 'threshold-not-met',
+  )
+  check(
+    'no confirm + equal sides: equal-sides',
+    confirmFallback({
+      confirmedDirection: null,
+      autoEnabled: true,
+      thresholdUsd: 100,
+      totals: { upUsd: 500, downUsd: 500, upCount: 1, downCount: 1 },
+    }).state === 'equal-sides',
+  )
+  check(
+    'no confirm + no live trades: no-live-trades',
+    confirmFallback({
+      confirmedDirection: null,
+      autoEnabled: true,
+      thresholdUsd: 100,
+      totals: { upUsd: 0, downUsd: 0, upCount: 0, downCount: 0 },
+    }).state === 'no-live-trades',
+  )
+  // Prompt totals are the scheduler's auto input for this close.
+  const promptTrades: LiveTradeDoc[] = [
+    trade({ id: 'p1', direction: 'UP', amountUsd: 2000, expiryMs: close }),
+    trade({ id: 'p2', direction: 'DOWN', amountUsd: 300, expiryMs: close }),
+    trade({ id: 'p3', direction: 'DOWN', amountUsd: 999, expiryMs: close + 60_000 }),
+  ]
+  const promptTotals = totalsExpiringAtClose(promptTrades, 'nkb', close, close - 5_000)
+  check(
+    'prompt totals = trades expiring at this close only',
+    promptTotals.upUsd === 2000 && promptTotals.downUsd === 300,
+    JSON.stringify(promptTotals),
+  )
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

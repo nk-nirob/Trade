@@ -1226,6 +1226,106 @@ export function decideAutoForClose(input: {
 }
 
 /* ------------------------------------------------------------------ */
+/* Last-10-seconds direction confirm prompt                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * NIrob's confirm workflow (2026-12-20): margin-beyond-open stays as
+ * it is, but direction is CONFIRMED in the last 10 seconds — the
+ * Admin panel asks him to confirm UP or DOWN for the selected
+ * market + timeframe candle; whichever he confirms, that colour
+ * candle closes (existing directive + margin sizing + hold, latest
+ * confirm wins, changeable until close). If he does not confirm,
+ * the candle falls back to Auto Mode exactly as configured: the
+ * side with more live dollars loses, the side with fewer profits —
+ * subject to the per-market Auto toggle and threshold, which this
+ * prompt never silently overrides; the panel states plainly which
+ * fallback will happen.
+ *
+ * Timeframes shorter than 10s (5s) have no "last 10 seconds", so
+ * the prompt window is min(10s, candle duration): on a 5s candle
+ * the prompt is up for the whole candle. The prompt resets every
+ * candle because it is derived from the running bucket + the latest
+ * directive for that exact close.
+ */
+export const CONFIRM_PROMPT_WINDOW_MS = 10_000
+
+/** Prompt window for a timeframe: last 10s, capped at candle length. */
+export function confirmPromptWindowMs(timeframeSeconds: number): number {
+  return Math.min(CONFIRM_PROMPT_WINDOW_MS, timeframeSeconds * 1000)
+}
+
+/** True when the confirm prompt must show for this candle close. */
+export function isConfirmPromptWindow(
+  nowMs: number,
+  candleCloseMs: number,
+  timeframeSeconds: number,
+): boolean {
+  const msToClose = candleCloseMs - nowMs
+  return msToClose > 0 && msToClose <= confirmPromptWindowMs(timeframeSeconds)
+}
+
+/**
+ * Direction already confirmed for this exact candle (an earlier
+ * UP candle / DOWN candle tap counts as the confirm), or null when
+ * nothing is confirmed yet. Latest tap wins.
+ */
+export function confirmedDirectionForCandle(
+  events: readonly MarketEvent[],
+  marketId: string,
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  nowMs: number,
+): Direction | null {
+  const directive = latestCandleDirectives(events, marketId, nowMs).find(
+    (d) => d.timeframeSeconds === timeframeSeconds && d.candleCloseMs === candleCloseMs,
+  )
+  return directive?.direction ?? null
+}
+
+export type ConfirmFallbackState =
+  /** NIrob confirmed — that colour closes, Auto suppressed. */
+  | 'manual'
+  /** No confirm: Auto will decide, majority side loses. */
+  | 'auto-decides'
+  /** No confirm and Auto is OFF for this market: natural close. */
+  | 'auto-off'
+  /** No confirm, Auto on, but larger side at/below threshold. */
+  | 'threshold-not-met'
+  /** No confirm, Auto on, sides equal: natural close. */
+  | 'equal-sides'
+  /** No confirm and no live trades expire at this close. */
+  | 'no-live-trades'
+
+export interface ConfirmFallback {
+  state: ConfirmFallbackState
+  /** Set when state is 'auto-decides': side that loses / gap fired. */
+  decision: AutoModeDecision | null
+}
+
+/**
+ * What happens at this close if NIrob does not confirm — computed
+ * with the SAME rules the scheduler's Auto Mode uses (toggle +
+ * threshold + majority-loses), so the prompt never promises a
+ * fallback the scheduler would not actually fire.
+ */
+export function confirmFallback(input: {
+  confirmedDirection: Direction | null
+  autoEnabled: boolean
+  thresholdUsd: number
+  totals: DirectionTotals
+}): ConfirmFallback {
+  if (input.confirmedDirection !== null) return { state: 'manual', decision: null }
+  if (!input.autoEnabled) return { state: 'auto-off', decision: null }
+  const { upUsd, downUsd, upCount, downCount } = input.totals
+  if (upCount + downCount === 0) return { state: 'no-live-trades', decision: null }
+  if (upUsd === downUsd) return { state: 'equal-sides', decision: null }
+  const decision = decideAutoMode(input.totals, input.thresholdUsd)
+  if (decision === null) return { state: 'threshold-not-met', decision: null }
+  return { state: 'auto-decides', decision }
+}
+
+/* ------------------------------------------------------------------ */
 /* Latest-markets cache (pure; filled by marketSettings sync)          */
 /* ------------------------------------------------------------------ */
 

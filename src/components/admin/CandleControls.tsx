@@ -14,7 +14,7 @@
  * and Auto Mode) and cancelled history is shown per market.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Clock, Trash2, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Clock, Trash2, X, Zap } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
@@ -24,13 +24,19 @@ import {
   adjustedPriceAtMs,
   candleDirectionMove,
   computeEventMultiplier,
+  confirmFallback,
+  confirmedDirectionForCandle,
+  isConfirmPromptWindow,
   marketIdOf,
   parseAutoEventId,
   parseCandleDirectiveEventId,
   runningCandleBucket,
   runningCandleOpenPrice,
+  totalsExpiringAtClose,
+  type LiveTradeDoc,
   type MarketSettings,
 } from '../../services/marketControl'
+import { subscribeAllLiveTrades } from '../../services/liveTrades'
 import {
   MARKET_DELAY_OPTIONS,
   MARKET_PERCENT_OPTIONS,
@@ -110,6 +116,11 @@ export default function CandleControls() {
   // Only the latest tap may set the status message, so rapid
   // UP -> DOWN -> UP taps never show a stale direction.
   const candleTapRef = useRef(0)
+  // Open live trades, for the confirm prompt's UP $ / DOWN $ totals
+  // expiring at the selected candle's close (admin-read only).
+  const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
+
+  useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
 
   useEffect(() => {
     return subscribeMarketSettings((nextSettings, nextMarkets) => {
@@ -192,6 +203,50 @@ export default function CandleControls() {
     candleOpenPrice !== null && currentPrice !== null
       ? currentPrice >= candleOpenPrice
       : null
+
+  // Last-10-seconds confirm prompt (NIrob, 2026-12-20): in the final
+  // 10s of the selected candle the panel asks him to confirm UP or
+  // DOWN; the confirmed colour closes (same directive + margin +
+  // hold as the UP candle / DOWN candle buttons, latest confirm
+  // wins). No confirm -> Auto Mode fallback exactly as saved for
+  // this market (toggle + threshold respected, never overridden).
+  const showConfirmPrompt =
+    market !== null && isConfirmPromptWindow(nowMs, candleCloseMs, candleTimeframe)
+  const confirmedDirection = confirmedDirectionForCandle(
+    events,
+    activeMarketId,
+    candleTimeframe,
+    candleCloseMs,
+    nowMs,
+  )
+  const confirmTotals = totalsExpiringAtClose(
+    liveTrades,
+    activeMarketId,
+    candleCloseMs,
+    nowMs,
+  )
+  const savedAuto = settings?.autoMode[activeMarketId]
+  const fallback = confirmFallback({
+    confirmedDirection,
+    autoEnabled: savedAuto?.enabled === true,
+    thresholdUsd: savedAuto?.thresholdUsd ?? 100,
+    totals: confirmTotals,
+  })
+  const confirmSecondsLeft = Math.max(0, Math.ceil((candleCloseMs - nowMs) / 1000))
+  const fallbackText =
+    fallback.state === 'manual'
+      ? `Confirmed ${confirmedDirection} — this candle will close ${
+          confirmedDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
+        }. You can still change it until close; the last confirm wins.`
+      : fallback.state === 'auto-decides' && fallback.decision
+        ? `No confirm: Auto will decide — ${fallback.decision.majorityDirection} has more live dollars, so ${fallback.decision.majorityDirection} loses and the smaller side profits.`
+        : fallback.state === 'auto-off'
+          ? 'No confirm: Auto Mode is OFF for this market (saved setting), so the candle closes naturally. Turn Auto ON above and Save for the majority-loses fallback.'
+          : fallback.state === 'threshold-not-met'
+            ? `No confirm: Auto is ON but the larger live side does not exceed the $${(savedAuto?.thresholdUsd ?? 100).toLocaleString('en-US')} threshold, so the candle closes naturally.`
+            : fallback.state === 'equal-sides'
+              ? 'No confirm: live UP and DOWN totals are equal, so Auto decides nothing and the candle closes naturally.'
+              : 'No confirm: no live trades expire at this close, so Auto decides nothing and the candle closes naturally.'
 
   async function handleSchedule(): Promise<void> {
     setSuccess(null)
@@ -545,7 +600,9 @@ export default function CandleControls() {
           and it moves up and turns green immediately; tap DOWN candle and
           it moves down and turns red immediately. Tap as many times as you
           like: the last tap wins and the candle closes that colour. Pick
-          another candle time to control that timeframe instead.
+          another candle time to control that timeframe instead. In the
+          last 10 seconds the panel asks you to confirm UP or DOWN; if you
+          do not confirm, Auto Mode decides as saved above.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time
@@ -647,6 +704,83 @@ export default function CandleControls() {
             <ArrowDown className="h-4 w-4" /> DOWN candle
           </button>
         </div>
+
+        {showConfirmPrompt && market && (
+          <div
+            aria-live="polite"
+            className="mt-4 rounded-xl border-2 border-accent bg-accent/10 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h5 className="text-base font-extrabold text-white">
+                Confirm direction — {market.symbol}{' '}
+                {isLocalTimeCandle
+                  ? 'local time candle (1m)'
+                  : `${timeframeLabel(candleTimeframe)} candle`}
+              </h5>
+              <span className="rounded-lg border border-accent/50 bg-ink-950 px-3 py-1 text-sm font-extrabold text-accent tabular-nums">
+                Closes in {confirmSecondsLeft}s
+              </span>
+            </div>
+            <p className="mt-1 text-sm text-slate-300">
+              Confirm UP or DOWN now — whichever you confirm, that colour
+              candle will close at {formatTime(candleCloseMs)}. Margin beyond
+              open ({candleMargin}%) pushes it there, exactly as set above.
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:max-w-md">
+              <div className="rounded-xl border border-up/40 bg-ink-950 px-3 py-2">
+                <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                  Live UP expiring here
+                </p>
+                <p className="text-lg leading-tight font-extrabold text-up tabular-nums">
+                  ${confirmTotals.upUsd.toLocaleString('en-US')}
+                </p>
+                <p className="text-xs text-slate-400">
+                  {confirmTotals.upCount} trade{confirmTotals.upCount === 1 ? '' : 's'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-down/40 bg-ink-950 px-3 py-2">
+                <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                  Live DOWN expiring here
+                </p>
+                <p className="text-lg leading-tight font-extrabold text-down tabular-nums">
+                  ${confirmTotals.downUsd.toLocaleString('en-US')}
+                </p>
+                <p className="text-xs text-slate-400">
+                  {confirmTotals.downCount} trade{confirmTotals.downCount === 1 ? '' : 's'}
+                </p>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
+              <button
+                type="button"
+                onClick={() => void handleCandleDirection('UP')}
+                aria-pressed={confirmedDirection === 'UP'}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition-opacity hover:opacity-90 ${
+                  confirmedDirection === 'UP'
+                    ? 'border-up bg-up text-ink-950'
+                    : 'border-up/60 bg-up/15 text-up'
+                }`}
+              >
+                <ArrowUp className="h-5 w-5" /> Confirm UP
+                {confirmedDirection === 'UP' && <Check className="h-5 w-5" aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCandleDirection('DOWN')}
+                aria-pressed={confirmedDirection === 'DOWN'}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition-opacity hover:opacity-90 ${
+                  confirmedDirection === 'DOWN'
+                    ? 'border-down bg-down text-ink-950'
+                    : 'border-down/60 bg-down/15 text-down'
+                }`}
+              >
+                <ArrowDown className="h-5 w-5" /> Confirm DOWN
+                {confirmedDirection === 'DOWN' && <Check className="h-5 w-5" aria-hidden="true" />}
+              </button>
+            </div>
+            <p className="mt-3 text-sm font-semibold text-slate-200">{fallbackText}</p>
+          </div>
+        )}
       </div>
 
       {nextEvent && market && (
