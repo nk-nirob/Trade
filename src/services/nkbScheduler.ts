@@ -423,40 +423,54 @@ function sweepAutoMode(): void {
 }
 
 
-/** Write one running-candle hold correction (deterministic id). */
+/**
+ * Write one running-candle hold correction (deterministic id).
+ * When price sits farther than one 15%-capped event from the
+ * confirmed side of the open, the correction is chained across
+ * several capped events in one transaction, so the confirmed
+ * colour closes no matter how far above/below price drifted.
+ */
 async function fireCandleHoldEvent(input: {
   market: OtcPair
   directive: CandleDirective
-  magnitudePct: number
+  magnitudesPct: number[]
 }): Promise<void> {
   const db = getFirestore()
   const { directive } = input
-  const ref = doc(
-    db,
-    marketEventsCollection(directive.marketId),
-    buildCandleHoldEventId(
-      directive.timeframeSeconds,
-      directive.candleCloseMs,
-      directive.createdAtMs,
-      directive.sequence,
-    ),
+  const holdId = buildCandleHoldEventId(
+    directive.timeframeSeconds,
+    directive.candleCloseMs,
+    directive.createdAtMs,
+    directive.sequence,
   )
+  const magnitudes = input.magnitudesPct.length > 0 ? input.magnitudesPct : [0.01]
   const now = serverNowMs()
   await runTransaction(db, async (tx) => {
+    const ref = doc(db, marketEventsCollection(directive.marketId), holdId)
     const snap = await tx.get(ref)
     if (snap.exists()) return // another admin client already corrected
-    tx.set(ref, {
-      direction: directive.direction,
-      magnitudePct: input.magnitudePct,
-      executeAtMs: now,
-      source: 'gap',
-      actorUid: clientUid(),
-      status: 'executed',
-      createdAtMs: now,
-      executedAtMs: now,
-      marketId: directive.marketId,
-      marketSymbol: input.market.symbol,
-      candleCloseMs: directive.candleCloseMs,
+    magnitudes.forEach((magnitudePct, index) => {
+      const eventRef =
+        index === 0
+          ? ref
+          : doc(
+              db,
+              marketEventsCollection(directive.marketId),
+              `candle-hold-chain-${directive.timeframeSeconds}-${directive.candleCloseMs}-${directive.createdAtMs}-${directive.sequence}-${index}`,
+            )
+      tx.set(eventRef, {
+        direction: directive.direction,
+        magnitudePct,
+        executeAtMs: now,
+        source: 'gap',
+        actorUid: clientUid(),
+        status: 'executed',
+        createdAtMs: now,
+        executedAtMs: now,
+        marketId: directive.marketId,
+        marketSymbol: input.market.symbol,
+        candleCloseMs: directive.candleCloseMs,
+      })
     })
   })
 }
@@ -493,7 +507,7 @@ function sweepCandleHolds(): void {
         directive.marginPct,
       )
       if (move === null) continue // direction already holds at the margin
-      void fireCandleHoldEvent({ market, directive, magnitudePct: move.magnitudePct }).catch(
+      void fireCandleHoldEvent({ market, directive, magnitudesPct: move.magnitudesPct }).catch(
         () => {
           // Transient failure: allow a few retries inside the window.
           const attempts = (candleHoldAttempts.get(directive.eventId) ?? 0) + 1

@@ -38,7 +38,11 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { Direction, MarketEvent } from '../types'
-import { buildCandleDirectiveEventId, buildDriftEventId } from './marketControl'
+import {
+  DRIFT_RATE_PCT_PER_10S,
+  buildCandleDirectiveEventId,
+  buildDriftEventId,
+} from './marketControl'
 import { serverNowMs } from './serverClock'
 
 /** Firestore collection holding one market's candle-control events. */
@@ -275,12 +279,16 @@ export async function gapMarketEvent(input: {
 }
 
 /**
- * Admin: running-candle direction tap (UP candle / DOWN candle).
- * Writes the instant move as an executed 'gap' event with a
- * deterministic directive id encoding timeframe / candle close /
- * margin (see marketControl), so the admin-client scheduler can arm
- * the hold-until-close correction from history alone. No
- * firestore.rules change: 'gap' + candleCloseMs are already allowed.
+ * Admin: Confirm UP / Confirm DOWN tap. Writes the decisive move
+ * as executed 'gap' event(s) with a deterministic directive id
+ * encoding timeframe / candle close / automatic margin (see
+ * marketControl), so the admin-client scheduler can arm the
+ * hold-until-close correction from history alone. When price sits
+ * farther than one 15%-capped event from the target, the move is
+ * CHAINED across several same-instant capped events (the first
+ * carries the directive id, the rest candle-chain- ids) so the
+ * confirmed colour closes no matter how far above/below the open
+ * price is — no firestore.rules change.
  */
 let candleTapSequence = 0
 
@@ -288,7 +296,8 @@ export async function candleDirectionEvent(input: {
   marketId: string
   marketSymbol: string
   direction: Direction
-  magnitudePct: number
+  /** Chained magnitudes (each <= 15%) compounding to the target. */
+  magnitudesPct: number[]
   timeframeSeconds: number
   marginPct: number
   candleCloseMs: number
@@ -303,17 +312,21 @@ export async function candleDirectionEvent(input: {
   // inside one millisecond, stay separate ordered events and the
   // latest tap always wins the hold.
   candleTapSequence += 1
-  const eventId = buildCandleDirectiveEventId(
-    input.timeframeSeconds,
-    input.candleCloseMs,
-    input.marginPct,
-    now,
-    candleTapSequence,
-  )
-  const event: MarketEvent = {
-    id: eventId,
+  const sequence = candleTapSequence
+  const magnitudes = input.magnitudesPct.length > 0 ? input.magnitudesPct : [0.01]
+  const events: MarketEvent[] = magnitudes.map((magnitudePct, index) => ({
+    id:
+      index === 0
+        ? buildCandleDirectiveEventId(
+            input.timeframeSeconds,
+            input.candleCloseMs,
+            input.marginPct,
+            now,
+            sequence,
+          )
+        : `candle-chain-${input.timeframeSeconds}-${input.candleCloseMs}-${now}-${sequence}-${index}`,
     direction: input.direction,
-    magnitudePct: input.magnitudePct,
+    magnitudePct,
     executeAtMs: now,
     source: 'gap',
     actorUid: input.actorUid,
@@ -323,31 +336,36 @@ export async function candleDirectionEvent(input: {
     marketId: input.marketId,
     marketSymbol: input.marketSymbol,
     candleCloseMs: input.candleCloseMs,
-  }
+  }))
   // Optimistic local publish: this browser's Admin status and Trade
-  // chart flip the instant NIrob taps, before the Firestore write is
-  // acknowledged. Other clients flip on snapshot delivery (settlement
-  // grace covers last-moment taps). Removed if the write fails.
+  // chart flip the instant NIrob taps, before the Firestore writes
+  // are acknowledged. Other clients flip on snapshot delivery
+  // (settlement grace covers last-moment taps). Removed if a write
+  // fails.
   const channel = channelFor(input.marketId)
-  channel.optimisticEvents.set(eventId, event)
+  for (const event of events) channel.optimisticEvents.set(event.id, event)
   startChannelListener(input.marketId, channel)
   publishChannelEvents(channel)
   try {
-    await setDoc(doc(db, marketEventsCollection(input.marketId), eventId), {
-      direction: input.direction,
-      magnitudePct: input.magnitudePct,
-      executeAtMs: now,
-      source: 'gap',
-      actorUid: input.actorUid,
-      status: 'executed',
-      createdAtMs: now,
-      executedAtMs: now,
-      marketId: input.marketId,
-      marketSymbol: input.marketSymbol,
-      candleCloseMs: input.candleCloseMs,
-    })
+    await Promise.all(
+      events.map((event) =>
+        setDoc(doc(db, marketEventsCollection(input.marketId), event.id), {
+          direction: event.direction,
+          magnitudePct: event.magnitudePct,
+          executeAtMs: now,
+          source: 'gap',
+          actorUid: input.actorUid,
+          status: 'executed',
+          createdAtMs: now,
+          executedAtMs: now,
+          marketId: input.marketId,
+          marketSymbol: input.marketSymbol,
+          candleCloseMs: input.candleCloseMs,
+        }),
+      ),
+    )
   } catch (err) {
-    channel.optimisticEvents.delete(eventId)
+    for (const event of events) channel.optimisticEvents.delete(event.id)
     publishChannelEvents(channel)
     throw err
   }
@@ -355,9 +373,9 @@ export async function candleDirectionEvent(input: {
 }
 
 /**
- * Admin: slow drift directive (margin UP / DOWN press). One press
- * starts a slow continuous drift in that direction (margin % per
- * 10 seconds, capped at 15% total); pressing the same direction
+ * Admin: slow drift directive (Drift UP / DOWN press). One press
+ * starts a slow continuous drift in that direction (fixed
+ * DRIFT_RATE_PCT_PER_10S, capped at 15% total); pressing the same direction
  * again writes a stop, pressing the opposite direction writes a
  * new start that reverses the drift from that instant. The event
  * id encodes start/stop (see marketControl driftSegments) and the
@@ -371,8 +389,6 @@ export async function driftEvent(input: {
   marketId: string
   marketSymbol: string
   direction: Direction
-  /** Selected margin % — drift speed is this % per 10 seconds. */
-  marginPct: number
   action: 'start' | 'stop'
   /** Exact tap instant; defaults to now. */
   executeAtMs?: number
@@ -384,7 +400,7 @@ export async function driftEvent(input: {
   const eventId = buildDriftEventId(input.action, now, driftTapSequence)
   // Stop events carry the smallest valid magnitude; the price
   // engine reads only the id + timestamp for a stop.
-  const magnitudePct = input.action === 'start' ? input.marginPct : 0.01
+  const magnitudePct = input.action === 'start' ? DRIFT_RATE_PCT_PER_10S : 0.01
   const event: MarketEvent = {
     id: eventId,
     direction: input.direction,

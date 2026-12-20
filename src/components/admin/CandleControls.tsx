@@ -10,8 +10,8 @@
  * the in-app scheduler and are listed with Cancel/Delete so they
  * are never stranded silently.
  *
- * GAP UP / GAP DOWN force the selected gap % (0.1–15 chips, like
- * the margin chips) immediately — the price jumps now and shows as
+ * GAP UP / GAP DOWN force the selected gap % (0.1–15 chips)
+ * immediately — the price jumps now and shows as
  * a gap on every user's chart. If NIrob does not tap GAP, the
  * market never gaps on its own: the only other gap is an Auto Mode
  * decision, sized to cross the majority side's entry prices.
@@ -31,7 +31,8 @@ import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
   DEFAULT_AUTO_GAP_PCT,
-  DEFAULT_CANDLE_MARGIN_PCT,
+  CONFIRM_MARGIN_PCT,
+  DRIFT_RATE_PCT_PER_10S,
   LOCAL_TIME_CANDLE_SECONDS,
   activeDrift,
   adjustedPriceAtMs,
@@ -92,6 +93,7 @@ function sourceLabel(event: MarketEvent): string {
   const drift = parseDriftEventId(event.id)
   if (drift !== null) return drift.action === 'start' ? `DRIFT ${event.direction}` : 'DRIFT STOP'
   if (event.id.startsWith('candle-hold-')) return 'CANDLE HOLD'
+  if (event.id.startsWith('candle-chain-')) return `CANDLE ${event.direction}`
   if (parseCandleDirectiveEventId(event.id) !== null) return `CANDLE ${event.direction}`
   if (event.source === 'gap') return 'GAP'
   if (event.source === 'auto') {
@@ -109,8 +111,8 @@ export default function CandleControls() {
   const { user } = useAuth()
   const [markets, setMarkets] = useState<OtcPair[]>([])
   const [marketId, setMarketId] = useState<string>('nkb')
-  // Manual GAP size (%), picked from chips like the margin chips.
-  const [gapPct, setGapPct] = useState<number>(DEFAULT_CANDLE_MARGIN_PCT)
+  // Manual GAP size (%), picked from the gap chips.
+  const [gapPct, setGapPct] = useState<number>(0.5)
   const [events, setEvents] = useState<MarketEvent[]>([])
   const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [submitting, setSubmitting] = useState(false)
@@ -126,8 +128,6 @@ export default function CandleControls() {
   // Default target is the local-time candle (1m) for the confirm
   // prompt, no selection needed first.
   const [candleTimeframe, setCandleTimeframe] = useState(LOCAL_TIME_CANDLE_SECONDS)
-  // 0.5% default margin: confirm push size and drift speed per 10s.
-  const [candleMargin, setCandleMargin] = useState(DEFAULT_CANDLE_MARGIN_PCT)
   // Only the latest tap may set the status message, so rapid
   // UP -> DOWN -> UP taps never show a stale direction.
   const candleTapRef = useRef(0)
@@ -219,14 +219,15 @@ export default function CandleControls() {
     candleOpenPrice !== null && currentPrice !== null
       ? currentPrice >= candleOpenPrice
       : null
-  // Slow drift state (margin press): one press starts drifting
+  // Slow drift state: one press starts drifting
   // slowly that way, same press again stops, opposite reverses.
   const drift = activeDrift(events, nowMs)
 
   // Last-10-seconds confirm prompt (NIrob, 2026-12-20): in the final
   // 10s of the selected candle the panel asks him to confirm UP or
-  // DOWN; the confirmed colour closes (directive + margin sizing +
-  // hold, latest confirm wins). No confirm -> Auto Mode fallback
+  // DOWN; the confirmed colour closes however far price sits from
+  // the open (automatic sizing, chained capped events + hold,
+  // latest confirm wins). No confirm -> Auto Mode fallback
   // exactly as saved for
   // this market (toggle + threshold respected, never overridden).
   const showConfirmPrompt =
@@ -373,9 +374,11 @@ export default function CandleControls() {
   }
 
   /**
-   * Margin press = slow drift (NIrob, 2026-12-20): pressing UP
-   * starts the price drifting SLOWLY up (selected margin % per 10
-   * seconds — no instant jump) and it keeps drifting until he
+   * Drift press = slow drift (NIrob, 2026-12-20): pressing UP
+   * starts the price drifting SLOWLY up (fixed
+   * DRIFT_RATE_PCT_PER_10S per 10 seconds — no instant jump, and
+   * gentle enough that the natural little-up/little-down wiggle
+   * stays visible) and it keeps drifting until he
    * presses again. Pressing the same direction stops the drift;
    * pressing the opposite direction reverses it from that instant.
    */
@@ -401,7 +404,6 @@ export default function CandleControls() {
         marketId: activeMarketId,
         marketSymbol: market.symbol,
         direction: driftDirection,
-        marginPct: candleMargin,
         action,
         executeAtMs: tapMs,
         actorUid: user.uid,
@@ -411,7 +413,7 @@ export default function CandleControls() {
         action === 'stop'
           ? `${market.symbol} drift stopped — the price now moves naturally again.`
           : `${market.symbol} is now drifting slowly ${driftDirection} ` +
-              `(${candleMargin}% per 10 seconds). It keeps drifting until you ` +
+              `(${DRIFT_RATE_PCT_PER_10S}% per 10 seconds). It keeps drifting until you ` +
               `press ${driftDirection} again to stop, or the opposite ` +
               'direction to reverse. Total drift is capped at 15%.',
       )
@@ -428,7 +430,9 @@ export default function CandleControls() {
   /**
    * Last-10-seconds Confirm UP / Confirm DOWN: the decisive move.
    * Whichever direction NIrob confirms, that colour candle closes
-   * (margin sizing + hold, latest confirm wins). A drift running
+   * no matter how far above/below the open price sits (automatic
+   * sizing chained across capped events + hold, latest confirm
+   * wins). A drift running
    * AGAINST the confirmed direction is stopped first so it can
    * never fight the confirmed close; a same-direction drift keeps
    * running and helps.
@@ -472,10 +476,10 @@ export default function CandleControls() {
       candleDirection,
       tapOpenPrice,
       tapCurrentPrice,
-      candleMargin,
+      CONFIRM_MARGIN_PCT,
     )
     if (move === null) {
-      setError('Could not size the candle move. Pick a margin % and try again.')
+      setError('Could not size the candle move. Try again.')
       return
     }
     // Buttons stay enabled while the write is in flight: NIrob can
@@ -494,7 +498,6 @@ export default function CandleControls() {
           marketId: activeMarketId,
           marketSymbol: market.symbol,
           direction: runningDrift.direction,
-          marginPct: runningDrift.marginPct,
           action: 'stop',
           executeAtMs: tapMs,
           actorUid: user.uid,
@@ -504,9 +507,9 @@ export default function CandleControls() {
         marketId: activeMarketId,
         marketSymbol: market.symbol,
         direction: candleDirection,
-        magnitudePct: move.magnitudePct,
+        magnitudesPct: move.magnitudesPct,
         timeframeSeconds: candleTimeframe,
-        marginPct: candleMargin,
+        marginPct: CONFIRM_MARGIN_PCT,
         candleCloseMs: tapBucket.closeMs,
         executeAtMs: tapMs,
         actorUid: user.uid,
@@ -516,12 +519,13 @@ export default function CandleControls() {
       const candleName = isLocalTimeCandle
         ? 'local time candle (1m)'
         : `${timeframeLabel(candleTimeframe)} running candle`
+      const totalMovePct =
+        (Math.abs(move.targetPrice / tapCurrentPrice - 1) * 100).toFixed(3)
       setSuccess(
         `${market.symbol} ${candleName} moved ${candleDirection} ` +
-          `${move.magnitudePct.toFixed(3)}% and is now ${colour}. ` +
+          `${totalMovePct}% and is now ${colour}. ` +
           `It will be held ${candleDirection} until it closes at ${formatTime(tapBucket.closeMs)}; ` +
-          'keep an admin signed in online near the close.' +
-          (move.capped ? ' Warning: the move hit the 15% cap and may not fully cross.' : ''),
+          'keep an admin signed in online near the close.',
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
@@ -570,7 +574,7 @@ export default function CandleControls() {
         <div>
           <h3 className="text-base font-bold text-white">Candle control</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Live totals, Auto Mode, slow margin drift with the
+            Live totals, Auto Mode, slow drift with the
             last-10-seconds confirm, and instant GAP UP / GAP DOWN for any
             market. Every user sees the same move at the same time.
           </p>
@@ -761,12 +765,14 @@ export default function CandleControls() {
         </h4>
         <p className="mt-1 text-xs text-slate-400">
           Press Drift UP or Drift DOWN once and the price moves SLOWLY that
-          way — the selected margin % every 10 seconds, no instant jump —
-          and keeps drifting until you press again: same direction stops
-          it, opposite direction reverses it. In the last 10 seconds the
-          panel asks you to confirm UP or DOWN; whichever you confirm,
-          that colour candle closes. If you do not confirm, Auto Mode
-          decides as saved above.
+          way — {DRIFT_RATE_PCT_PER_10S}% every 10 seconds, no instant
+          jump, with the natural little-up/little-down wiggle along the
+          way — and keeps drifting until you press again: same direction
+          stops it, opposite direction reverses it. In the last 10
+          seconds the panel asks you to confirm UP or DOWN; whichever
+          you confirm, that colour candle closes, no matter how far
+          above or below the open the price is. If you do not confirm,
+          Auto Mode decides as saved above.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time
@@ -821,22 +827,6 @@ export default function CandleControls() {
               {formatCountdown(candleCloseMs - nowMs)}
             </p>
           </div>
-        </div>
-        <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
-          Margin beyond open (%) — also the drift speed per 10 seconds
-        </p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {MARKET_PERCENT_OPTIONS.map((pct) => (
-            <button
-              key={pct}
-              type="button"
-              onClick={() => setCandleMargin(pct)}
-              aria-pressed={candleMargin === pct}
-              className={selectButton(candleMargin === pct)}
-            >
-              {pct}%
-            </button>
-          ))}
         </div>
         {market && candleOpenPrice !== null && currentPrice !== null && (
           <p className="mt-3 text-sm text-slate-300">
@@ -896,7 +886,7 @@ export default function CandleControls() {
         </div>
         <p className="mt-2 text-sm font-semibold text-slate-200" aria-live="polite">
           {drift !== null
-            ? `Drifting slowly ${drift.direction} — ${drift.marginPct}% per 10 seconds, ` +
+            ? `Drifting slowly ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
               `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
               (drift.capped
                 ? ' (15% cap reached — drift is resting).'
@@ -923,8 +913,8 @@ export default function CandleControls() {
             </div>
             <p className="mt-1 text-sm text-slate-300">
               Confirm UP or DOWN now — whichever you confirm, that colour
-              candle will close at {formatTime(candleCloseMs)}. Margin beyond
-              open ({candleMargin}%) pushes it there, exactly as set above.
+              candle will close at {formatTime(candleCloseMs)}, no matter
+              how far above or below the open the price is.
             </p>
             <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:max-w-md">
               <div className="rounded-xl border border-up/40 bg-ink-950 px-3 py-2">
@@ -984,8 +974,8 @@ export default function CandleControls() {
       </div>
 
       {/* Gap up / Gap down (NIrob, 2026-12-20): its own clean block.
-          Pick any gap % from the chips (like the margin chips) and
-          tap GAP UP / GAP DOWN to jump the price instantly. If he
+          Pick any gap % from the chips and tap GAP UP / GAP DOWN to
+          jump the price instantly. If he
           does not tap, the market never gaps on its own — the only
           other gap is an Auto Mode decision. */}
       <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">

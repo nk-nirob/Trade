@@ -25,7 +25,9 @@
 import { readFileSync } from 'fs'
 import {
   AUTO_TIMEFRAME_SECONDS,
-  DEFAULT_CANDLE_MARGIN_PCT,
+  CONFIRM_MARGIN_PCT,
+  DRIFT_RATE_PCT_PER_10S,
+  MAX_EVENT_MAGNITUDE_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
   MAX_DRIFT_TOTAL_PCT,
   activeDrift,
@@ -326,12 +328,41 @@ check(
     inside.targetPrice > 100.1,
   JSON.stringify(inside),
 )
-check('default candle margin is a visible 0.5%', DEFAULT_CANDLE_MARGIN_PCT === 0.5)
+check('automatic confirm margin is 0.5% beyond open', CONFIRM_MARGIN_PCT === 0.5)
 // Hold decision: drifted back -> correction; still beyond -> null.
 check('hold corrects drift back across open', decideCandleHold('UP', 100, 99.95, 0.1) !== null)
 check('hold does nothing while direction holds', decideCandleHold('UP', 100, 100.5, 0.1) === null)
 check('hold DOWN corrects drift up', decideCandleHold('DOWN', 100, 100.05, 0.1) !== null)
 check('bad inputs -> null', candleDirectionMove('UP', 0, 99, 0.1) === null && candleDirectionMove('UP', 100, 99, 0) === null)
+
+// Confirm crosses however far price sits from the open (NIrob:
+// "jeita te chap dibo oi colour er candle hobe joto niche ba upore
+// thakuk"): farther than one 15%-capped event chains several capped
+// events compounding exactly to the target, both directions.
+for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
+  const far = candleDirectionMove(direction, 100, current, CONFIRM_MARGIN_PCT)
+  const compounded = (far?.magnitudesPct ?? []).reduce(
+    (price, pct) => price * (1 + (direction === 'UP' ? 1 : -1) * (pct / 100)),
+    current,
+  )
+  check(
+    `confirm ${direction} from ${current} (open 100) crosses via chained capped events`,
+    far !== null &&
+      far.magnitudesPct.length > 1 &&
+      far.magnitudesPct.every((pct) => pct > 0 && pct <= MAX_EVENT_MAGNITUDE_PCT) &&
+      approx(compounded, far.targetPrice, 1e-9) &&
+      (direction === 'UP' ? compounded > 100 : compounded < 100),
+    JSON.stringify(far),
+  )
+}
+const farHold = decideCandleHold('UP', 100, 60, CONFIRM_MARGIN_PCT)
+check('hold correction also chains across the open from far below',
+  farHold !== null && farHold.magnitudesPct.length > 1 &&
+  farHold.magnitudesPct.every((pct) => pct <= MAX_EVENT_MAGNITUDE_PCT) &&
+  approx(
+    farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60),
+    farHold.targetPrice, 1e-9),
+  JSON.stringify(farHold))
 // Directive id round-trip + latest-wins + expiry.
 const dirId = buildCandleDirectiveEventId(60, T + 60_000, 0.25, T + 30_000)
 const parsedDir = parseCandleDirectiveEventId(dirId)
@@ -360,15 +391,15 @@ check('latest tap wins per candle, closed candle dropped', directives.length ===
   ]
   taps.forEach((tap, i) => {
     const pre = adjustedPriceAtMs('NKB', 100, seqEvents, tap.atMs)
-    const move = candleDirectionMove(tap.direction, open, pre, DEFAULT_CANDLE_MARGIN_PCT)
+    const move = candleDirectionMove(tap.direction, open, pre, CONFIRM_MARGIN_PCT)
     check(
-      `sequence tap ${i + 1} ${tap.direction} moves visibly (>= ${DEFAULT_CANDLE_MARGIN_PCT}%)`,
-      move !== null && move.magnitudePct >= DEFAULT_CANDLE_MARGIN_PCT - 1e-9,
+      `sequence tap ${i + 1} ${tap.direction} moves visibly (>= ${CONFIRM_MARGIN_PCT}%)`,
+      move !== null && move.magnitudePct >= CONFIRM_MARGIN_PCT - 1e-9,
       JSON.stringify(move),
     )
     seqEvents.push(
       ev({
-        id: buildCandleDirectiveEventId(60, bucket.closeMs, DEFAULT_CANDLE_MARGIN_PCT, tap.atMs, i + 1),
+        id: buildCandleDirectiveEventId(60, bucket.closeMs, CONFIRM_MARGIN_PCT, tap.atMs, i + 1),
         direction: tap.direction,
         magnitudePct: move?.magnitudePct ?? 0,
         executeAtMs: tap.atMs,
@@ -696,10 +727,10 @@ console.log('last-10s confirm prompt')
   ]
   confirms.forEach((tap, i) => {
     const pre = adjustedPriceAtMs('NKB', 100, confirmEvents, tap.atMs)
-    const move = candleDirectionMove(tap.direction, open, pre, DEFAULT_CANDLE_MARGIN_PCT)
+    const move = candleDirectionMove(tap.direction, open, pre, CONFIRM_MARGIN_PCT)
     confirmEvents.push(
       ev({
-        id: buildCandleDirectiveEventId(60, close, DEFAULT_CANDLE_MARGIN_PCT, tap.atMs, i + 1),
+        id: buildCandleDirectiveEventId(60, close, CONFIRM_MARGIN_PCT, tap.atMs, i + 1),
         direction: tap.direction,
         magnitudePct: move?.magnitudePct ?? 0,
         executeAtMs: tap.atMs,
@@ -933,7 +964,7 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
     }) === null)
 }
 
-console.log('slow margin drift (press = drift, press again = stop/reverse)')
+console.log('slow drift (press = drift, press again = stop/reverse, no margin %)')
 {
   // Drift directive ids round-trip; other ids are not drift.
   check('drift start id round-trips',
@@ -963,48 +994,66 @@ console.log('slow margin drift (press = drift, press again = stop/reverse)')
       executeAtMs: atMs, createdAtMs: atMs,
     })
 
-  // One press: NO instant jump, then slow creep at margin % / 10s.
+  // One press: NO instant jump, then an even slower fixed creep
+  // (0.1% per 10s — five times slower than the old 0.5% default),
+  // whatever magnitude a legacy event stored.
   const onePress = [driftUp(T, 0.5, 1)]
+  check('drift rate is fixed slow 0.1% per 10 seconds', DRIFT_RATE_PCT_PER_10S === 0.1)
   check('drift press: no instant jump at tap instant',
     computeEventMultiplier(onePress, T) === 1)
-  check('drift press: +0.05% after 1s (slow, not fast)',
-    approx(driftFactorAt(onePress, T + 1_000), 1.0005))
-  check('drift press: +0.5% after 10s (margin % per 10 seconds)',
-    approx(driftFactorAt(onePress, T + 10_000), 1.005))
-  check('drift keeps going until pressed again (+3% after 60s)',
-    approx(driftFactorAt(onePress, T + 60_000), 1.03))
+  check('drift press: +0.01% after 1s (even slower, not fast)',
+    approx(driftFactorAt(onePress, T + 1_000), 1.0001))
+  check('drift press: +0.1% after 10s (fixed rate per 10 seconds)',
+    approx(driftFactorAt(onePress, T + 10_000), 1.001))
+  check('drift keeps going until pressed again (+0.6% after 60s)',
+    approx(driftFactorAt(onePress, T + 60_000), 1.006))
   const running = activeDrift(onePress, T + 25_000)
-  check('active drift state: UP, margin, drifted so far',
-    running?.direction === 'UP' && running?.marginPct === 0.5 &&
-    approx(running?.driftedPct ?? 0, 1.25) && running?.capped === false,
+  check('active drift state: UP, fixed rate, drifted so far',
+    running?.direction === 'UP' && running?.ratePct === DRIFT_RATE_PCT_PER_10S &&
+    approx(running?.driftedPct ?? 0, 0.25) && running?.capped === false,
     JSON.stringify(running))
+
+  // Natural wiggle: at the gentle fixed rate the deterministic
+  // base series still shows little up / little down 5s steps,
+  // while the net movement over 2 minutes is clearly UP.
+  const wiggleT = Date.UTC(2026, 11, 20, 15, 0, 0)
+  const wiggleEvents = [driftUp(wiggleT, DRIFT_RATE_PCT_PER_10S, 1)]
+  const wigglePrices = Array.from({ length: 25 }, (_, i) =>
+    adjustedPriceAtMs('NKB', 100, wiggleEvents, wiggleT + i * 5_000))
+  const wiggleSteps = wigglePrices.slice(1).map((price, i) => price / wigglePrices[i] - 1)
+  check('drift wiggle: little up and little down steps, net UP over 2m',
+    wiggleSteps.some((step) => step > 0) &&
+    wiggleSteps.some((step) => step < 0) &&
+    wigglePrices[wigglePrices.length - 1] > wigglePrices[0] * 1.01,
+    `net=${((wigglePrices[wigglePrices.length - 1] / wigglePrices[0] - 1) * 100).toFixed(3)}%`)
 
   // Second press same direction = stop: factor freezes where it was.
   const stopped = [driftUp(T, 0.5, 1), driftStop(T + 30_000, 'UP', 2)]
-  check('stop: factor frozen at stop instant (+1.5%)',
-    approx(driftFactorAt(stopped, T + 30_000), 1.015) &&
-    approx(driftFactorAt(stopped, T + 300_000), 1.015))
+  check('stop: factor frozen at stop instant (+0.3%)',
+    approx(driftFactorAt(stopped, T + 30_000), 1.003) &&
+    approx(driftFactorAt(stopped, T + 300_000), 1.003))
   check('stop: no active drift after stop', activeDrift(stopped, T + 31_000) === null)
   check('stop: segment end recorded',
     driftSegments(stopped)[0]?.endMs === T + 30_000)
 
   // Opposite press = reverse from that instant.
   const reversed = [driftUp(T, 0.5, 1), driftDown(T + 20_000, 0.5, 2)]
-  check('reverse: factor at reverse instant is the UP drift (+1%)',
-    approx(driftFactorAt(reversed, T + 20_000), 1.01))
-  check('reverse: then creeps DOWN (1.01 x 0.99 after 20s more)',
-    approx(driftFactorAt(reversed, T + 40_000), 1.01 * 0.99))
+  check('reverse: factor at reverse instant is the UP drift (+0.2%)',
+    approx(driftFactorAt(reversed, T + 20_000), 1.002))
+  check('reverse: then creeps DOWN (1.002 x 0.998 after 20s more)',
+    approx(driftFactorAt(reversed, T + 40_000), 1.002 * 0.998))
   check('reverse: active drift is DOWN',
     activeDrift(reversed, T + 25_000)?.direction === 'DOWN')
 
-  // Cap: total drift per segment never exceeds 15%.
+  // Cap: total drift per segment never exceeds 15% (25 minutes at
+  // the fixed slow rate), even for a legacy 15% magnitude event.
   const cappedDrift = [driftUp(T, 15, 1)]
-  check('cap: 15% margin rests at +15% total, never beyond',
-    approx(driftFactorAt(cappedDrift, T + 10_000), 1.15) &&
-    approx(driftFactorAt(cappedDrift, T + 600_000), 1.15) &&
+  check('cap: drift rests at +15% total, never beyond',
+    approx(driftFactorAt(cappedDrift, T + 1_500_000), 1.15) &&
+    approx(driftFactorAt(cappedDrift, T + 3_000_000), 1.15) &&
     MAX_DRIFT_TOTAL_PCT === 15)
   check('cap: active drift reports capped',
-    activeDrift(cappedDrift, T + 60_000)?.capped === true)
+    activeDrift(cappedDrift, T + 1_560_000)?.capped === true)
 
   // Same price on a second device: event order in the list and
   // late joining cannot change the computed price/candle.
@@ -1022,8 +1071,8 @@ console.log('slow margin drift (press = drift, press again = stop/reverse)')
   // Settlement includes drift exactly up to expiry.
   const settle = settlementPriceAtExpiryMs('NKB', 100, onePress, T + 60_000)
   const settleBase = adjustedPriceAtMs('NKB', 100, [], T + 59_999)
-  check('settlement: drift applied up to expiry (~+3%)',
-    approx(settle / settleBase, 1 + (0.5 * 59_999) / 10_000 / 100, 1e-9),
+  check('settlement: drift applied up to expiry (~+0.6%)',
+    approx(settle / settleBase, 1 + (DRIFT_RATE_PCT_PER_10S * 59_999) / 10_000 / 100, 1e-9),
     `${settle} vs base ${settleBase}`)
 
   // Drift is not a confirm and does not suppress Auto Mode.
@@ -1056,11 +1105,11 @@ console.log('slow margin drift (press = drift, press again = stop/reverse)')
   check('confirm recorded for the candle',
     confirmedDirectionForCandle(confirmedEvents, 'nkb', 60, T + 60_000, T + 55_000) === 'UP')
 
-  // Wicks include the drift path: strong UP drift mid-candle, then
-  // stop — the high reaches the drifted peak.
-  const wickEvents = [driftUp(T + 10_000, 15, 1), driftStop(T + 20_000, 'UP', 2)]
+  // Wicks include the drift path: UP drift mid-candle, then stop —
+  // the high reaches the drifted peak.
+  const wickEvents = [driftUp(T + 10_000, DRIFT_RATE_PCT_PER_10S, 1), driftStop(T + 50_000, 'UP', 2)]
   const wickCandle = adjustedClosedCandle('NKB', 100, wickEvents, T / 1000, 60)
-  const driftPeak = adjustedPriceAtMs('NKB', 100, wickEvents, T + 20_000)
+  const driftPeak = adjustedPriceAtMs('NKB', 100, wickEvents, T + 50_000)
   check('wick: high reaches the drift peak',
     wickCandle.high >= driftPeak * (1 - 1e-9),
     `high ${wickCandle.high} peak ${driftPeak}`)
@@ -1081,13 +1130,24 @@ console.log('slow margin drift (press = drift, press again = stop/reverse)')
     approx(driftMinute.low, driftAggregated.low, 1e-4),
     `${JSON.stringify(driftMinute)} vs ${JSON.stringify(driftAggregated)}`)
 
-  // Panel wiring: margin buttons drift, confirm buttons confirm.
+  // Panel wiring: drift buttons drift, confirm buttons confirm,
+  // margin % section is gone, Gap size % chips stay.
   const controlsSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
-  check('panel: margin buttons start/stop drift',
+  check('panel: drift buttons start/stop drift',
     controlsSrc.includes('handleDriftTap') && controlsSrc.includes('Stop drift'))
   check('panel: confirm buttons keep decisive confirm',
     controlsSrc.includes('handleConfirmDirection') &&
     controlsSrc.includes('Confirm UP') && controlsSrc.includes('Confirm DOWN'))
+  check('panel: no margin % section remains',
+    !controlsSrc.includes('Margin beyond open') &&
+    !controlsSrc.includes('candleMargin') &&
+    !controlsSrc.includes('setCandleMargin'))
+  check('panel: Gap size % chips still there',
+    controlsSrc.includes('Gap size (%)') &&
+    controlsSrc.includes('GAP UP') && controlsSrc.includes('GAP DOWN'))
+  const eventsSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
+  check('confirm writes chained capped events (candle-chain ids)',
+    eventsSrc.includes('candle-chain-') && eventsSrc.includes('magnitudesPct'))
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

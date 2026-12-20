@@ -351,40 +351,46 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
 }
 
 /* ------------------------------------------------------------------ */
-/* Slow drift directive (margin tap = slow continuous move)            */
+/* Slow drift directive (press = slow continuous move)                */
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's margin rule (2026-12-20): pressing the margin UP / DOWN
- * button must NOT jump the candle at once. One press starts a SLOW
- * drift in that direction — "the candle is down, I pressed margin
- * UP, now it keeps moving slowly toward UP until I press margin a
- * second time". Pressing the same direction again stops the drift;
- * pressing the opposite direction reverses it. The decisive move
- * is reserved for the last-10-seconds Confirm UP / Confirm DOWN,
- * which still sets the close colour exactly as before.
+ * NIrob's drift rule (2026-12-20): pressing Drift UP / DOWN must NOT
+ * jump the candle at once. One press starts an even SLOWER drift in
+ * that direction — a little up, a little down from the natural
+ * deterministic series, but net movement keeps going the selected
+ * way until he presses again. Pressing the same direction again
+ * stops the drift; pressing the opposite direction reverses it.
+ * There is no margin % setting: the rate is fixed at
+ * DRIFT_RATE_PCT_PER_10S (0.1% per 10 seconds = 0.01%/second, five
+ * times slower than the previous 0.5%-per-10s default), gentle
+ * enough that the base series' natural wiggle stays visible along
+ * the way. The decisive move is reserved for the last-10-seconds
+ * Confirm UP / Confirm DOWN, which closes the confirmed colour no
+ * matter how far price sits from the open.
  *
  * A drift is an ordinary executed event (source 'gap', existing
  * fields only — no firestore.rules change) whose document id
  * encodes the directive:
- *   drift-{createdMs}-{sequence}       start drifting (direction +
- *                                      magnitudePct = margin %)
+ *   drift-{createdMs}-{sequence}       start drifting (direction)
  *   drift-stop-{createdMs}-{sequence}  stop drifting
  * The price function INTEGRATES drift segments: a segment that
- * started at S with margin M% contributes a factor of
- * 1 ± min(M x elapsed/10s, 15)/100 at any time t — i.e. the
- * selected margin % of movement per 10 seconds (0.5% margin =
- * 0.05%/second, slow and visible, never a jump), capped at 15%
- * total per segment (the existing event cap; at the 0.5% default
- * the cap is reached after 5 minutes and the drift then rests).
- * The segment ends at the next drift event (stop or reverse) and
- * its factor then stays frozen, exactly like a gap that arrived
+ * started at S contributes a factor of
+ * 1 ± min(0.1 x elapsed/10s, 15)/100 at any time t, capped at 15%
+ * total per segment (the existing event cap; at the fixed rate the
+ * cap is reached after 25 minutes and the drift then rests). The
+ * segment ends at the next drift event (stop or reverse) and its
+ * factor then stays frozen, exactly like a gap that arrived
  * gradually. Because the factor is a pure function of the event
  * list and t, every device — including a late-joining client,
  * historical candles and settlement at expiry — computes the
- * identical price.
+ * identical price. The stored magnitudePct is ignored for drift
+ * (legacy events written with a selected margin % drift at the
+ * same fixed slow rate).
  */
 export const DRIFT_RATE_WINDOW_MS = 10_000
+/** Fixed slow drift rate: 0.1% per 10 seconds (0.01%/second). */
+export const DRIFT_RATE_PCT_PER_10S = 0.1
 /** Total drift cap per segment (%), the existing 15% event cap. */
 export const MAX_DRIFT_TOTAL_PCT = 15
 
@@ -424,8 +430,8 @@ export function isDriftEvent(e: MarketEvent): boolean {
 
 export interface DriftSegment {
   direction: Direction
-  /** Selected margin % — the drift moves this % per 10 seconds. */
-  marginPct: number
+  /** Fixed drift rate (% per 10 seconds) — DRIFT_RATE_PCT_PER_10S. */
+  ratePct: number
   startMs: number
   /** Stop/reverse instant; null while the drift is still running. */
   endMs: number | null
@@ -462,7 +468,7 @@ export function driftSegments(events: readonly MarketEvent[]): DriftSegment[] {
     if (parsed.action === 'start') {
       open = {
         direction: event.direction,
-        marginPct: clamp(event.magnitudePct, 0.01, MAX_DRIFT_TOTAL_PCT),
+        ratePct: DRIFT_RATE_PCT_PER_10S,
         startMs: event.executeAtMs,
         endMs: null,
         startEventId: event.id,
@@ -479,7 +485,7 @@ export function driftSegmentPctAt(segment: DriftSegment, atMs: number): number {
   const elapsedMs = effectiveMs - segment.startMs
   if (elapsedMs <= 0) return 0
   return Math.min(
-    (segment.marginPct * elapsedMs) / DRIFT_RATE_WINDOW_MS,
+    (segment.ratePct * elapsedMs) / DRIFT_RATE_WINDOW_MS,
     MAX_DRIFT_TOTAL_PCT,
   )
 }
@@ -504,7 +510,7 @@ export function driftFactorAt(events: readonly MarketEvent[], atMs: number): num
 
 export interface ActiveDrift {
   direction: Direction
-  marginPct: number
+  ratePct: number
   startMs: number
   /** Drift % accumulated so far in this segment. */
   driftedPct: number
@@ -523,7 +529,7 @@ export function activeDrift(
     const driftedPct = driftSegmentPctAt(segment, nowMs)
     return {
       direction: segment.direction,
-      marginPct: segment.marginPct,
+      ratePct: segment.ratePct,
       startMs: segment.startMs,
       driftedPct,
       capped: driftedPct >= MAX_DRIFT_TOTAL_PCT,
@@ -641,10 +647,10 @@ function includeEventExtremes(
   // a segment reaches its 15% cap is sampled here, so the wick
   // always reaches as far as the slow drift actually pushed price.
   for (const segment of driftSegments(events)) {
-    if (segment.marginPct <= 0) continue
+    if (segment.ratePct <= 0) continue
     const capMs =
       segment.startMs +
-      (MAX_DRIFT_TOTAL_PCT / segment.marginPct) * DRIFT_RATE_WINDOW_MS
+      (MAX_DRIFT_TOTAL_PCT / segment.ratePct) * DRIFT_RATE_WINDOW_MS
     if (capMs <= fromMs || capMs > toMs) continue
     if (segment.endMs !== null && capMs > segment.endMs) continue
     const atCap = adjustedPriceAtMs(symbol, basePrice, events, capMs)
@@ -1031,11 +1037,20 @@ export interface CandleDirectionMove {
    * the chosen colour.
    */
   targetPrice: number
-  /** Event magnitude (%) to apply now; at least the selected margin. */
+  /** First event magnitude (%) — magnitudesPct[0], kept for callers
+   * that only need a representative size. */
   magnitudePct: number
+  /**
+   * Every event magnitude (%) to apply now, each within the 15%
+   * rules cap, compounding exactly to the target. More than one
+   * when price sits farther than one capped event from the target —
+   * Confirm crosses the open no matter how far above/below price is.
+   */
+  magnitudesPct: number[]
   /** True when price was already beyond the open by the full margin. */
   alreadyBeyondMargin: boolean
-  /** True when crossing needs more than the 15% event cap. */
+  /** True when one event was not enough and the move is chained
+   * across multiple capped events (it still fully crosses). */
   capped: boolean
 }
 
@@ -1064,16 +1079,41 @@ export function runningCandleBucket(
 }
 
 /**
- * Default running-candle margin. 0.5% (raised from 0.1% on
- * 2026-12-20): NIrob taps UP/DOWN and expects to SEE the candle move
- * and flip colour immediately; 0.1% was barely visible against the
- * natural candle range. Still selectable in the panel (0.1–15%).
+ * Automatic Confirm margin: Confirm UP/DOWN lands price this far
+ * beyond the candle open. NIrob removed the margin % setting
+ * (2026-12-20) — sizing is automatic, and chained capped events
+ * (see sizeCandleMove) make the confirmed colour close no matter
+ * how far price sits from the open.
  */
-export const DEFAULT_CANDLE_MARGIN_PCT = 0.5
+export const CONFIRM_MARGIN_PCT = 0.5
 /** Smallest event magnitude the price engine writes (percent). */
 export const CANDLE_ARM_MARKER_PCT = 0.01
 /** Event magnitude cap enforced by firestore.rules. */
 export const MAX_EVENT_MAGNITUDE_PCT = 15
+
+/**
+ * Split a required price factor into event magnitudes that each
+ * respect the 15% rules cap and compound back to the factor, so a
+ * Confirm from farther than 15% away still crosses the open in one
+ * tap (several same-instant capped events). Equal geometric chunks
+ * keep every magnitude comfortably inside the cap and above the
+ * minimum marker.
+ */
+export function chainEventMagnitudes(direction: Direction, factor: number): number[] {
+  if (!Number.isFinite(factor) || factor <= 0) return []
+  const maxChunkFactor =
+    direction === 'UP' ? 1 + MAX_EVENT_MAGNITUDE_PCT / 100 : 1 - MAX_EVENT_MAGNITUDE_PCT / 100
+  const chunks =
+    direction === 'UP'
+      ? Math.max(1, Math.ceil(Math.log(factor) / Math.log(maxChunkFactor)))
+      : Math.max(1, Math.ceil(Math.log(factor) / Math.log(maxChunkFactor)))
+  const chunkFactor = Math.pow(factor, 1 / chunks)
+  const magnitude =
+    direction === 'UP' ? (chunkFactor - 1) * 100 : (1 - chunkFactor) * 100
+  return Array.from({ length: chunks }, () =>
+    Math.min(Math.max(magnitude, CANDLE_ARM_MARKER_PCT), MAX_EVENT_MAGNITUDE_PCT),
+  )
+}
 
 function sizeCandleMove(
   direction: Direction,
@@ -1114,12 +1154,14 @@ function sizeCandleMove(
       ? (targetPrice / currentPrice - 1) * 100
       : (1 - targetPrice / currentPrice) * 100
   const capped = rawPct > MAX_EVENT_MAGNITUDE_PCT
+  // Chain capped events so the move ALWAYS reaches the target —
+  // Confirm closes the confirmed colour however far price sits
+  // from the open, with no rules change (each event <= 15%).
+  const magnitudesPct = chainEventMagnitudes(direction, targetPrice / currentPrice)
   return {
     targetPrice,
-    magnitudePct: Math.min(
-      Math.max(rawPct, CANDLE_ARM_MARKER_PCT),
-      MAX_EVENT_MAGNITUDE_PCT,
-    ),
+    magnitudePct: magnitudesPct[0] ?? CANDLE_ARM_MARKER_PCT,
+    magnitudesPct,
     alreadyBeyondMargin,
     capped,
   }
