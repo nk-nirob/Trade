@@ -812,6 +812,18 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   )
   // Same trade set, switching the selected market / timeframe
   // changes the totals exactly as the embedded block recomputes.
+  // NIrob: real means real live balance only — demo/fake never show.
+  const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check(
+    'only Real-mode open positions are published to liveTrades',
+    tradeSrc.includes("snapshot.openPositions.filter(\n      (pos) => (pos.accountMode ?? 'demo') === 'real',"),
+  )
+  check('published amount is the real trade amount', tradeSrc.includes('amountUsd: pos.amountUsd'))
+  check(
+    'totals UI has no fake/seed amounts (sums live docs only)',
+    candleSrc.includes('UP {formatUsd(liveTotals.upUsd)}') &&
+      candleSrc.includes('DOWN {formatUsd(liveTotals.downUsd)}'),
+  )
   const otherMarket = totalsForCandle(trades, 'gbp-usd', T, 60, now)
   check('switching market switches totals', otherMarket.downUsd === 999 && otherMarket.upUsd === 0)
   const tf5s = totalsForCandle(trades, 'nkb', T + 40_000, 5, now)
