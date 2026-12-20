@@ -12,6 +12,12 @@
  *
  * Pending events can be cancelled/deleted; executed (including GAP
  * and Auto Mode) and cancelled history is shown per market.
+ *
+ * Live totals (NIrob, 2026-12-20): the separate Live Totals option
+ * was removed; the live (Real account) UP vs DOWN dollar totals now
+ * sit ABOVE the market selector here and follow the selected market
+ * + selected candle timeframe — open live trades expiring inside
+ * that timeframe's current candle. Demo trades never count.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, Clock, Trash2, X, Zap } from 'lucide-react'
@@ -33,10 +39,11 @@ import {
   runningCandleBucket,
   runningCandleOpenPrice,
   totalsExpiringAtClose,
+  totalsForCandle,
   type LiveTradeDoc,
   type MarketSettings,
 } from '../../services/marketControl'
-import { subscribeAllLiveTrades } from '../../services/liveTrades'
+import { deleteStaleLiveTrades, subscribeAllLiveTrades } from '../../services/liveTrades'
 import {
   MARKET_DELAY_OPTIONS,
   MARKET_PERCENT_OPTIONS,
@@ -50,7 +57,7 @@ import {
 } from '../../services/marketEvents'
 import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
-import { formatCountdown } from '../../lib/format'
+import { formatCountdown, formatUsd } from '../../lib/format'
 import {
   formatCandleCloseTime,
   formatDhakaClock,
@@ -116,9 +123,11 @@ export default function CandleControls() {
   // Only the latest tap may set the status message, so rapid
   // UP -> DOWN -> UP taps never show a stale direction.
   const candleTapRef = useRef(0)
-  // Open live trades, for the confirm prompt's UP $ / DOWN $ totals
-  // expiring at the selected candle's close (admin-read only).
+  // Open live trades (admin-read only): the live totals above the
+  // market selector and the confirm prompt's UP $ / DOWN $ totals.
   const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
+  const [cleaningStale, setCleaningStale] = useState(false)
+  const [staleMessage, setStaleMessage] = useState<string | null>(null)
 
   useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
 
@@ -219,6 +228,19 @@ export default function CandleControls() {
     candleCloseMs,
     nowMs,
   )
+  // Live totals above the market selector: real (Live account)
+  // dollars on UP vs DOWN for open trades expiring inside the
+  // CURRENT candle of the selected market + selected timeframe.
+  // Recomputed on every tick / snapshot / selection change, so it
+  // tracks market and timeframe taps and trades opening/settling.
+  const liveTotals = totalsForCandle(
+    liveTrades,
+    activeMarketId,
+    candleBucketStartMs,
+    candleTimeframe,
+    nowMs,
+  )
+  const staleLiveCount = liveTrades.filter((t) => t.expiryMs <= nowMs).length
   const confirmTotals = totalsExpiringAtClose(
     liveTrades,
     activeMarketId,
@@ -247,6 +269,21 @@ export default function CandleControls() {
             : fallback.state === 'equal-sides'
               ? 'No confirm: live UP and DOWN totals are equal, so Auto decides nothing and the candle closes naturally.'
               : 'No confirm: no live trades expire at this close, so Auto decides nothing and the candle closes naturally.'
+
+  async function handleCleanStaleLiveTrades(): Promise<void> {
+    setCleaningStale(true)
+    setStaleMessage(null)
+    try {
+      const deleted = await deleteStaleLiveTrades(liveTrades)
+      setStaleMessage(
+        deleted > 0
+          ? `Deleted ${deleted} stale live-trade record${deleted === 1 ? '' : 's'}.`
+          : 'No stale records could be deleted.',
+      )
+    } finally {
+      setCleaningStale(false)
+    }
+  }
 
   async function handleSchedule(): Promise<void> {
     setSuccess(null)
@@ -500,6 +537,78 @@ export default function CandleControls() {
               Multiplier ×{activeMultiplier.toFixed(4)}
             </div>
           </div>
+        )}
+      </div>
+
+      {/* Live totals — above the market selector (NIrob, 2026-12-20).
+          Follows the selected market + selected candle timeframe:
+          real (Live account) dollars on UP vs DOWN trades expiring
+          in that timeframe's current candle. Demo never counted. */}
+      <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h4 className="text-sm font-bold text-white">
+            Live totals{market ? ` — ${market.symbol}` : ''}{' '}
+            {timeframeLabel(candleTimeframe)} candle
+          </h4>
+          <p className="text-xs text-slate-400">
+            {formatTime(candleBucketStartMs)} – {formatTime(candleCloseMs)} ·
+            closes in {formatCountdown(candleCloseMs - nowMs)}
+          </p>
+        </div>
+        <p className="mt-1 text-xs text-slate-400">
+          Live (Real account) dollars on UP vs DOWN trades expiring in this
+          candle. Demo trades are never counted. Pick a market and candle
+          time below and the totals follow your selection.
+        </p>
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:gap-3">
+          <div className="rounded-xl border border-up/40 bg-up/10 px-4 py-3">
+            <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-up uppercase">
+              <ArrowUp className="h-3.5 w-3.5" /> UP
+            </p>
+            <p className="mt-0.5 text-2xl leading-tight font-extrabold text-white tabular-nums sm:text-3xl">
+              UP {formatUsd(liveTotals.upUsd)}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-400">
+              {liveTotals.upCount} live {liveTotals.upCount === 1 ? 'trade' : 'trades'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-down/40 bg-down/10 px-4 py-3">
+            <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-down uppercase">
+              <ArrowDown className="h-3.5 w-3.5" /> DOWN
+            </p>
+            <p className="mt-0.5 text-2xl leading-tight font-extrabold text-white tabular-nums sm:text-3xl">
+              DOWN {formatUsd(liveTotals.downUsd)}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-400">
+              {liveTotals.downCount} live {liveTotals.downCount === 1 ? 'trade' : 'trades'}
+            </p>
+          </div>
+        </div>
+        {liveTotals.upCount + liveTotals.downCount === 0 && (
+          <p className="mt-2.5 text-xs text-slate-500">
+            No open live trades expire in this candle. Totals appear here as
+            soon as a Live account trade is placed.
+          </p>
+        )}
+        {staleLiveCount > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <p className="text-xs text-slate-400">
+              {staleLiveCount} stale record{staleLiveCount === 1 ? '' : 's'}{' '}
+              (expiry passed, client disconnected) — excluded from the totals.
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleCleanStaleLiveTrades()}
+              disabled={cleaningStale}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-ink-800 disabled:opacity-60"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {cleaningStale ? 'Cleaning…' : 'Clean stale records'}
+            </button>
+          </div>
+        )}
+        {staleMessage && (
+          <p className="mt-2 text-xs font-semibold text-slate-300">{staleMessage}</p>
         )}
       </div>
 

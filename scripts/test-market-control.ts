@@ -22,6 +22,7 @@
  *
  * No test runner dependency — plain node (type stripping).
  */
+import { readFileSync } from 'fs'
 import {
   AUTO_TIMEFRAME_SECONDS,
   DEFAULT_CANDLE_MARGIN_PCT,
@@ -790,6 +791,31 @@ console.log('last-10s confirm prompt')
     promptTotals.upUsd === 2000 && promptTotals.downUsd === 300,
     JSON.stringify(promptTotals),
   )
+}
+
+
+console.log('live totals inside Candle Control (no Live Totals option)')
+{
+  // NIrob (2026-12-20): the Live Totals sidebar option is removed;
+  // the totals sit above the market selector in Candle Control and
+  // follow the selected market + selected candle timeframe.
+  const adminSrc = readFileSync('src/pages/Admin.tsx', 'utf8')
+  check('nav has no Live Totals option', !adminSrc.includes("label: 'Live Totals'"))
+  check('old #live-totals hash lands on Candle Control', adminSrc.includes("raw === 'live-totals') return 'candle'"))
+  const candleSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  const totalsAt = candleSrc.indexOf('Live totals — above the market selector')
+  const marketAt = candleSrc.indexOf('{/* Market selector */}')
+  check('live totals block renders above the market selector', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
+  check(
+    'embedded totals use selected market + timeframe bucket',
+    candleSrc.includes('totalsForCandle(\n    liveTrades,\n    activeMarketId,\n    candleBucketStartMs,\n    candleTimeframe,'),
+  )
+  // Same trade set, switching the selected market / timeframe
+  // changes the totals exactly as the embedded block recomputes.
+  const otherMarket = totalsForCandle(trades, 'gbp-usd', T, 60, now)
+  check('switching market switches totals', otherMarket.downUsd === 999 && otherMarket.upUsd === 0)
+  const tf5s = totalsForCandle(trades, 'nkb', T + 40_000, 5, now)
+  check('switching timeframe switches totals', tf5s.upUsd === 250 && tf5s.downUsd === 0, JSON.stringify(tf5s))
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

@@ -21,9 +21,10 @@
  * This page is exported only — the coordinator wires the route and
  * the navbar link. It also renders the deposit review queue, the
  * fully admin-managed Payment Settings (dynamic deposit methods),
- * market management + Auto Mode (`MarketControls`), live UP/DOWN
- * totals (`LiveTotalsControls`) and candle control for every market
- * (`CandleControls`). No withdrawal yet.
+ * market management + Auto Mode (`MarketControls`) and candle
+ * control for every market (`CandleControls`, with the live UP/DOWN
+ * totals embedded above its market selector — NIrob removed the
+ * separate Live Totals option 2026-12-20). No withdrawal yet.
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
@@ -38,7 +39,6 @@ import {
   Palette,
   Plus,
   RefreshCw,
-  Scale,
   ScrollText,
   Search,
   ShieldAlert,
@@ -73,7 +73,6 @@ import DepositRequestsControls from '../components/admin/DepositRequestsControls
 import PaymentSettingsControls from '../components/admin/PaymentSettingsControls'
 import IndicatorControls from '../components/admin/IndicatorControls'
 import CandleControls from '../components/admin/CandleControls'
-import LiveTotalsControls from '../components/admin/LiveTotalsControls'
 import MarketControls from '../components/admin/MarketControls'
 import NotificationControls from '../components/admin/NotificationControls'
 import StatCards from '../components/admin/StatCards'
@@ -97,7 +96,6 @@ type AdminSectionId =
   | 'dashboard'
   | 'add'
   | 'candle'
-  | 'live-totals'
   | 'markets'
   | 'auto'
   | 'deposits'
@@ -122,7 +120,6 @@ const ADMIN_NAV: {
     label: 'Trading Control',
     items: [
       { id: 'candle', label: 'Candle Control', icon: ChartCandlestick },
-      { id: 'live-totals', label: 'Live Totals', icon: Scale },
       { id: 'markets', label: 'Markets', icon: Store },
       { id: 'auto', label: 'Auto Mode', icon: Bot },
     ],
@@ -150,7 +147,12 @@ const ADMIN_NAV: {
 
 function sectionFromHash(): AdminSectionId {
   if (typeof window === 'undefined') return 'dashboard'
-  const id = window.location.hash.replace('#', '') as AdminSectionId
+  const raw = window.location.hash.replace('#', '')
+  // The Live Totals option was removed (2026-12-20): its totals now
+  // live inside Candle Control, so an old #live-totals link lands
+  // there instead of on a dead section.
+  if (raw === 'live-totals') return 'candle'
+  const id = raw as AdminSectionId
   return ADMIN_NAV.some((g) => g.items.some((i) => i.id === id))
     ? id
     : 'dashboard'
@@ -753,15 +755,8 @@ export default function Admin({
 
           {activeSection === 'candle' && (
             <>
-              {sectionHeading('Candle Control', 'Running-candle UP / DOWN, last-10-seconds confirm, scheduled moves and GAP for any market.')}
+              {sectionHeading('Candle Control', 'Live UP / DOWN totals, running-candle UP / DOWN, last-10-seconds confirm, scheduled moves and GAP for any market.')}
               <div className="mt-6"><CandleControls /></div>
-            </>
-          )}
-
-          {activeSection === 'live-totals' && (
-            <>
-              {sectionHeading('Live Totals', 'UP vs DOWN live dollars expiring in the current candle, per market and candle time.')}
-              <div className="mt-6"><LiveTotalsControls /></div>
             </>
           )}
 
