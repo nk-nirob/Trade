@@ -15,8 +15,8 @@ export default function Footer({ onGoTrade }: { onGoTrade?: () => void }) {
               </span>
             </a>
             <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-400">
-              A cryptocurrency trading simulation. Practise trading with simulated
-              prices and play money — no real funds, no real exchange connection.
+              A professional cryptocurrency and OTC trading platform with
+              advanced charts, Demo and Live accounts, and secure deposits.
             </p>
           </div>
           <div>
@@ -33,17 +33,16 @@ export default function Footer({ onGoTrade }: { onGoTrade?: () => void }) {
             </ul>
           </div>
           <div>
-            <h4 className="mb-4 text-sm font-semibold text-white">Coming soon</h4>
+            <h4 className="mb-4 text-sm font-semibold text-white">Accounts</h4>
             <ul className="space-y-2.5 text-sm text-slate-400">
-              <li>Trade page — Phase 2</li>
-              <li>Wallet &amp; profile — Phase 3</li>
-              <li>Your token API — future phase</li>
+              <li>Demo account</li>
+              <li>Live account</li>
+              <li>Deposit methods</li>
             </ul>
           </div>
         </div>
         <div className="mt-10 flex flex-col gap-3 border-t border-white/10 pt-6 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-          <p>© 2026 NS Trader — Trading simulation.</p>
-          <p>All prices are simulated data. Not financial advice. No real money is involved.</p>
+          <p>© 2026 NS Trader. All rights reserved.</p>
         </div>
       </div>
     </footer>

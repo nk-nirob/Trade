@@ -41,6 +41,7 @@ import DepositRequestsControls from '../components/admin/DepositRequestsControls
 import PaymentSettingsControls from '../components/admin/PaymentSettingsControls'
 import IndicatorControls from '../components/admin/IndicatorControls'
 import NkbControls from '../components/admin/NkbControls'
+import NotificationControls from '../components/admin/NotificationControls'
 import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
@@ -325,16 +326,26 @@ export default function Admin({
       </section>
 
       <section className="mt-8">
+        <h2 className="text-lg font-bold text-white">Notifications</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          Announcements shown behind the Trade bell. Add, edit, enable/disable
+          or delete notifications.
+        </p>
+        <div className="mt-3">
+          <NotificationControls />
+        </div>
+      </section>
+
+      <section className="mt-8">
         <h2 className="text-lg font-bold text-white">Markets</h2>
         <p className="mt-1 text-sm text-slate-400">
-          The {OTC_PAIRS.length} active markets. All prices are simulated (demo).
+          The {OTC_PAIRS.length} active markets.
         </p>
         <div className="mt-3 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-900">
           <table className="w-full min-w-[560px] text-left text-sm">
             <thead>
               <tr className="border-b border-ink-700 text-xs tracking-wide text-slate-400 uppercase">
                 <th className="px-4 py-3 font-semibold">Market</th>
-                <th className="px-4 py-3 font-semibold">Tag</th>
                 <th className="px-4 py-3 font-semibold">Base price</th>
                 <th className="px-4 py-3 font-semibold">Payout</th>
                 <th className="px-4 py-3 font-semibold">Min / Max trade</th>
@@ -344,17 +355,6 @@ export default function Admin({
               {OTC_PAIRS.map((pair) => (
                 <tr key={pair.symbol} className="border-b border-ink-800 last:border-b-0">
                   <td className="px-4 py-3 font-semibold text-white">{pair.symbol}</td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                        pair.kind === 'demo'
-                          ? 'bg-accent/15 text-accent'
-                          : 'bg-up/15 text-up'
-                      }`}
-                    >
-                      {pair.kind === 'demo' ? 'Demo' : 'Real'}
-                    </span>
-                  </td>
                   <td className="px-4 py-3 text-slate-300">
                     {pair.basePrice.toFixed(pair.decimals)}
                   </td>
@@ -383,7 +383,7 @@ export default function Admin({
       <section className="mt-8">
         <h2 className="text-lg font-bold text-white">NKB market controls</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Schedule UP / DOWN moves for the custom NKB demo market.
+          Schedule UP / DOWN moves for the custom NKB market.
         </p>
         <div className="mt-3">
           <NkbControls />

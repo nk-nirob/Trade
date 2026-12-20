@@ -4,17 +4,17 @@ const FEATURES = [
   {
     icon: LineChart,
     title: 'Live-style charts',
-    text: 'Candlestick charts, market depth and price history — powered by a clearly labelled simulated price engine.',
+    text: 'Candlestick charts, market depth and price history with fast, responsive updates.',
   },
   {
     icon: TrendingUp,
     title: 'UP / DOWN positions',
-    text: 'Test directional trades with UP and DOWN controls, entry prices and simulated profit & loss tracking.',
+    text: 'Place directional trades with UP and DOWN controls, entry prices and real-time profit & loss tracking.',
   },
   {
     icon: Wallet,
-    title: 'Practice wallet',
-    text: 'A play-money practice balance to trade with. No real deposits, no real withdrawals, no risk.',
+    title: 'Demo and Live wallets',
+    text: 'Switch between a $10,000 Demo balance and your Live account whenever you trade.',
   },
   {
     icon: ShieldCheck,
@@ -23,13 +23,13 @@ const FEATURES = [
   },
   {
     icon: Zap,
-    title: 'Built for your token',
-    text: 'A modular MarketDataService and PriceProvider mean your own token API plugs in later without a rebuild.',
+    title: 'Flexible markets',
+    text: 'Trade crypto and OTC pairs from one streamlined dashboard.',
   },
   {
     icon: PlayCircle,
-    title: 'Practise, then go live',
-    text: 'Learn the platform in simulation first. Real exchange connectivity is a future phase — never rushed.',
+    title: 'Trade your way',
+    text: 'Use your Demo account to learn the platform, then switch to Live when you are ready.',
   },
 ]
 

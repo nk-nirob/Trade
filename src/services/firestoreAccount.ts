@@ -90,11 +90,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
   }
 
   /**
-   * Clear only the local mirror. The Firestore document is left alone:
-   * the only caller (`TradeEngine.resetDemo`) writes a fresh state with
-   * `saveAccount` immediately after, which overwrites the document —
-   * deleting here first could race that write and resurrect a stale
-   * balance. Never write a hardcoded balance here.
+   * Clear only the local mirror. The Firestore document is left alone.
    */
   clearAccount(userId: string): void {
     try {

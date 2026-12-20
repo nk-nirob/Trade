@@ -70,10 +70,6 @@ export function AuthShell({
               {footer}
             </div>
           </div>
-          <p className="mt-4 text-center text-xs leading-relaxed text-slate-500">
-            Practice trading — no real money, no real trading. Your balance is
-            practice money.
-          </p>
         </div>
       </main>
     </div>

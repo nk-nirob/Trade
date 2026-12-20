@@ -50,9 +50,6 @@ export default function MarketTicker() {
         {row('a')}
         {row('b')}
       </div>
-      <span className="absolute top-0 right-0 hidden h-full items-center bg-ink-900 pr-4 pl-6 text-[10px] font-bold tracking-widest text-amber-400/90 sm:flex">
-        SIMULATED PRICES
-      </span>
     </div>
   )
 }

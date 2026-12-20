@@ -23,12 +23,9 @@
  *   4. Positions and history records are tagged with the mode they
  *      were placed in.
  *   5. setBalance (demo editor) only ever touches the demo balance.
- *   6. resetDemo restores the demo starting balance and returns the
- *      real balance to the last adopted admin grant.
- *   9. One-time $10,000 top-up on load: a stored $0 demo balance with
- *      zero positions and zero history becomes $10,000 (and
- *      resetDemo then restores $10,000); a stored $0 balance WITH
- *      history is never touched.
+ *   6. One-time $10,000 top-up on load: a stored $0 demo balance with
+ *      zero positions and zero history becomes $10,000; a stored $0
+ *      balance WITH history is never touched.
  *
  * No localStorage: the engine runs on an in-memory persistence, so
  * this runs on plain node.
@@ -224,18 +221,10 @@ async function main(): Promise<void> {
   assertClose(reloaded.getDemoBalance(), 5000, 'setBalance changes demo')
   assertClose(reloaded.getRealBalance(), 159.4, 'setBalance leaves real untouched')
 
-  // 8. resetDemo restores the demo start and returns real to the last
-  // adopted profile value ($160), clearing positions and history.
-  reloaded.resetDemo()
-  snap = await reloaded.getSnapshot()
-  assertClose(snap.demoBalanceUsd, 10_000, 'reset restores demo starting balance')
-  assertClose(snap.realBalanceUsd, 160, 'reset returns real to the adopted profile value')
-  assert(snap.history.length === 0, 'reset clears history')
-  assert(snap.openPositions.length === 0, 'reset clears open positions')
 
-  // 9. One-time $10,000 top-up for pre-existing $0 demo accounts:
+  // 8. One-time $10,000 top-up for pre-existing $0 demo accounts:
   // a stored $0 balance with no positions and no history loads as
-  // $10,000 and persists it (resetDemo then restores $10,000 too).
+  // $10,000 and persists it.
   const legacyPersistence = new MemoryPersistence()
   legacyPersistence.saveAccount({
     version: 1,
@@ -250,9 +239,9 @@ async function main(): Promise<void> {
   const legacy = new TradeEngine('legacy-user', legacyPersistence, 10_000)
   snap = await legacy.getSnapshot()
   assertClose(snap.demoBalanceUsd, 10_000, 'legacy $0 demo with no trades tops up to $10,000')
-  legacy.resetDemo()
-  snap = await legacy.getSnapshot()
-  assertClose(snap.demoBalanceUsd, 10_000, 'legacy top-up persists: reset restores $10,000')
+  const legacyReloaded = new TradeEngine('legacy-user', legacyPersistence, 10_000)
+  snap = await legacyReloaded.getSnapshot()
+  assertClose(snap.demoBalanceUsd, 10_000, 'legacy top-up persists across reload')
   // ...but a stored $0 balance WITH trade history is never touched.
   const tradedPersistence = new MemoryPersistence()
   tradedPersistence.saveAccount({

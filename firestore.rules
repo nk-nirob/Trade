@@ -49,6 +49,7 @@ rules_version = '2';
 //  leaderboard/{uid}             — live-account leaderboard entry; owner-write,
 //                                  others read only when realProfitUsd > 0
 //  settings/payments             — dynamic deposit methods + rate/limits; admin-write, signed-in read
+//  settings/notifications        — admin-managed bell notifications; admin-write, signed-in read
 //  depositRequests/{id}          — manual deposit requests; owner-create/read own,
 //                                  admin-read all + pending-only review
 service cloud.firestore {
@@ -343,6 +344,19 @@ service cloud.firestore {
         );
     }
 
+    // ---- Site notifications ---------------------------------------
+    // Admin-managed announcements for the Trade bell. The admin
+    // service validates every notification; these rules validate the
+    // document envelope. Only admins may write.
+    function validNotificationSettings() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['notifications', 'updatedAt', 'updatedBy'])
+        && d.notifications is list
+        && d.notifications.size() <= 50
+        && d.updatedAt is timestamp
+        && d.updatedBy == request.auth.uid;
+    }
+
     // ---- User documents -------------------------------------------
 
     match /users/{uid} {
@@ -466,6 +480,15 @@ service cloud.firestore {
     match /settings/payments {
       allow read: if isSignedIn();
       allow write: if isAdmin() && validPaymentSettings();
+    }
+
+    // ---- Site notifications ---------------------------------------
+    // Admin-managed announcements shown behind the Trade bell (see
+    // `src/services/notifications.ts`). Any signed-in user may read
+    // them; only admins may write them.
+    match /settings/notifications {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() && validNotificationSettings();
     }
 
     // ---- Deposit requests -----------------------------------------

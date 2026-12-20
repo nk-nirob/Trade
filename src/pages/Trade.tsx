@@ -76,6 +76,7 @@ import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, Candlestic
 import SiteLogo from '../components/SiteLogo'
 import AccountDropdown from '../components/AccountDropdown'
 import DepositModal from '../components/DepositModal'
+import NotificationsModal from '../components/NotificationsModal'
 import PairBadges from '../components/PairBadges'
 import {
   AccountModal,
@@ -161,6 +162,10 @@ import {
   syncOwnLeaderboardEntry,
 } from '../services/leaderboard'
 import { FirestoreAccountPersistence, seedTradingAccountMirrorIfNeeded } from '../services/firestoreAccount'
+import {
+  subscribeNotifications,
+  type SiteNotification,
+} from '../services/notifications'
 import { useAuth } from '../context/AuthContext'
 import { nextAmountDown, nextAmountUp, percentAmount } from '../services/amountStep'
 import { MAX_TRADE_USD, MIN_TRADE_USD } from '../services/TradingService'
@@ -362,19 +367,6 @@ function formatDurationHms(totalSeconds: number): string {
   const m = Math.floor((total % 3600) / 60)
   const s = total % 60
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
-/** Small pill showing a market's kind — "Demo" (amber) or "Real" (green). */
-function MarketKindTag({ kind }: { kind: OtcPair['kind'] }) {
-  return (
-    <span
-      className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
-        kind === 'real' ? 'bg-up/15 text-up' : 'bg-amber-400/15 text-amber-300'
-      }`}
-    >
-      {kind === 'real' ? 'Real' : 'Demo'}
-    </span>
-  )
 }
 
 /**
@@ -725,6 +717,10 @@ export default function Trade({
 
   /** Which sidebar panel/modal is open (null = the Trade view itself). */
   const [panel, setPanel] = useState<TradePanelId | null>(null)
+  /** Admin-managed bell notifications (enabled only, newest first). */
+  const [notifications, setNotifications] = useState<SiteNotification[]>([])
+  const [showNotifications, setShowNotifications] = useState(false)
+  useEffect(() => subscribeNotifications(setNotifications), [])
   /** Desktop/tablet: the hamburger in the top bar collapses the left sidebar. */
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true)
   /** Local demo-account creation date, kept on this device for the Account panel. */
@@ -2757,7 +2753,7 @@ export default function Trade({
     }
     const entryPrice = priceMapRef.current.get(livePair.symbol)
     if (entryPrice === undefined) {
-      setError('Waiting for the simulated price — try again in a second.')
+      setError('Waiting for the latest price — try again in a second.')
       return
     }
     // Local time ON: plan the trade against the local clock now (at
@@ -2815,7 +2811,7 @@ export default function Trade({
       return
     }
     if (currentPrice === null) {
-      setError('Waiting for the simulated price — try again in a second.')
+      setError('Waiting for the latest price — try again in a second.')
       return
     }
     // Real mode with no dollars: no trade, ever — Buy/Sell are
@@ -2838,19 +2834,6 @@ export default function Trade({
       setSelectedExpiryMs(null)
     }
   }, [now, selectedExpiryMs])
-
-  const resetDemo = () => {
-    if (!window.confirm('Reset your account? Your balance returns to your starting balance. Open positions and history will be cleared.')) {
-      return
-    }
-    engine.resetDemo()
-    setLastSettled(null)
-    setSelectedExpiryMs(null)
-    setSelectedPercent(null)
-    setShowPercentPicker(false)
-    setError(null)
-    void refresh()
-  }
 
   /**
    * Return a chart to the newest candles — the ONLY thing that moves a
@@ -3603,14 +3586,14 @@ export default function Trade({
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => setPanel('history')}
-            aria-label="Notifications — open trade history"
+            onClick={() => setShowNotifications(true)}
+            aria-label="Notifications"
             className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/5"
           >
             <Bell className="h-5 w-5" />
-            {openPositions.length > 0 && (
+            {notifications.length > 0 && (
               <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-down px-1 text-[10px] font-bold text-white">
-                {openPositions.length}
+                {notifications.length}
               </span>
             )}
           </button>
@@ -3673,14 +3656,14 @@ export default function Trade({
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => setPanel('history')}
-              aria-label="Notifications — open trade history"
+              onClick={() => setShowNotifications(true)}
+              aria-label="Notifications"
               className="relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-200 hover:bg-white/5"
             >
               <Bell className="h-5 w-5" />
-              {openPositions.length > 0 && (
+              {notifications.length > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-down px-1 text-[10px] font-bold text-white">
-                  {openPositions.length}
+                  {notifications.length}
                 </span>
               )}
             </button>
@@ -3707,7 +3690,7 @@ export default function Trade({
           <div
             ref={mobileChartContainerRef}
             className="h-full w-full min-w-0 [touch-action:none]"
-            aria-label="Simulated price chart — drag left or right to pan through earlier candles"
+            aria-label="Price chart — drag left or right to pan through earlier candles"
             onPointerDown={(e) => onChartPointerDown(true, e)}
             onPointerMove={(e) => onChartPointerMove(true, e)}
             onPointerUp={onChartPointerUp}
@@ -4002,7 +3985,6 @@ export default function Trade({
               <span className="min-w-0 flex-1 truncate text-sm font-bold text-white">
                 {pair?.symbol ?? 'No market — tap to choose'}
               </span>
-              {pair && <MarketKindTag kind={pair.kind} />}
               {pair && (
                 <span className="shrink-0 text-xs font-bold text-accent">{pair.payoutPercent}%</span>
               )}
@@ -4265,8 +4247,7 @@ export default function Trade({
           remaining space) and a fixed-width right trade panel. Only the
           Trades list inside the right panel scrolls. The old clock +
           balance row is gone — balance lives in the top bar, the clock
-          in the chart legend — and Reset account moved to the bottom of
-          the right panel; the old "More" button is covered by the
+          in the chart legend; the old "More" button is covered by the
           sidebar's More item, visible from 768px up. */}
       <div className="hidden min-h-0 flex-1 md:flex">
         {desktopSidebarOpen && <TradeSidebar activePanel={panel} onSelect={selectSidebar} />}
@@ -4305,7 +4286,6 @@ export default function Trade({
               >
                 <span className="flex items-center gap-1.5">
                   <span className="block text-sm font-bold text-white">{p.symbol}</span>
-                  <MarketKindTag kind={p.kind} />
                 </span>
                 <span className="mt-0.5 block text-xs font-semibold text-accent">
                   Payout {p.payoutPercent}%
@@ -4348,7 +4328,7 @@ export default function Trade({
                 <div className="min-w-0">
                   <h1 className="truncate text-xl font-bold text-white">{pair.symbol}</h1>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    Simulated OTC price — updates every second. Not a live market price.
+                    OTC price — updates every second.
                   </p>
                 </div>
                 <div className="min-w-0 text-right">
@@ -4417,7 +4397,7 @@ export default function Trade({
                     <span className="text-slate-300">{formatClock(now)}</span>
                   </>
                 ) : (
-                  <>Loading simulated candles…</>
+                  <>Loading candles…</>
                 )}
               </p>
               <div
@@ -4428,7 +4408,7 @@ export default function Trade({
                 <div
                   ref={chartContainerRef}
                   className="h-full w-full min-w-0 overflow-hidden [touch-action:none]"
-                  aria-label="Simulated price chart"
+                  aria-label="Price chart"
                   onPointerDown={(e) => onChartPointerDown(false, e)}
                   onPointerMove={(e) => onChartPointerMove(false, e)}
                   onPointerUp={onChartPointerUp}
@@ -4569,7 +4549,7 @@ export default function Trade({
               </div>
               <p className="mt-2 shrink-0 text-xs text-slate-500">
                 Candles: {timeframeLabel} each · Chart: {chartType} · Green = price up, red = price
-                down · Simulated data only.
+                down.
               </p>
             </section>
 
@@ -4659,7 +4639,7 @@ export default function Trade({
           <aside className="flex min-h-0 w-[320px] shrink-0 flex-col overflow-y-auto border-l border-white/10 bg-ink-900 p-4 xl:w-[340px]">
             <h2 className="text-lg font-bold text-white">Place a trade</h2>
             <p className="mt-1 text-xs text-slate-500">
-              Fixed-time trade: at expiry the simulated price decides win or loss.
+              Fixed-time trade: at expiry the closing price decides win or loss.
             </p>
 
             {/* Selected market — X removes this market any time. */}
@@ -4669,7 +4649,6 @@ export default function Trade({
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5">
                     <span className="block truncate text-sm font-bold text-white">{pair.symbol}</span>
-                    <MarketKindTag kind={pair.kind} />
                   </span>
                   <span className="block text-xs font-semibold text-accent">
                     Payout {pair.payoutPercent}%
@@ -5014,15 +4993,6 @@ export default function Trade({
               </div>
             </div>
 
-            {/* Reset account — moved here from the old clock/balance row. */}
-            <button
-              type="button"
-              onClick={resetDemo}
-              className="mt-3 inline-flex w-full shrink-0 items-center justify-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs font-semibold text-slate-300 hover:border-white/30"
-            >
-              <RotateCcw className="h-3.5 w-3.5" /> Reset account
-            </button>
-
             {/* Trade history opens as a modal — not shown inline any more. */}
             <button
               type="button"
@@ -5083,8 +5053,14 @@ export default function Trade({
       {panel === 'more' && (
         <MoreModal
           onSelect={(id) => setPanel(id)}
-          onResetDemo={resetDemo}
           onClose={() => setPanel(null)}
+        />
+      )}
+
+      {showNotifications && (
+        <NotificationsModal
+          notifications={notifications}
+          onClose={() => setShowNotifications(false)}
         />
       )}
 

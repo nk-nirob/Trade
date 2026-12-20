@@ -6,7 +6,7 @@ import SiteLogo from './SiteLogo'
 const LINKS = [
   { label: 'Features', href: '#features' },
   { label: 'How it works', href: '#how-it-works' },
-  { label: 'Notice', href: '#demo-notice' },
+  { label: 'Platform', href: '#platform' },
 ]
 
 export interface NavbarProps {
@@ -69,7 +69,7 @@ export default function Navbar({
                   key={link.href}
                   href={link.href}
                   className={`text-sm font-medium whitespace-nowrap text-slate-300 transition-colors hover:text-white ${
-                    link.href === '#demo-notice' ? 'hidden lg:inline-block' : ''
+                    link.href === '#platform' ? 'hidden lg:inline-block' : ''
                   }`}
                 >
                   {link.label}

@@ -19,10 +19,8 @@
  *   positions AND zero history records (see `load()`): an account
  *   that traded, or whose balance moved off $0, is never touched.
  * - The starting balance for this user is set at construction (default
- *   $10,000) and, once a trading account has been
- *   seeded, is read back from the persisted account's `startingBalanceUsd`
- *   — so `resetDemo()` restores $10,000 for every user,
- *   never a hardcoded $1,000.
+ *   $10,000) and, once a trading account has been seeded, is read back
+ *   from the persisted account's `startingBalanceUsd`.
  * - TWO balances: the engine holds a demo balance AND a real balance.
  *   The active account mode ('demo' | 'real', owned by the Trade page
  *   and persisted per user in localStorage) selects which balance a
@@ -144,7 +142,7 @@ export class TradeEngine {
    * engine's own post-trade real balance.
    */
   private lastAdoptedProfileRealBalanceUsd: number | undefined
-  /** Balance a fresh/reset account for this user restores to. */
+  /** Starting balance recorded for this user's account. */
   private startingBalanceUsd: number
   private activePairSymbols: string[] | null = null
   private listeners = new Set<() => void>()
@@ -202,7 +200,7 @@ export class TradeEngine {
      * so an account that traded (history/positions non-empty) or
      * whose balance moved off $0 is never touched. The new balance
      * AND the starting balance are persisted immediately, so the
-     * top-up never re-fires and `resetDemo()` restores $10,000.
+     * top-up never re-fires.
      * This also covers a server state adopted later by hydrate():
      * hydrate calls `load()` again after replacing the mirror.
      */
@@ -434,21 +432,6 @@ export class TradeEngine {
       this.emit()
     }
     return settled
-  }
-
-  /** Reset the demo account to this user's fresh starting balance ($10,000
-   * for every user) and clear open
-   * positions and history. This is a testing aid, not a grant. The
-   * real balance returns to the last admin-granted profile value (so
-   * a reset never creates or destroys admin dollars — it only clears
-   * the effect of real trades), or $0 when no grant was ever adopted. */
-  resetDemo(): void {
-    this.demoBalanceUsd = this.startingBalanceUsd
-    this.realBalanceUsd = Math.max(0, this.lastAdoptedProfileRealBalanceUsd ?? 0)
-    this.trading.restore({ positions: [], history: [] })
-    this.persistence.clearAccount(this.userId)
-    this.persist()
-    this.emit()
   }
 
   /**

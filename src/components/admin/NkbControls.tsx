@@ -204,7 +204,6 @@ export default function NkbControls() {
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
             Pick a direction, a %, and a time, then update — the move is scheduled
             and applied to every user&apos;s NKB chart when its time arrives.
-            Demo market only; prices are simulated.
           </p>
         </div>
         <div className="rounded-xl border border-ink-600 bg-ink-950 px-3 py-2 text-right">

@@ -63,7 +63,7 @@ export default function SignUp({
   return (
     <AuthShell
       title="Create your account"
-      subtitle="Sign up for a free NS Trader account. Registered accounts start with a $10,000 demo balance — real balance only after a deposit (coming soon). No card needed."
+      subtitle="Sign up for a free NS Trader account. Registered accounts start with a $10,000 Demo balance. Deposit to add Live balance. No card needed."
       error={error}
       onGoHome={onGoHome}
       footer={

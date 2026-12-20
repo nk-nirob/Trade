@@ -24,7 +24,6 @@ import {
   LifeBuoy,
   Pencil,
   Plus,
-  RotateCcw,
   Search,
   Store,
   TrendingDown,
@@ -60,19 +59,6 @@ export function AccountModeTag({ mode }: { mode: AccountMode }) {
 }
 
 export type TradePanelId = 'history' | 'support' | 'account' | 'leaderboard' | 'market' | 'more'
-
-/** Small pill showing a market's kind — "Demo" (amber) or "Real" (green). */
-function MarketKindTag({ kind }: { kind: OtcPair['kind'] }) {
-  return (
-    <span
-      className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
-        kind === 'real' ? 'bg-up/15 text-up' : 'bg-amber-400/15 text-amber-300'
-      }`}
-    >
-      {kind === 'real' ? 'Real' : 'Demo'}
-    </span>
-  )
-}
 
 /* ------------------------------------------------------------------ */
 /* Modal shell                                                         */
@@ -169,9 +155,6 @@ export function TradeSidebar({
         )
       })}
       <div className="mt-auto flex flex-col gap-1 pt-4">
-        <p className="px-1 text-center text-[10px] leading-tight text-slate-600">
-          Simulated data only
-        </p>
         {/* Help — same destination as Support, shown at the bottom of
             the rail like the Quotex reference (green Help button). */}
         <button
@@ -245,7 +228,6 @@ export function AddMarketModal({
                   <span className="min-w-0">
                     <span className="flex items-center gap-1.5">
                       <span className="block text-sm font-bold text-white">{pair.symbol}</span>
-                      <MarketKindTag kind={pair.kind} />
                     </span>
                     <span className="mt-0.5 block text-xs text-slate-500">
                       Payout {pair.payoutPercent}%
@@ -348,7 +330,6 @@ export function MobileMarketSheet({
                   <span className="min-w-0">
                     <span className="flex items-center gap-1.5">
                       <span className="block text-sm font-bold text-white">{pair.symbol}</span>
-                      <MarketKindTag kind={pair.kind} />
                     </span>
                     <span className="mt-0.5 block text-xs text-slate-500">
                       Payout {pair.payoutPercent}%
@@ -366,7 +347,7 @@ export function MobileMarketSheet({
           </p>
         )}
         <p className="mt-4 text-xs text-slate-500">
-          Tap any market to trade it. Prices are simulated — not live market prices.
+          Tap any market to open it in Trade.
         </p>
       </div>
     </div>
@@ -643,16 +624,8 @@ const SUPPORT_FAQ = [
     a: 'Pick a market tab, choose a trade time (for example 00:19), set an investment between $0.40 and $3,000, then tap Buy (price goes UP) or Sell (price goes DOWN). The trade settles exactly when the time elapses.',
   },
   {
-    q: 'Is this real money?',
-    a: 'No. Every price is simulated in your browser and your balance is practice money. No real money, deposits or withdrawals happen here.',
-  },
-  {
     q: 'Why did my trade win or lose?',
-    a: 'At expiry the live simulated price is compared with your entry price. If you picked UP and the price is higher, you win the payout; if it is lower, you lose the stake; if it is exactly equal, your stake is refunded.',
-  },
-  {
-    q: 'How do I reset my account?',
-    a: 'Use "Reset account" in the More menu. Your balance returns to your starting balance and open positions and history are cleared.',
+    a: 'At expiry the closing price is compared with your entry price. If you picked UP and the price is higher, you win the payout; if it is lower, you lose the stake; if it is exactly equal, your stake is refunded.',
   },
 ]
 
@@ -660,7 +633,7 @@ export function SupportModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Support" onClose={onClose}>
       <p className="mb-4 text-sm leading-relaxed text-slate-400">
-        Support for NS Trader. This is a trading simulation — no real funds are involved.
+        Get help with your NS Trader account, deposits, and trades.
       </p>
       <ul className="space-y-3">
         {SUPPORT_FAQ.map((item) => (
@@ -670,9 +643,6 @@ export function SupportModal({ onClose }: { onClose: () => void }) {
           </li>
         ))}
       </ul>
-      <p className="mt-4 text-xs text-slate-500">
-        Support address: support@ns-trader.demo (not a real support desk yet).
-      </p>
     </Modal>
   )
 }
@@ -739,7 +709,7 @@ export function AccountModal({
     ['Account ID', accountId],
     ['Email', email.trim() ? email : '—'],
     ['Account created', createdLabel],
-    ['Account type', 'Practice — simulated, no real money'],
+    ['Account type', accountMode === 'real' ? 'Live' : 'Demo'],
   ]
   return (
     <Modal title="Account" onClose={onClose}>
@@ -749,7 +719,7 @@ export function AccountModal({
         </span>
         <div>
           <p className="text-base font-bold text-white">{displayName}</p>
-          <p className="text-xs text-slate-500">Firebase account · practice, no real money</p>
+          <p className="text-xs text-slate-500">NS Trader account</p>
         </div>
       </div>
       <dl className="space-y-2">
@@ -958,8 +928,8 @@ export function LeaderboardModal({
   return (
     <Modal title="Leaderboard" onClose={onClose} wide>
       <p className="mb-4 text-sm text-slate-400">
-        Top 20 live traders by profit. Only Live account results count — Demo profit and loss are
-        never shown here, and a live loss is visible only to the trader who made it.
+        Top 20 live traders by profit. Only Live account results count, and a live
+        loss is visible only to the trader who made it.
       </p>
       {loading ? (
         <p className="py-6 text-center text-sm text-slate-400">Loading leaderboard…</p>
@@ -1068,11 +1038,9 @@ export function LeaderboardModal({
 
 export function MoreModal({
   onSelect,
-  onResetDemo,
   onClose,
 }: {
   onSelect: (panel: TradePanelId) => void
-  onResetDemo: () => void
   onClose: () => void
 }) {
   const entries: Array<{ id: TradePanelId; label: string; icon: typeof History }> = [
@@ -1100,23 +1068,7 @@ export function MoreModal({
             </li>
           )
         })}
-        <li>
-          <button
-            type="button"
-            onClick={() => {
-              onResetDemo()
-              onClose()
-            }}
-            className="flex w-full items-center gap-3 rounded-xl border border-white/10 bg-ink-850 px-4 py-3 text-left text-sm font-semibold text-white transition-colors hover:border-white/25"
-          >
-            <RotateCcw className="h-4 w-4 text-accent" />
-            Reset account (balance returns to your starting balance)
-          </button>
-        </li>
       </ul>
-      <p className="mt-4 text-xs text-slate-500">
-        NS Trader — practice trading. No real money, no real trading.
-      </p>
     </Modal>
   )
 }
