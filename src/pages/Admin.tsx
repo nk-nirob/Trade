@@ -26,7 +26,27 @@
  * (`CandleControls`). No withdrawal yet.
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { ArrowLeft, RefreshCw, Search, ShieldAlert, TrendingUp } from 'lucide-react'
+import {
+  Activity,
+  ArrowLeft,
+  Bell,
+  Bot,
+  ChartCandlestick,
+  CreditCard,
+  LayoutDashboard,
+  Menu,
+  Palette,
+  RefreshCw,
+  Scale,
+  ScrollText,
+  Search,
+  ShieldAlert,
+  Store,
+  TrendingUp,
+  Wallet,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import {
   ensureUserProfile,
@@ -62,6 +82,74 @@ import { serverNowMs } from '../services/serverClock'
 
 const inputClassName =
   'w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none'
+
+
+/**
+ * Sidebar navigation (NIrob, 2026-12-20): Dashboard first (the
+ * stat cards + users view from his screenshot), a 3-line hamburger
+ * on the left, and every option neatly organised with its OWN name —
+ * selecting an option opens only that section. Markets and Auto
+ * Mode are separate options/views. Hash deep-links (/nkadmin#candle)
+ * keep the section across refresh.
+ */
+type AdminSectionId =
+  | 'dashboard'
+  | 'candle'
+  | 'live-totals'
+  | 'markets'
+  | 'auto'
+  | 'deposits'
+  | 'payments'
+  | 'notifications'
+  | 'indicators'
+  | 'branding'
+  | 'audit'
+
+const ADMIN_NAV: {
+  label: string
+  items: { id: AdminSectionId; label: string; icon: LucideIcon }[]
+}[] = [
+  {
+    label: 'Overview',
+    items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }],
+  },
+  {
+    label: 'Trading Control',
+    items: [
+      { id: 'candle', label: 'Candle Control', icon: ChartCandlestick },
+      { id: 'live-totals', label: 'Live Totals', icon: Scale },
+      { id: 'markets', label: 'Markets', icon: Store },
+      { id: 'auto', label: 'Auto Mode', icon: Bot },
+    ],
+  },
+  {
+    label: 'Money',
+    items: [
+      { id: 'deposits', label: 'Deposit Requests', icon: Wallet },
+      { id: 'payments', label: 'Payment Settings', icon: CreditCard },
+    ],
+  },
+  {
+    label: 'Site',
+    items: [
+      { id: 'notifications', label: 'Notifications', icon: Bell },
+      { id: 'indicators', label: 'Indicators', icon: Activity },
+      { id: 'branding', label: 'Branding', icon: Palette },
+    ],
+  },
+  {
+    label: 'Records',
+    items: [{ id: 'audit', label: 'Audit Log', icon: ScrollText }],
+  },
+]
+
+function sectionFromHash(): AdminSectionId {
+  if (typeof window === 'undefined') return 'dashboard'
+  const id = window.location.hash.replace('#', '') as AdminSectionId
+  return ADMIN_NAV.some((g) => g.items.some((i) => i.id === id))
+    ? id
+    : 'dashboard'
+}
 
 export default function Admin({
   onGoHome,
@@ -328,6 +416,28 @@ export default function Admin({
     return () => clearTimeout(timer)
   }, [gate])
 
+  // Sidebar navigation state: active section (hash deep-linked),
+  // desktop collapse (icons only) and phone drawer.
+  const [activeSection, setActiveSection] =
+    useState<AdminSectionId>(sectionFromHash)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  useEffect(() => {
+    const onHashChange = () => setActiveSection(sectionFromHash())
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+  const selectSection = useCallback((id: AdminSectionId) => {
+    setActiveSection(id)
+    setMobileNavOpen(false)
+    window.history.replaceState(null, '', `#${id}`)
+    window.scrollTo({ top: 0 })
+  }, [])
+  const toggleSidebar = useCallback(() => {
+    if (window.innerWidth < 768) setMobileNavOpen((v) => !v)
+    else setSidebarCollapsed((v) => !v)
+  }, [])
+
   if (!authResolved || gate === 'checking') {
     return (
       <div className="mx-auto flex min-h-[60vh] w-full max-w-6xl items-center justify-center px-4 py-10">
@@ -406,219 +516,313 @@ export default function Admin({
     )
   }
 
+  const activeItem =
+    ADMIN_NAV.flatMap((g) => g.items).find((i) => i.id === activeSection) ??
+    ADMIN_NAV[0].items[0]
+
+  const sectionHeading = (title: string, description: string) => (
+    <div>
+      <h1 className="text-2xl font-bold text-white sm:text-3xl">{title}</h1>
+      <p className="mt-1 text-sm text-slate-400">{description}</p>
+    </div>
+  )
+
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:py-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="flex min-h-screen w-full bg-ink-950">
+      {/* Mobile drawer backdrop */}
+      {mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="Close menu"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-30 bg-black/70 md:hidden"
+        />
+      )}
+
+      {/* Left sidebar — every option has its own name; selecting one
+          opens only that section. Phone: overlay drawer via the
+          3-line (hamburger) button. Desktop: collapsible to icons. */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-ink-700 bg-ink-900 transition-all duration-200 md:sticky md:top-0 md:h-screen md:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        } ${sidebarCollapsed ? 'md:w-[76px]' : 'md:w-64'}`}
+      >
+        <div className="flex items-center gap-2.5 border-b border-ink-700 px-4 py-4">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
+            <ShieldAlert className="h-5 w-5" />
+          </span>
+          {!sidebarCollapsed && (
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-bold text-white">
+                NS Trader
+              </span>
+              <span className="block text-xs text-slate-400">Admin Panel</span>
+            </span>
+          )}
           <button
             type="button"
-            onClick={onGoHome}
-            className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 transition-colors hover:text-white"
+            aria-label="Close menu"
+            onClick={() => setMobileNavOpen(false)}
+            className="ml-auto rounded-lg p-1.5 text-slate-400 hover:bg-ink-800 hover:text-white md:hidden"
           >
-            <ArrowLeft className="h-3.5 w-3.5" /> Back to home
+            <X className="h-5 w-5" />
           </button>
-          <h1 className="text-2xl font-bold text-white sm:text-3xl">Admin Panel</h1>
-          <p className="mt-1 text-sm text-slate-400">
-            User management, deposits, presence and admin activity.
-          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4" aria-label="Admin sections">
+          {ADMIN_NAV.map((group) => (
+            <div key={group.label} className="mb-5">
+              {!sidebarCollapsed && (
+                <p className="px-2 pb-2 text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                  {group.label}
+                </p>
+              )}
+              <ul className="space-y-1">
+                {group.items.map((item) => {
+                  const Icon = item.icon
+                  const isActive = item.id === activeSection
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => selectSection(item.id)}
+                        aria-current={isActive ? 'page' : undefined}
+                        title={item.label}
+                        className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
+                          isActive
+                            ? 'bg-accent text-ink-950'
+                            : 'text-slate-300 hover:bg-ink-800 hover:text-white'
+                        } ${sidebarCollapsed ? 'md:justify-center md:px-0' : ''}`}
+                      >
+                        <Icon className="h-5 w-5 shrink-0" />
+                        <span className={sidebarCollapsed ? 'md:hidden' : ''}>
+                          {item.label}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          ))}
+        </nav>
+
+        <div className="space-y-1 border-t border-ink-700 px-3 py-3">
           <button
             type="button"
             onClick={onGoTrade}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
+            title="Trade"
+            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-300 hover:bg-ink-800 hover:text-white ${sidebarCollapsed ? 'md:justify-center md:px-0' : ''}`}
           >
-            <TrendingUp className="h-4 w-4" /> Trade
+            <TrendingUp className="h-5 w-5 shrink-0" />
+            <span className={sidebarCollapsed ? 'md:hidden' : ''}>Trade</span>
           </button>
           <button
             type="button"
-            onClick={() => void refresh()}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
+            onClick={onGoHome}
+            title="Back to home"
+            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-300 hover:bg-ink-800 hover:text-white ${sidebarCollapsed ? 'md:justify-center md:px-0' : ''}`}
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            {loading ? 'Refreshing…' : 'Refresh'}
+            <ArrowLeft className="h-5 w-5 shrink-0" />
+            <span className={sidebarCollapsed ? 'md:hidden' : ''}>Back to home</span>
           </button>
         </div>
-      </div>
+      </aside>
 
-      {error && (
-        <p className="mt-4 rounded-xl border border-down/40 bg-down/10 px-4 py-3 text-sm font-semibold text-down">
-          {error}
-        </p>
-      )}
+      {/* Content — one section at a time */}
+      <div className="min-w-0 flex-1">
+        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-ink-700 bg-ink-950/95 px-4 py-3 backdrop-blur sm:px-6">
+          <button
+            type="button"
+            aria-label="Toggle menu"
+            onClick={toggleSidebar}
+            className="rounded-xl border border-ink-600 p-2 text-slate-200 hover:bg-ink-800"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <p className="truncate text-base font-bold text-white">{activeItem.label}</p>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onGoTrade}
+              className="hidden items-center gap-1.5 rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800 sm:inline-flex"
+            >
+              <TrendingUp className="h-4 w-4" /> Trade
+            </button>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              {loading ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+        </header>
 
-      <div className="mt-6">
-        {stats ? (
-          <StatCards stats={stats} />
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="h-[92px] animate-pulse rounded-2xl border border-ink-700 bg-ink-900" />
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-5">
-        <section className="lg:col-span-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-white">
-              Users{' '}
-              <span className="text-sm font-semibold text-slate-400">
-                ({filteredUsers.length} of {users.length})
-              </span>
-            </h2>
-            {lastRefreshedAt && (
-              <span className="text-xs text-slate-500">
-                Updated {new Date(lastRefreshedAt).toLocaleTimeString('en-GB', { hour12: false, timeZone: 'Asia/Dhaka' })}
-              </span>
-            )}
-          </div>
-          <div className="relative mt-3">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              placeholder="Search by name or email…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search users by name or email"
-              className={inputClassName}
-            />
-          </div>
-          <div className="mt-3">
-            <UserTable
-              users={filteredUsers}
-              selectedUid={selectedUid}
-              onSelect={(u) => setSelectedUid(u.uid)}
-            />
-          </div>
-          <p className="mt-3 text-xs text-slate-500">
-            Online means the user&apos;s last presence heartbeat was within the last 90
-            seconds. Click a user to adjust their balance or change their role.
-          </p>
-        </section>
-
-        <section className="lg:col-span-2">
-          <h2 className="text-lg font-bold text-white">User details</h2>
-          <div className="mt-3">
-            {selectedUser ? (
-              <UserDetailPanel
-                user={selectedUser}
-                adminUid={user.uid}
-                isSelf={selectedUser.uid === user.uid}
-                onClose={() => setSelectedUid(null)}
-                onChanged={() => void refresh()}
-              />
-            ) : (
-              <div className="rounded-2xl border border-dashed border-ink-600 bg-ink-900/60 px-4 py-10 text-center text-sm text-slate-400">
-                Select a user from the list to adjust their balance or change their role.
+        <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+          {activeSection === 'dashboard' && (
+            <>
+              <div>
+                <h1 className="text-2xl font-bold text-white sm:text-3xl">Admin Panel</h1>
+                <p className="mt-1 text-sm text-slate-400">
+                  User management, deposits, presence and admin activity.
+                </p>
               </div>
-            )}
-          </div>
-        </section>
+
+              {error && (
+                <p className="mt-4 rounded-xl border border-down/40 bg-down/10 px-4 py-3 text-sm font-semibold text-down">
+                  {error}
+                </p>
+              )}
+
+              <div className="mt-6">
+                {stats ? (
+                  <StatCards stats={stats} />
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {[0, 1, 2].map((i) => (
+                      <div key={i} className="h-[92px] animate-pulse rounded-2xl border border-ink-700 bg-ink-900" />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-5">
+                <section className="lg:col-span-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="text-lg font-bold text-white">
+                      Users{' '}
+                      <span className="text-sm font-semibold text-slate-400">
+                        ({filteredUsers.length} of {users.length})
+                      </span>
+                    </h2>
+                    {lastRefreshedAt && (
+                      <span className="text-xs text-slate-500">
+                        Updated {new Date(lastRefreshedAt).toLocaleTimeString('en-GB', { hour12: false, timeZone: 'Asia/Dhaka' })}
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative mt-3">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="search"
+                      placeholder="Search by name or email…"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      aria-label="Search users by name or email"
+                      className={inputClassName}
+                    />
+                  </div>
+                  <div className="mt-3">
+                    <UserTable
+                      users={filteredUsers}
+                      selectedUid={selectedUid}
+                      onSelect={(u) => setSelectedUid(u.uid)}
+                    />
+                  </div>
+                  <p className="mt-3 text-xs text-slate-500">
+                    Online means the user&apos;s last presence heartbeat was within the last 90
+                    seconds. Click a user to adjust their balance or change their role.
+                  </p>
+                </section>
+
+                <section className="lg:col-span-2">
+                  <h2 className="text-lg font-bold text-white">User details</h2>
+                  <div className="mt-3">
+                    {selectedUser ? (
+                      <UserDetailPanel
+                        user={selectedUser}
+                        adminUid={user.uid}
+                        isSelf={selectedUser.uid === user.uid}
+                        onClose={() => setSelectedUid(null)}
+                        onChanged={() => void refresh()}
+                      />
+                    ) : (
+                      <div className="rounded-2xl border border-dashed border-ink-600 bg-ink-900/60 px-4 py-10 text-center text-sm text-slate-400">
+                        Select a user from the list to adjust their balance or change their role.
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+            </>
+          )}
+
+          {activeSection === 'candle' && (
+            <>
+              {sectionHeading('Candle Control', 'Running-candle UP / DOWN, last-10-seconds confirm, scheduled moves and GAP for any market.')}
+              <div className="mt-6"><CandleControls /></div>
+            </>
+          )}
+
+          {activeSection === 'live-totals' && (
+            <>
+              {sectionHeading('Live Totals', 'UP vs DOWN live dollars expiring in the current candle, per market and candle time.')}
+              <div className="mt-6"><LiveTotalsControls /></div>
+            </>
+          )}
+
+          {activeSection === 'markets' && (
+            <>
+              {sectionHeading('Markets', 'Add markets, edit payout and trade limits, enable or disable any market.')}
+              <div className="mt-6"><MarketControls view="markets" /></div>
+            </>
+          )}
+
+          {activeSection === 'auto' && (
+            <>
+              {sectionHeading('Auto Mode', 'Per-market Auto Mode: the side with more live dollars loses, unless you manually set that candle.')}
+              <div className="mt-6"><MarketControls view="auto" /></div>
+            </>
+          )}
+
+          {activeSection === 'deposits' && (
+            <>
+              {sectionHeading('Deposit Requests', 'Verify each payment, then approve to credit the user\u2019s Live balance or reject it.')}
+              <div className="mt-6">
+                <DepositRequestsControls adminUid={user.uid} onChanged={() => void refresh()} />
+              </div>
+            </>
+          )}
+
+          {activeSection === 'payments' && (
+            <>
+              {sectionHeading('Payment Settings', 'Deposit methods are fully admin-managed — add, edit, reorder, enable/disable or delete methods, and set the rate and limits.')}
+              <div className="mt-6"><PaymentSettingsControls /></div>
+            </>
+          )}
+
+          {activeSection === 'notifications' && (
+            <>
+              {sectionHeading('Notifications', 'Announcements shown behind the Trade bell. Add, edit, enable/disable or delete notifications.')}
+              <div className="mt-6"><NotificationControls /></div>
+            </>
+          )}
+
+          {activeSection === 'indicators' && (
+            <>
+              {sectionHeading('Indicators', 'Chart indicators for the Trade page — add new ones, or enable, disable and remove the current ones. Changes apply to every user\u2019s chart live.')}
+              <div className="mt-6"><IndicatorControls adminUid={user.uid} /></div>
+            </>
+          )}
+
+          {activeSection === 'branding' && (
+            <>
+              {sectionHeading('Branding', 'Change the site logo shown in the header, on the Sign In / Sign Up pages, and on the loading screen.')}
+              <div className="mt-6"><BrandingControls /></div>
+            </>
+          )}
+
+          {activeSection === 'audit' && (
+            <>
+              {sectionHeading('Audit Log', 'Every balance adjustment, real-balance change, role change, indicator change and deposit approval/rejection, latest first.')}
+              <div className="mt-6"><AuditLog records={audit} /></div>
+            </>
+          )}
+        </main>
       </div>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Deposit requests</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Verify each payment, then approve to credit the user&apos;s Live
-          balance or reject it.
-        </p>
-        <div className="mt-3">
-          <DepositRequestsControls
-            adminUid={user.uid}
-            onChanged={() => void refresh()}
-          />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Payment Settings</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Deposit methods are fully admin-managed — add, edit, reorder,
-          enable/disable or delete methods, and set the rate and limits.
-        </p>
-        <div className="mt-3">
-          <PaymentSettingsControls />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Notifications</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Announcements shown behind the Trade bell. Add, edit, enable/disable
-          or delete notifications.
-        </p>
-        <div className="mt-3">
-          <NotificationControls />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Markets &amp; Auto Mode</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Add markets, edit payout and limits, enable/disable, and set Auto Mode.
-        </p>
-        <div className="mt-3">
-          <MarketControls />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Live trade totals</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          UP vs DOWN live dollars expiring in the current candle, per market and
-          candle time.
-        </p>
-        <div className="mt-3">
-          <LiveTotalsControls />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Branding</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Change the site logo shown in the header, on the Sign In / Sign Up
-          pages, and on the loading screen.
-        </p>
-        <div className="mt-3">
-          <BrandingControls />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Candle control</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Auto Mode, running-candle UP / DOWN, scheduled moves and GAP for
-          any market.
-        </p>
-        <div className="mt-3">
-          <CandleControls />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Indicators</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Chart indicators for the Trade page — add new ones, or enable, disable and remove
-          the current ones. Changes apply to every user&apos;s chart live.
-        </p>
-        <div className="mt-3">
-          <IndicatorControls adminUid={user.uid} />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Audit log</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Every balance adjustment, real-balance change, role change, indicator change
-          and deposit approval/rejection, latest first.
-        </p>
-        <div className="mt-3">
-          <AuditLog records={audit} />
-        </div>
-      </section>
     </div>
   )
 }

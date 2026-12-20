@@ -78,7 +78,15 @@ function autoEditsFromSettings(
   return edits
 }
 
-export default function MarketControls() {
+export default function MarketControls({
+  view = 'markets',
+}: {
+  /** 'markets' = market list only; 'auto' = Auto Mode settings only.
+   *  NIrob asked for each Admin option to have its own name/view, so
+   *  Markets and Auto Mode are separate sidebar options sharing this
+   *  component's load/save logic (same settings document). */
+  view?: 'markets' | 'auto'
+}) {
   const { user } = useAuth()
   const [settings, setSettings] = useState<MarketSettings | null>(null)
   const [edits, setEdits] = useState<Record<string, MarketEdit>>({})
@@ -264,13 +272,17 @@ export default function MarketControls() {
 
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900 p-4 sm:p-6">
-      <h3 className="text-base font-bold text-white">Markets</h3>
+      <h3 className="text-base font-bold text-white">
+        {view === 'auto' ? 'Auto Mode' : 'Markets'}
+      </h3>
       <p className="mt-1 max-w-2xl text-sm text-slate-400">
-        Add markets, edit payout and trade limits, enable or disable any market,
-        and set Auto Mode per market. Click Save changes to publish.
+        {view === 'auto'
+          ? 'Set Auto Mode per market: toggle, dollar threshold and deciding gap. Click Save changes to publish.'
+          : 'Add markets, edit payout and trade limits, and enable or disable any market. Click Save changes to publish.'}
       </p>
 
       {/* Add a market */}
+      {view === 'markets' && (
       <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">
         <h4 className="text-sm font-bold text-white">Add a market</h4>
         <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -334,6 +346,7 @@ export default function MarketControls() {
           <Plus className="h-4 w-4" /> Add market
         </button>
       </div>
+      )}
 
       {/* Market rows */}
       <ul className="mt-5 space-y-3">
@@ -362,6 +375,7 @@ export default function MarketControls() {
                     Base {market.basePrice.toFixed(market.decimals)}
                   </span>
                 </p>
+                {view === 'markets' && (
                 <span className="flex gap-2">
                   <button
                     type="button"
@@ -385,8 +399,10 @@ export default function MarketControls() {
                     </button>
                   )}
                 </span>
+                )}
               </div>
 
+              {view === 'markets' && (
               <div className="mt-3 grid grid-cols-3 gap-3">
                 <div>
                   <label className={labelClassName} htmlFor={`payout-${id}`}>Payout %</label>
@@ -419,8 +435,10 @@ export default function MarketControls() {
                   />
                 </div>
               </div>
+              )}
 
               {/* Auto Mode */}
+              {view === 'auto' && (
               <div className="mt-3 rounded-xl border border-accent/40 bg-ink-900 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-bold text-white">
@@ -474,6 +492,7 @@ export default function MarketControls() {
                   </div>
                 </div>
               </div>
+              )}
             </li>
           )
         })}
