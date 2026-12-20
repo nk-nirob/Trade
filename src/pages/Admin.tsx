@@ -36,6 +36,7 @@ import {
   LayoutDashboard,
   Menu,
   Palette,
+  Plus,
   RefreshCw,
   Scale,
   ScrollText,
@@ -94,6 +95,7 @@ const inputClassName =
  */
 type AdminSectionId =
   | 'dashboard'
+  | 'add'
   | 'candle'
   | 'live-totals'
   | 'markets'
@@ -111,7 +113,10 @@ const ADMIN_NAV: {
 }[] = [
   {
     label: 'Overview',
-    items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }],
+    items: [
+      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { id: 'add', label: 'Add & Manage', icon: Plus },
+    ],
   },
   {
     label: 'Trading Control',
@@ -812,6 +817,61 @@ export default function Admin({
             <>
               {sectionHeading('Branding', 'Change the site logo shown in the header, on the Sign In / Sign Up pages, and on the loading screen.')}
               <div className="mt-6"><BrandingControls /></div>
+            </>
+          )}
+
+
+          {activeSection === 'add' && (
+            <>
+              {sectionHeading('Add & Manage', 'Everything you can add, in one place — market, indicator, deposit option, notification and logo. Each form below is the same one from its own section; nothing works differently here.')}
+              <div className="mt-5 flex flex-wrap gap-2">
+                {[
+                  ['add-market', 'Add Market'],
+                  ['add-indicator', 'Add Indicator'],
+                  ['add-deposit-option', 'Add Deposit Option'],
+                  ['add-notification', 'Add Notification'],
+                  ['add-logo', 'Add Logo'],
+                ].map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-ink-600 px-3.5 py-2 text-sm font-bold text-slate-200 hover:bg-ink-800"
+                  >
+                    <Plus className="h-4 w-4 text-accent" /> {label}
+                  </button>
+                ))}
+              </div>
+
+              <section id="add-market" className="mt-10 scroll-mt-24">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Store className="h-5 w-5 text-accent" /> Add Market</h2>
+                <p className="mt-1 text-sm text-slate-400">Add a new market for every user, or edit payout, trade limits and on/off for the markets below.</p>
+                <div className="mt-4"><MarketControls view="markets" /></div>
+              </section>
+
+              <section id="add-indicator" className="mt-12 scroll-mt-24">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Activity className="h-5 w-5 text-accent" /> Add Indicator</h2>
+                <p className="mt-1 text-sm text-slate-400">Add a chart indicator — it draws on every user’s Trade chart. Drawing tools (lines, rectangle, text) are already built into the Trade chart for users.</p>
+                <div className="mt-4"><IndicatorControls adminUid={user.uid} /></div>
+              </section>
+
+              <section id="add-deposit-option" className="mt-12 scroll-mt-24">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><CreditCard className="h-5 w-5 text-accent" /> Add Deposit Option</h2>
+                <p className="mt-1 text-sm text-slate-400">Add a deposit method (bKash, Nagad, Binance or any new one), or edit, reorder, enable/disable the methods below.</p>
+                <div className="mt-4"><PaymentSettingsControls /></div>
+              </section>
+
+              <section id="add-notification" className="mt-12 scroll-mt-24">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Bell className="h-5 w-5 text-accent" /> Add Notification</h2>
+                <p className="mt-1 text-sm text-slate-400">Add an announcement behind the Trade bell, or edit, enable/disable the notifications below.</p>
+                <div className="mt-4"><NotificationControls /></div>
+              </section>
+
+              <section id="add-logo" className="mt-12 scroll-mt-24">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Palette className="h-5 w-5 text-accent" /> Add Logo</h2>
+                <p className="mt-1 text-sm text-slate-400">Set the site logo shown in the header, on Sign In / Sign Up, and on the loading screen.</p>
+                <div className="mt-4"><BrandingControls /></div>
+              </section>
             </>
           )}
 
