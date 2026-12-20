@@ -67,6 +67,7 @@ import {
   latestCandleDirectives,
   marketIdOf,
   nextAutoCloseMs,
+  runningCandleOpenPrice,
   type CandleDirective,
   type LiveTradeDoc,
   type MarketSettings,
@@ -460,7 +461,7 @@ function sweepCandleHolds(): void {
       candleHoldHandled.add(directive.eventId)
       const bucketStartMs =
         directive.candleCloseMs - directive.timeframeSeconds * 1000
-      const openPrice = adjustedPriceAtMs(market.symbol, market.basePrice, events, bucketStartMs)
+      const openPrice = runningCandleOpenPrice(market.symbol, market.basePrice, events, bucketStartMs)
       const currentPrice = adjustedPriceAtMs(market.symbol, market.basePrice, events, now)
       const move = decideCandleHold(
         directive.direction,

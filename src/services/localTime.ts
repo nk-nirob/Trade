@@ -1,35 +1,140 @@
 /**
- * Local-time helpers — candle buckets and trade expiry aligned to the
- * user's LOCAL wall clock, not UTC.
+ * Market-time helpers — candle buckets, trade expiry and every clock
+ * label aligned to ONE canonical wall clock: Asia/Dhaka.
  *
  * Why this exists: lightweight-charts formats its time axis in UTC by
  * default and the old bucket math (`floor(epoch / tf) * tf`) anchored
- * candles to UTC boundaries. For a user in Asia/Dhaka (UTC+6) that put
- * 12h candles on 06:00/18:00 local and 1d candles on 06:00 local, and
- * the time axis showed UTC clock times. Everything here is anchored at
- * local midnight instead, so a 1m candle starts/ends exactly on the
- * local minute (:00 seconds), 5m on the 5-minute mark, 1h on the hour,
- * and 1d at local midnight.
+ * candles to UTC boundaries. The next iteration anchored buckets to
+ * the DEVICE's local midnight while Admin displayed the close in
+ * Dhaka time, so a phone/desktop in another timezone (or with a wrong
+ * timezone setting) showed a different candle closing time in Trade
+ * than in Admin candle control, and long-timeframe buckets could be
+ * different candles entirely.
+ *
+ * Everything here is therefore anchored at Asia/Dhaka midnight,
+ * regardless of the device timezone: a 1m candle starts/ends exactly
+ * on the Dhaka minute (:00 seconds), 5m on the 5-minute mark, 1h on
+ * the hour, 12h at Dhaka midnight/noon, and 1d at Dhaka midnight.
+ * Trade, Admin, the scheduler and Auto Mode all call these same
+ * functions, so the same selected timeframe always means the same
+ * candle and the same closing instant everywhere.
  *
  * All functions are pure and take `nowMs` explicitly so they are easy
- * to unit-test (pass a fixed timestamp, e.g. in Asia/Dhaka).
+ * to unit-test under any device timezone.
  */
 import type { BusinessDay, TickMarkType, Time, UTCTimestamp } from 'lightweight-charts'
 
 const MS_PER_SECOND = 1000
 const SECONDS_PER_DAY = 86400
 
-/** Local midnight (start of the local day) for the given epoch-ms time. */
-export function localDayStartMs(nowMs: number): number {
-  const d = new Date(nowMs)
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+/** The one canonical market timezone for every candle and clock label. */
+export const MARKET_TIME_ZONE = 'Asia/Dhaka'
+
+const dhakaPartsFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: MARKET_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+})
+
+interface DhakaParts {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+}
+
+/** Asia/Dhaka wall-clock parts for an epoch-ms instant. */
+function dhakaParts(ms: number): DhakaParts {
+  const values: Record<string, number> = {}
+  for (const part of dhakaPartsFormatter.formatToParts(ms)) {
+    if (part.type !== 'literal') values[part.type] = Number(part.value)
+  }
+  return {
+    year: values.year,
+    month: values.month,
+    day: values.day,
+    // Defensive: some engines report midnight as hour 24 with h23.
+    hour: values.hour % 24,
+    minute: values.minute,
+    second: values.second,
+  }
 }
 
 /**
- * Start of the local-clock bucket containing `nowMs`, for a bucket of
- * `bucketSeconds` seconds. Buckets are anchored at local midnight, so
- * they line up with the local wall clock for every timeframe the app
- * offers (5s … 1d — all divide the day evenly).
+ * Epoch ms for an Asia/Dhaka wall-clock time. Iterates the zone offset
+ * instead of assuming UTC+6 forever, so the result stays correct if
+ * Bangladesh ever changes its offset again.
+ */
+function dhakaWallTimeToEpochMs(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+  millisecond = 0,
+): number {
+  const desiredWallAsUtc = Date.UTC(
+    year,
+    month - 1,
+    day,
+    hour,
+    minute,
+    second,
+    millisecond,
+  )
+  let guess = desiredWallAsUtc
+  for (let i = 0; i < 3; i++) {
+    const parts = dhakaParts(guess)
+    const actualWallAsUtc = Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second,
+      millisecond,
+    )
+    const diff = desiredWallAsUtc - actualWallAsUtc
+    if (diff === 0) break
+    guess += diff
+  }
+  return guess
+}
+
+// One-entry cache: bucket math runs on every tick/render, and the
+// Dhaka day containing `nowMs` almost never changes between calls.
+let cachedDhakaDay: { startMs: number; endMs: number } | null = null
+
+/** Asia/Dhaka midnight (start of the market day) containing `nowMs`. */
+export function localDayStartMs(nowMs: number): number {
+  if (
+    cachedDhakaDay !== null &&
+    nowMs >= cachedDhakaDay.startMs &&
+    nowMs < cachedDhakaDay.endMs
+  ) {
+    return cachedDhakaDay.startMs
+  }
+  const parts = dhakaParts(nowMs)
+  const startMs = dhakaWallTimeToEpochMs(parts.year, parts.month, parts.day)
+  const endMs = dhakaWallTimeToEpochMs(parts.year, parts.month, parts.day + 1)
+  cachedDhakaDay = { startMs, endMs }
+  return startMs
+}
+
+/**
+ * Start of the Asia/Dhaka-clock bucket containing `nowMs`, for a
+ * bucket of `bucketSeconds` seconds. Buckets are anchored at Dhaka
+ * midnight, so they line up with the Dhaka wall clock for every
+ * timeframe the app offers (5s … 1d — all divide the day evenly),
+ * on every device, whatever its timezone setting.
  */
 export function localBucketStartMs(nowMs: number, bucketSeconds: number): number {
   if (!Number.isFinite(bucketSeconds) || bucketSeconds <= 0) return nowMs
@@ -41,16 +146,16 @@ export function localBucketStartMs(nowMs: number, bucketSeconds: number): number
   return dayStart + bucketStartSeconds * MS_PER_SECOND
 }
 
-/** Start of the NEXT local-clock bucket after `nowMs`. */
+/** Start of the NEXT Asia/Dhaka-clock bucket after `nowMs`. */
 export function nextLocalBoundaryMs(nowMs: number, bucketSeconds: number): number {
   if (bucketSeconds >= SECONDS_PER_DAY) {
-    const d = new Date(nowMs)
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime()
+    const parts = dhakaParts(nowMs)
+    return dhakaWallTimeToEpochMs(parts.year, parts.month, parts.day + 1)
   }
   return localBucketStartMs(nowMs, bucketSeconds) + bucketSeconds * MS_PER_SECOND
 }
 
-/** Milliseconds until the current local-clock candle closes. */
+/** Milliseconds until the current Asia/Dhaka-clock candle closes. */
 export function secondsToCandleCloseMs(nowMs: number, timeframeSeconds: number): number {
   return nextLocalBoundaryMs(nowMs, timeframeSeconds) - nowMs
 }
@@ -73,7 +178,7 @@ export function isWithinLocalTradeCutoff(nowMs: number, durationSeconds: number)
 export interface LocalTradePlan {
   /** When the trade's entry activates (ms epoch) — always now. */
   entryAtMs: number
-  /** Exact expiry (ms epoch), aligned to a local-clock boundary. */
+  /** Exact expiry (ms epoch), aligned to a Asia/Dhaka-clock boundary. */
   expiresAtMs: number
   /**
    * True when entry is deferred to the next candle. Always false now:
@@ -82,7 +187,7 @@ export interface LocalTradePlan {
    * older callers keep compiling.
    */
   deferred: boolean
-  /** Milliseconds left in the current local-clock bucket. */
+  /** Milliseconds left in the current Asia/Dhaka-clock bucket. */
   remainingMs: number
   /** Cutoff applied for this candle duration. */
   cutoffMs: number
@@ -90,7 +195,7 @@ export interface LocalTradePlan {
 
 /**
  * Plan a fixed-time trade against the selected chart timeframe's
- * local-clock candle.
+ * Asia/Dhaka-clock candle.
  *
  * Entry is ALWAYS immediate. Expiry is the running candle's close
  * while at least the cutoff remains, otherwise the NEXT candle's
@@ -153,23 +258,66 @@ export function nextCandleCloseMarks(
 }
 
 /**
- * The next `count` local-clock minute marks strictly after `nowMs`.
+ * The next `count` Asia/Dhaka-clock minute marks strictly after `nowMs`.
  * Retained for callers that specifically need minute marks.
  */
 export function nextMinuteMarks(nowMs: number, count = 12): number[] {
   return nextCandleCloseMarks(nowMs, 60, count)
 }
 
-/** Format an epoch-ms time as a local HH:MM minute mark. */
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+
+/** Format an epoch-ms instant as an Asia/Dhaka HH:MM:SS clock time. */
+export function formatDhakaClock(ms: number): string {
+  const p = dhakaParts(ms)
+  return `${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
+}
+
+/** Format an epoch-ms instant as an Asia/Dhaka date, e.g. "20 December". */
+export function formatDhakaDate(ms: number): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: MARKET_TIME_ZONE,
+    day: 'numeric',
+    month: 'long',
+  }).format(ms)
+}
+
+/** Format an epoch-ms instant as an Asia/Dhaka date + clock time. */
+export function formatDhakaDateTime(ms: number): string {
+  const date = new Intl.DateTimeFormat('en-GB', {
+    timeZone: MARKET_TIME_ZONE,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(ms)
+  return `${date}, ${formatDhakaClock(ms)}`
+}
+
+/**
+ * THE candle closing-time label, shared verbatim by the Trade chart
+ * chip and Admin candle control: today's close is just HH:MM:SS
+ * (Asia/Dhaka); a close on another Dhaka date (including every 1d
+ * candle) names that date. One formatter + one bucket computation =
+ * the same closing time on both screens, on any device timezone.
+ */
+export function formatCandleCloseTime(closeMs: number, nowMs: number): string {
+  const close = dhakaParts(closeMs)
+  const now = dhakaParts(nowMs)
+  const sameDate =
+    close.year === now.year && close.month === now.month && close.day === now.day
+  return sameDate ? formatDhakaClock(closeMs) : formatDhakaDateTime(closeMs)
+}
+
+/** Format an epoch-ms time as an Asia/Dhaka HH:MM minute mark. */
 export function formatMinuteMark(ms: number): string {
-  const d = new Date(ms)
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const p = dhakaParts(ms)
+  return `${pad2(p.hour)}:${pad2(p.minute)}`
 }
 
 /**
  * Format a local-time expiry at the precision its timeframe needs:
  * sub-minute candles show seconds, intraday candles show HH:MM, and a
- * different local date is named explicitly (important for 12h/1d and
+ * different Dhaka date is named explicitly (important for 12h/1d and
  * manually picked future closes).
  */
 export function formatLocalExpiry(
@@ -177,40 +325,49 @@ export function formatLocalExpiry(
   timeframeSeconds: number,
   nowMs: number = Date.now(),
 ): string {
-  const d = new Date(ms)
-  const now = new Date(nowMs)
-  const pad = (n: number) => String(n).padStart(2, '0')
+  const p = dhakaParts(ms)
+  const now = dhakaParts(nowMs)
   const clock =
     timeframeSeconds < 60
-      ? `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-      : `${pad(d.getHours())}:${pad(d.getMinutes())}`
+      ? `${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
+      : `${pad2(p.hour)}:${pad2(p.minute)}`
   const differentDate =
-    d.getFullYear() !== now.getFullYear() ||
-    d.getMonth() !== now.getMonth() ||
-    d.getDate() !== now.getDate()
+    p.year !== now.year || p.month !== now.month || p.day !== now.day
   if (timeframeSeconds >= SECONDS_PER_DAY || differentDate) {
-    const date = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+    const date = new Intl.DateTimeFormat('en-GB', {
+      timeZone: MARKET_TIME_ZONE,
+      day: 'numeric',
+      month: 'short',
+    }).format(ms)
     return `${date} ${clock}`
   }
   return clock
 }
 
 /**
- * Format a chart timestamp in LOCAL time for the lightweight-charts
- * time axis (the library's built-in formatter uses UTC). Intraday
- * marks show HH:MM:SS local; a mark exactly at local midnight shows
- * the local date instead, so 1d candles still get a date label.
+ * Format a chart timestamp in Asia/Dhaka time for the
+ * lightweight-charts time axis (the library's built-in formatter uses
+ * UTC). Intraday marks show HH:MM:SS Dhaka; a mark exactly at Dhaka
+ * midnight shows the Dhaka date instead, so 1d candles still get a
+ * date label. Same clock as Admin candle control, on any device.
  */
 export function formatLocalChartTime(time: UTCTimestamp | BusinessDay): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
   if (typeof time === 'number') {
-    const d = new Date(time * 1000)
-    if (d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0) {
-      return `${pad(d.getDate())} ${d.toLocaleDateString('en-GB', { month: 'short' })}`
+    const p = dhakaParts(time * 1000)
+    if (p.hour === 0 && p.minute === 0 && p.second === 0) {
+      const month = new Intl.DateTimeFormat('en-GB', {
+        timeZone: MARKET_TIME_ZONE,
+        month: 'short',
+      }).format(time * 1000)
+      return `${pad2(p.day)} ${month}`
     }
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    return `${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
   }
-  return `${pad(time.day)} ${new Date(time.year, time.month - 1, time.day).toLocaleDateString('en-GB', { month: 'short' })}`
+  const month = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'UTC',
+    month: 'short',
+  }).format(Date.UTC(time.year, time.month - 1, time.day))
+  return `${pad2(time.day)} ${month}`
 }
 
 /**
@@ -218,7 +375,7 @@ export function formatLocalChartTime(time: UTCTimestamp | BusinessDay): string {
  * The library's built-in tick formatter uses UTC and `localization.timeFormatter`
  * only formats the crosshair label — never the axis ticks — so without this the
  * axis showed UTC times (hours off Dhaka). This adapter reuses
- * formatLocalChartTime so axis ticks show local time. A `string` time (a
+ * formatLocalChartTime so axis ticks show Asia/Dhaka time. A `string` time (a
  * BusinessDay serialised as "YYYY-MM-DD") is passed through unchanged; the
  * app only ever feeds numeric UTC timestamps, so that branch never fires.
  */

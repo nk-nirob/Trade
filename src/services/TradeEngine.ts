@@ -113,6 +113,17 @@ export interface SettledTrade {
   creditUsd: number
 }
 
+/**
+ * Settlement grace after expiry. NIrob's rule: an Admin UP/DOWN tap
+ * even at the last moment before candle closing must decide that
+ * candle. The tap is timestamped before the close, but its Firestore
+ * snapshot may reach a trader's client slightly after the close, so
+ * settlement waits this long and then recomputes the exact expiry
+ * price including every event timestamped before expiry. Results
+ * therefore appear up to this long after the close.
+ */
+export const SETTLEMENT_EVENT_GRACE_MS = 3000
+
 export class TradeEngine {
   /**
    * Live engines by user id. Trade.tsx owns the engine instance and
@@ -396,26 +407,40 @@ export class TradeEngine {
   }
 
   /**
-   * Settle every open position whose expiry has passed, using the latest
-   * simulated price per symbol. Returns the trades settled in this call.
-   * Call this on every price tick and once on page load.
+   * Settle every open position whose expiry + settlement grace has
+   * passed. `settlementPriceFor` must return the exact expiry price
+   * (see settlementPriceAtExpiryMs), recomputed with all Admin events
+   * timestamped before expiry that have arrived by now — never the
+   * latest tick, which would include post-expiry movement and miss a
+   * last-moment tap delivered after the close. Returns undefined to
+   * defer (e.g. events not loaded yet). Call on every price tick and
+   * once on page load.
    */
-  async settleDue(now: number, latestPriceFor: (symbol: string) => number | undefined): Promise<SettledTrade[]> {
+  async settleDue(
+    now: number,
+    settlementPriceFor: (position: Position) => number | undefined,
+    entryPriceFor: (symbol: string) => number | undefined = () => undefined,
+  ): Promise<SettledTrade[]> {
     const open = await this.trading.listOpenPositions(this.userId)
     const settled: SettledTrade[] = []
     for (const position of open) {
-      if (position.expiresAt === undefined || position.expiresAt > now) continue
+      if (
+        position.expiresAt === undefined ||
+        position.expiresAt + SETTLEMENT_EVENT_GRACE_MS > now
+      ) {
+        continue
+      }
       // A deferred trade settles against its real (activated) entry
       // price, never the placeholder: activate it first when its
       // entry candle has opened, and skip it while it still waits.
       if (position.pendingEntry) {
         if (position.entryAt === undefined || position.entryAt > now) continue
-        const entryPrice = latestPriceFor(position.symbol)
+        const entryPrice = entryPriceFor(position.symbol)
         if (entryPrice === undefined) continue
         const activated = await this.trading.activatePosition(position.id, entryPrice)
         if (!activated) continue
       }
-      const exitPrice = latestPriceFor(position.symbol)
+      const exitPrice = settlementPriceFor(position)
       if (exitPrice === undefined) continue
       const result: BinarySettlement = await this.trading.settleBinaryPosition(position.id, exitPrice)
       // Settle against the balance the trade was PLACED in — never the

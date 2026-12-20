@@ -14,7 +14,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react'
 import type { OtcPair } from '../../types'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
-import { localBucketStartMs } from '../../services/localTime'
+import { formatDhakaClock, localBucketStartMs } from '../../services/localTime'
 import {
   marketIdOf,
   totalsForCandle,
@@ -23,10 +23,6 @@ import {
 import { deleteStaleLiveTrades, subscribeAllLiveTrades } from '../../services/liveTrades'
 import { subscribeMarketSettings } from '../../services/marketSettings'
 import { formatUsd } from '../../lib/format'
-
-function formatClock(ms: number): string {
-  return new Date(ms).toLocaleTimeString('en-GB', { hour12: false })
-}
 
 export default function LiveTotalsControls() {
   const [markets, setMarkets] = useState<OtcPair[]>([])
@@ -137,8 +133,8 @@ export default function LiveTotalsControls() {
       </div>
 
       <p className="mt-4 text-sm text-slate-400">
-        {market?.symbol ?? 'Market'} · {timeframeLabel} candle {formatClock(bucketStartMs)} –{' '}
-        {formatClock(bucketEndMs)} (closes in{' '}
+        {market?.symbol ?? 'Market'} · {timeframeLabel} candle {formatDhakaClock(bucketStartMs)} –{' '}
+        {formatDhakaClock(bucketEndMs)} (closes in{' '}
         {Math.max(0, Math.ceil((bucketEndMs - nowMs) / 1000))}s)
       </p>
 

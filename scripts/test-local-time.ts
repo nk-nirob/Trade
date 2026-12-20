@@ -1,8 +1,9 @@
 /**
  * Tests for src/services/localTime.ts — run with:
  *
- *   TZ=Asia/Dhaka npm run test:local-time
- *   (or: TZ=Asia/Dhaka node scripts/test-local-time.ts)
+ *   npm run test:local-time
+ *   (package.json deliberately runs it under TZ=America/New_York:
+ *   bucket math is canonical Asia/Dhaka on every device timezone)
  *
  * Proves local-time expiry on every chart timeframe: the cutoff is
  * min(30 seconds, half the candle), preserving the 1m boundary cases
@@ -18,20 +19,25 @@
  * user's separate duration-mode duration.
  *
  * No test runner dependency — plain node (type stripping) + process.exitCode.
- * Times are built from UTC so the file is exact, but the assertions only
- * hold in Asia/Dhaka: the script refuses to run under any other zone.
+ * Times are built from UTC and labels are read back in Asia/Dhaka, so
+ * the assertions hold under ANY device timezone — that is the point:
+ * Trade and Admin must show the same closing time everywhere.
  */
 import { TickMarkType, type UTCTimestamp } from 'lightweight-charts'
 import {
+  formatCandleCloseTime,
   formatLocalExpiry,
   formatLocalTickMark,
   formatMinuteMark,
+  localBucketStartMs,
   localTradeCutoffMs,
   nextCandleCloseMarks,
+  nextLocalBoundaryMs,
   planLocalTrade,
   plannedExpiryMinuteMs,
   plannedExpiryMs,
 } from '../src/services/localTime.ts'
+import { CHART_TIMEFRAMES } from '../src/services/otcPairs.ts'
 
 let failures = 0
 
@@ -44,24 +50,23 @@ function assert(condition: boolean, message: string): void {
   }
 }
 
-// The bucket math anchors at LOCAL midnight, so this only means what it
-// says in Asia/Dhaka. Fail loudly instead of passing/failing nonsense.
-const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
-if (zone !== 'Asia/Dhaka') {
-  console.error(`FAIL - must run with TZ=Asia/Dhaka (current zone: ${zone})`)
-  process.exitCode = 1
-  // The asserts below would be meaningless; stop here.
-  throw new Error('wrong timezone')
-}
+// Canonical Asia/Dhaka bucket math: no device-timezone refusal. The
+// package script runs this file under TZ=America/New_York to prove a
+// non-Dhaka device still gets Dhaka candle boundaries and labels.
+console.log(`device zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone} (assertions are Dhaka-canonical)`)
 
 // Fixed clock: 2026-12-13 14:25:xx Asia/Dhaka == 08:25:xx UTC.
 const at = (seconds: number): number => Date.UTC(2026, 11, 13, 8, 25, seconds)
 const minuteMark = (hourUtc: number, minuteUtc: number): number =>
   Date.UTC(2026, 11, 13, hourUtc, minuteUtc, 0)
-const expiryLabel = (ms: number): string => {
-  const d = new Date(ms)
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
-}
+const expiryLabel = (ms: number): string =>
+  new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Dhaka',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).format(ms)
 
 // ------------------------------------------------------- 30-second rule (60s bucket)
 {
@@ -101,8 +106,11 @@ const expiryLabel = (ms: number): string => {
   const atDhaka = (h: number, m: number, sec: number, ms = 0): number =>
     Date.UTC(2026, 11, 13, h - 6, m, sec, ms)
   const label = (ms: number): string => {
-    const d = new Date(ms)
-    return `${String(d.getDate()).padStart(2, '0')} ${expiryLabel(ms)}`
+    const day = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Dhaka',
+      day: '2-digit',
+    }).format(ms)
+    return `${day} ${expiryLabel(ms)}`
   }
 
   assert(localTradeCutoffMs(5) === 2_500, '5s candle cutoff is 2.5s')
@@ -180,6 +188,53 @@ const expiryLabel = (ms: number): string => {
   assert(
     formatLocalExpiry(atDhaka(24, 0, 0), 86400, atDhaka(14, 25, 20)) === '14 Dec 00:00',
     '1d expiry shows date and midnight',
+  )
+}
+
+// -------------------------------------- same close on every timeframe/device
+{
+  // 2026-12-20 20:16:27 Asia/Dhaka. Expected running-candle closes in
+  // Dhaka wall time for every offered timeframe. Bucket start + close
+  // come from the one shared computation Trade and Admin both call.
+  const now = Date.UTC(2026, 11, 20, 14, 16, 27)
+  const expectedClose: Record<number, string> = {
+    5: '20:16:30',
+    10: '20:16:30',
+    15: '20:16:30',
+    30: '20:16:30',
+    60: '20:17:00',
+    120: '20:18:00',
+    300: '20:20:00',
+    600: '20:20:00',
+    900: '20:30:00',
+    1800: '20:30:00',
+    3600: '21:00:00',
+    7200: '22:00:00',
+    14400: '00:00:00',
+    43200: '00:00:00',
+    86400: '00:00:00',
+  }
+  for (const tf of CHART_TIMEFRAMES) {
+    const start = localBucketStartMs(now, tf.seconds)
+    const close = nextLocalBoundaryMs(now, tf.seconds)
+    assert(
+      close - start === tf.seconds * 1000 && start <= now && now < close,
+      `${tf.label} bucket contains now with exact duration`,
+    )
+    assert(
+      expiryLabel(close) === expectedClose[tf.seconds],
+      `${tf.label} Dhaka close is ${expectedClose[tf.seconds]} (got ${expiryLabel(close)})`,
+    )
+  }
+  // The shared label Trade chip + Admin both render.
+  assert(
+    formatCandleCloseTime(nextLocalBoundaryMs(now, 60), now) === '20:17:00',
+    'shared candle-close label reads 20:17:00 Dhaka on any device',
+  )
+  assert(
+    formatCandleCloseTime(nextLocalBoundaryMs(now, 86400), now) ===
+      '21 Dec 2026, 00:00:00',
+    'shared 1d candle-close label names the next Dhaka date',
   )
 }
 

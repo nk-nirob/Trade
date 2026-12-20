@@ -391,6 +391,68 @@ export function adjustedPriceAtMs(
   return priceAtSecond(symbol, basePrice, second) * computeEventMultiplier(events, atMs)
 }
 
+/**
+ * THE running-candle open price, shared by the Trade chart candle,
+ * Admin candle control and the hold scheduler: the adjusted price at
+ * the exact bucket start. One computation, so an Admin UP/DOWN tap
+ * sized against this open flips the exact candle users see.
+ */
+export function runningCandleOpenPrice(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  bucketStartMs: number,
+): number {
+  return adjustedPriceAtMs(symbol, basePrice, events, bucketStartMs)
+}
+
+/**
+ * Settlement price for a trade expiring at `expiryMs`: the adjusted
+ * price in the final instant BEFORE expiry. For a candle-close expiry
+ * this is exactly the chart candle's close (last sampled second), so
+ * settlement direction always matches the closed candle's colour.
+ * Admin events timestamped at or before that instant count even if
+ * their Firestore snapshot reached this client after the close —
+ * events after expiry never count. Pair with the settlement grace in
+ * TradeEngine so a last-moment tap can still arrive and decide.
+ */
+export function settlementPriceAtExpiryMs(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  expiryMs: number,
+): number {
+  return adjustedPriceAtMs(symbol, basePrice, events, expiryMs - 1)
+}
+
+/**
+ * Fold every applied event inside (fromMs, toMs] into a candle's
+ * high/low using the exact price immediately BEFORE and AFTER each
+ * event jump. This is what leaves the wick behind: price pushed UP
+ * across the open keeps its lower wick (pre-event low), price pushed
+ * DOWN keeps its upper wick (pre-event high), on every timeframe.
+ */
+function includeEventExtremes(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  fromMs: number,
+  toMs: number,
+  range: { high: number; low: number },
+): void {
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]
+    if (!isAppliedEvent(e)) continue
+    if (e.executeAtMs <= fromMs || e.executeAtMs > toMs) continue
+    const before = adjustedPriceAtMs(symbol, basePrice, events, e.executeAtMs - 1)
+    const after = adjustedPriceAtMs(symbol, basePrice, events, e.executeAtMs)
+    if (before > range.high) range.high = before
+    if (after > range.high) range.high = after
+    if (before < range.low) range.low = before
+    if (after < range.low) range.low = after
+  }
+}
+
 /** Adjusted 5-second candle (reference implementation). */
 export function adjustedFiveSecondCandle(
   symbol: string,
@@ -401,22 +463,12 @@ export function adjustedFiveSecondCandle(
   const startSec = knotIndex * KNOT_SECONDS
   const endSec = startSec + KNOT_SECONDS - 1
   const open = adjustedPriceAtMs(symbol, basePrice, events, startSec * 1000)
-  const close = adjustedPriceAtMs(symbol, basePrice, events, endSec * 1000)
-  let high = Math.max(open, close)
-  let low = Math.min(open, close)
-  for (let i = 0; i < events.length; i++) {
-    const e = events[i]
-    if (!isAppliedEvent(e)) continue
-    if (e.executeAtMs <= startSec * 1000 || e.executeAtMs > endSec * 1000) continue
-    const eventSec = Math.ceil(e.executeAtMs / 1000)
-    if (eventSec < startSec || eventSec > endSec) continue
-    const baseAtEventSec = priceAtSecond(symbol, basePrice, eventSec)
-    const before = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs - 1)
-    const after = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs)
-    high = Math.max(high, before, after)
-    low = Math.min(low, before, after)
-  }
-  return { time: startSec, open, high, low, close }
+  // Close is the final instant before bucket end, so an Admin tap in
+  // the last second (even last 0.2s) is inside this candle's close.
+  const close = adjustedPriceAtMs(symbol, basePrice, events, (endSec + 1) * 1000 - 1)
+  const range = { high: Math.max(open, close), low: Math.min(open, close) }
+  includeEventExtremes(symbol, basePrice, events, startSec * 1000, (endSec + 1) * 1000 - 1, range)
+  return { time: startSec, open, high: range.high, low: range.low, close }
 }
 
 const ADJUSTED_CACHE_MAX = 10000
@@ -451,7 +503,7 @@ export function adjustedClosedCandle(
   if (bucketSeconds % KNOT_SECONDS !== 0) {
     const endSec = bucketStartSec + bucketSeconds
     const open = adjustedPriceAtMs(symbol, basePrice, events, bucketStartSec * 1000)
-    const close = adjustedPriceAtMs(symbol, basePrice, events, (endSec - 1) * 1000)
+    const close = adjustedPriceAtMs(symbol, basePrice, events, endSec * 1000 - 1)
     let high = Math.max(open, close)
     let low = Math.min(open, close)
     for (let s = bucketStartSec + 1; s < endSec - 1; s++) {
@@ -459,7 +511,9 @@ export function adjustedClosedCandle(
       high = Math.max(high, p)
       low = Math.min(low, p)
     }
-    candle = { time: bucketStartSec, open, high, low, close }
+    const range = { high, low }
+    includeEventExtremes(symbol, basePrice, events, bucketStartSec * 1000, endSec * 1000 - 1, range)
+    candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   } else {
     const a = Math.floor(bucketStartSec / KNOT_SECONDS)
     const b = a + Math.floor(bucketSeconds / KNOT_SECONDS)
@@ -477,7 +531,6 @@ export function adjustedClosedCandle(
       multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
       ei++
     }
-    const openMultiplier = multiplier
     let wMax = -Infinity
     let wMin = Infinity
     for (let n = a; n <= b - 1; n++) {
@@ -492,26 +545,24 @@ export function adjustedClosedCandle(
       if (w < wMin) wMin = w
     }
     const logBase = Math.log(basePrice)
-    const open = Math.exp(logBase + knotLogPrice(symbol, a) + Math.log(openMultiplier))
+    // Exact bucket-start price: identical to the open Admin candle
+    // control computes, so UP/DOWN sizing crosses the chart open.
+    const open = adjustedPriceAtMs(symbol, basePrice, events, bucketStartMs)
+    // Final instant before bucket end (not the last second's start):
+    // a last-moment Admin tap inside the final second must be in the
+    // closed candle's close, matching settlement at expiry-1ms.
     const close = adjustedPriceAtMs(
       symbol,
       basePrice,
       events,
-      (bucketStartSec + bucketSeconds - 1) * 1000,
+      (bucketStartSec + bucketSeconds) * 1000 - 1,
     )
-    let high = Math.max(Math.exp(logBase + wMax), close)
-    let low = Math.min(Math.exp(logBase + wMin), close)
-    for (let i = 0; i < applied.length; i++) {
-      const e = applied[i]
-      if (e.executeAtMs <= bucketStartMs || e.executeAtMs >= bucketEndMs) continue
-      const eventSec = Math.ceil(e.executeAtMs / 1000)
-      const baseAtEventSec = priceAtSecond(symbol, basePrice, eventSec)
-      const before = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs - 1)
-      const after = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs)
-      high = Math.max(high, before, after)
-      low = Math.min(low, before, after)
+    const range = {
+      high: Math.max(Math.exp(logBase + wMax), open, close),
+      low: Math.min(Math.exp(logBase + wMin), open, close),
     }
-    candle = { time: bucketStartSec, open, high, low, close }
+    includeEventExtremes(symbol, basePrice, events, bucketStartMs, bucketEndMs - 1, range)
+    candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
 
   if (adjustedCache.size >= ADJUSTED_CACHE_MAX) {
@@ -551,7 +602,6 @@ export function adjustedLiveCandle(
     multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
     ei++
   }
-  const openMultiplier = multiplier
   let wMax = -Infinity
   let wMin = Infinity
   for (let n = a; n <= m; n++) {
@@ -566,21 +616,14 @@ export function adjustedLiveCandle(
     if (w < wMin) wMin = w
   }
   const logBase = Math.log(basePrice)
-  const open = Math.exp(logBase + knotLogPrice(symbol, a) + Math.log(openMultiplier))
+  const open = adjustedPriceAtMs(symbol, basePrice, events, bucketStartMs)
   const close = adjustedPriceAtMs(symbol, basePrice, events, nowMs)
-  let high = Math.max(Math.exp(logBase + wMax), close)
-  let low = Math.min(Math.exp(logBase + wMin), close)
-  for (let i = 0; i < applied.length; i++) {
-    const e = applied[i]
-    if (e.executeAtMs <= bucketStartMs || e.executeAtMs > nowMs) continue
-    const eventSec = Math.ceil(e.executeAtMs / 1000)
-    const baseAtEventSec = priceAtSecond(symbol, basePrice, eventSec)
-    const before = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs - 1)
-    const after = baseAtEventSec * computeEventMultiplier(events, e.executeAtMs)
-    high = Math.max(high, before, after)
-    low = Math.min(low, before, after)
+  const range = {
+    high: Math.max(Math.exp(logBase + wMax), open, close),
+    low: Math.min(Math.exp(logBase + wMin), open, close),
   }
-  return { time: bucketStartSec, open, high, low, close }
+  includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
+  return { time: bucketStartSec, open, high: range.high, low: range.low, close }
 }
 
 /** Chart candle array: count-1 closed adjusted candles + the live one. */
@@ -790,7 +833,7 @@ export const LOCAL_TIME_CANDLE_SECONDS = 60
 
 /**
  * Bucket (start + close) of the running candle of `timeframeSeconds`
- * containing `nowMs`, on local-clock boundaries — the same bucket
+ * containing `nowMs`, on Asia/Dhaka-clock boundaries — the same bucket
  * math the chart and local-time trade expiry use, so for the 1m
  * local-time candle the close is exactly the minute mark local-time
  * trades expire on.
@@ -1016,7 +1059,7 @@ export function isAutoDecisionWindow(nowMs: number, candleCloseMs: number): bool
 
 /**
  * Next candle-close timestamp Auto Mode must consider: every
- * timeframe close is a 5s local-clock boundary, so the next 5s
+ * timeframe close is a 5s Asia/Dhaka-clock boundary, so the next 5s
  * boundary is the next possible decision point.
  */
 export function nextAutoCloseMs(nowMs: number): number {

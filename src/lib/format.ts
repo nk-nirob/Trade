@@ -1,19 +1,23 @@
-/** Small formatting helpers shared by the UI. */
+/**
+ * Small formatting helpers shared by the UI. Clock/date labels use
+ * the canonical Asia/Dhaka market timezone (see localTime.ts), never
+ * the device timezone, so Trade and Admin always show the same time.
+ */
+import { formatDhakaClock, formatDhakaDateTime } from '../services/localTime'
 
-/** Format an epoch-ms timestamp as a 24h clock time, e.g. "23:50:42". */
+/** Format an epoch-ms timestamp as a Dhaka 24h clock time, e.g. "23:50:42". */
 export function formatClock(ms: number): string {
-  return new Date(ms).toLocaleTimeString('en-GB', { hour12: false })
+  return formatDhakaClock(ms)
 }
 
 /**
- * Format an epoch-ms timestamp with its local date, e.g.
- * "21 Dec 00:00:00". Used for placed/expiry times so long local-time
- * trades (12h/1d or a manually picked future close) are unambiguous.
+ * Format an epoch-ms timestamp with its Dhaka date, e.g.
+ * "21 Dec 2026, 00:00:00". Used for placed/expiry times so long
+ * local-time trades (12h/1d or a manually picked future close) are
+ * unambiguous and match Admin.
  */
 export function formatDateTime(ms: number): string {
-  const d = new Date(ms)
-  const date = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-  return `${date} ${formatClock(ms)}`
+  return formatDhakaDateTime(ms)
 }
 
 /**

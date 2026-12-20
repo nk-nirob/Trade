@@ -49,7 +49,7 @@
  *      it is needed, so panning left (or coming back later) shows the
  *      same candle it showed before.
  *
- * Candle buckets are anchored to the LOCAL wall clock by the caller
+ * Candle buckets are anchored to the Asia/Dhaka wall clock by the caller
  * (see `localBucketStartMs` in localTime.ts): bucket starts are always
  * multiples of 5 seconds, so they always line up with the 5s knots.
  *
@@ -256,13 +256,15 @@ export function closedCandle(
       if (w > wMax) wMax = w
       if (w < wMin) wMin = w
     }
-    const open = basePrice * Math.exp(knotLogPrice(symbol, a))
+    // Open is the exact bucket-start price — the same value Admin
+    // candle control targets (adjustedPriceAtMs at bucket start).
+    const open = priceAtSecond(symbol, basePrice, bucketStartSec)
     const close = priceAtSecond(symbol, basePrice, bucketStartSec + bucketSeconds - 1)
     candle = {
       time: bucketStartSec,
       open,
-      high: Math.max(basePrice * Math.exp(wMax), close),
-      low: Math.min(basePrice * Math.exp(wMin), close),
+      high: Math.max(basePrice * Math.exp(wMax), open, close),
+      low: Math.min(basePrice * Math.exp(wMin), open, close),
       close,
     }
   }
@@ -303,13 +305,13 @@ export function liveCandle(
     if (w > wMax) wMax = w
     if (w < wMin) wMin = w
   }
-  const open = basePrice * Math.exp(knotLogPrice(symbol, a))
+  const open = priceAtSecond(symbol, basePrice, bucketStartSec)
   const close = priceAtSecond(symbol, basePrice, nowSec)
   return {
     time: bucketStartSec,
     open,
-    high: Math.max(basePrice * Math.exp(wMax), close),
-    low: Math.min(basePrice * Math.exp(wMin), close),
+    high: Math.max(basePrice * Math.exp(wMax), open, close),
+    low: Math.min(basePrice * Math.exp(wMin), open, close),
     close,
   }
 }

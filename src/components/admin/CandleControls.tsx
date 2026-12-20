@@ -27,6 +27,7 @@ import {
   parseAutoEventId,
   parseCandleDirectiveEventId,
   runningCandleBucket,
+  runningCandleOpenPrice,
   type MarketSettings,
 } from '../../services/marketControl'
 import {
@@ -42,50 +43,21 @@ import {
 import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
 import { formatCountdown } from '../../lib/format'
+import {
+  formatCandleCloseTime,
+  formatDhakaClock,
+  formatDhakaDateTime,
+} from '../../services/localTime'
 
+// All Admin clock labels use the canonical Asia/Dhaka market time —
+// the exact same formatter the Trade chart chip uses, so the closing
+// time shown here is the closing time shown in the market.
 function formatTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString('en-GB', { hour12: false })
+  return formatDhakaClock(ms)
 }
 
 function formatDateTime(ms: number): string {
-  return new Date(ms).toLocaleString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  })
-}
-
-/**
- * The selected running candle's close in Dhaka time. Today's close is
- * just HH:MM:SS; a close on another Dhaka date (including every 1d
- * candle) names that date so the target cannot be mistaken.
- */
-function formatDhakaCandleClose(closeMs: number, nowMs: number): string {
-  const dateKey = (ms: number) =>
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Dhaka',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(ms)
-  const clock = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Dhaka',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).format(closeMs)
-  if (dateKey(closeMs) === dateKey(nowMs)) return clock
-  const date = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Dhaka',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(closeMs)
-  return `${date}, ${clock}`
+  return formatDhakaDateTime(ms)
 }
 
 function directionPill(direction: Direction): string {
@@ -159,11 +131,11 @@ export default function CandleControls() {
     let timer: ReturnType<typeof setTimeout>
     const tick = () => {
       setNowMs(Date.now())
-      // Wake just after each wall-clock second so the closing time and
-      // countdown flip to the next candle promptly at the boundary.
-      timer = setTimeout(tick, 1020 - (Date.now() % 1000))
+      // Fast tick so the closing time/countdown flip to the next
+      // candle promptly at the boundary, even in the final second.
+      timer = setTimeout(tick, 200)
     }
-    timer = setTimeout(tick, 1020 - (Date.now() % 1000))
+    timer = setTimeout(tick, 200)
     return () => clearTimeout(timer)
   }, [])
 
@@ -206,7 +178,7 @@ export default function CandleControls() {
     runningCandleBucket(nowMs, candleTimeframe)
   const isLocalTimeCandle = candleTimeframe === LOCAL_TIME_CANDLE_SECONDS
   const candleOpenPrice = market
-    ? adjustedPriceAtMs(market.symbol, market.basePrice, events, candleBucketStartMs)
+    ? runningCandleOpenPrice(market.symbol, market.basePrice, events, candleBucketStartMs)
     : null
   const candleIsUp =
     candleOpenPrice !== null && currentPrice !== null
@@ -337,10 +309,29 @@ export default function CandleControls() {
       setError('You must be signed in to control candles.')
       return
     }
+    // Recompute at the exact tap instant — never from the rendered
+    // clock state. A tap in the final moment before closing (even the
+    // last 0.2s) targets the candle that is about to close, and the
+    // directive event carries this tap timestamp, so settlement can
+    // include it even if delivery lands after the close.
+    const tapMs = Date.now()
+    const tapBucket = runningCandleBucket(tapMs, candleTimeframe)
+    const tapOpenPrice = runningCandleOpenPrice(
+      market.symbol,
+      market.basePrice,
+      events,
+      tapBucket.bucketStartMs,
+    )
+    const tapCurrentPrice = adjustedPriceAtMs(
+      market.symbol,
+      market.basePrice,
+      events,
+      tapMs,
+    )
     const move = candleDirectionMove(
       candleDirection,
-      candleOpenPrice,
-      currentPrice,
+      tapOpenPrice,
+      tapCurrentPrice,
       candleMargin,
     )
     if (move === null) {
@@ -356,7 +347,8 @@ export default function CandleControls() {
         magnitudePct: move.magnitudePct,
         timeframeSeconds: candleTimeframe,
         marginPct: candleMargin,
-        candleCloseMs,
+        candleCloseMs: tapBucket.closeMs,
+        executeAtMs: tapMs,
         actorUid: user.uid,
       })
       const colour = candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
@@ -368,7 +360,7 @@ export default function CandleControls() {
           (move.alreadyBeyondMargin
             ? ' (it already was — hold armed).'
             : ` — moved ${move.magnitudePct.toFixed(3)}% across its open.`) +
-          ` It will be held ${candleDirection} until it closes at ${formatTime(candleCloseMs)}; ` +
+          ` It will be held ${candleDirection} until it closes at ${formatTime(tapBucket.closeMs)}; ` +
           'keep an admin signed in online near the close.' +
           (move.capped ? ' Warning: the move hit the 15% cap and may not fully cross.' : ''),
       )
@@ -566,7 +558,7 @@ export default function CandleControls() {
               <p className="text-2xl leading-tight font-extrabold text-white tabular-nums sm:text-3xl">
                 Candle closes at{' '}
                 <time dateTime={new Date(candleCloseMs).toISOString()}>
-                  {formatDhakaCandleClose(candleCloseMs, nowMs)}
+                  {formatCandleCloseTime(candleCloseMs, nowMs)}
                 </time>
               </p>
               <p className="text-xs font-semibold text-slate-400">Dhaka time</p>

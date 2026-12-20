@@ -132,11 +132,17 @@ import {
   adjustedLiveCandle,
   buildAdjustedChartCandles,
   enabledMarkets,
+  findLatestMarket,
   hasAppliedEvents,
   marketIdForSymbol,
   marketIdOf,
+  settlementPriceAtExpiryMs,
 } from '../services/marketControl'
-import { getLatestMarketEvents, subscribeMarketEvents } from '../services/marketEvents'
+import {
+  getLatestMarketEvents,
+  getMarketEventsForSettlement,
+  subscribeMarketEvents,
+} from '../services/marketEvents'
 import {
   getLatestMarkets,
   isMarketSettingsLoaded,
@@ -144,14 +150,16 @@ import {
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
 import {
+  formatCandleCloseTime,
+  formatDhakaDate,
   formatLocalChartTime,
   formatLocalExpiry,
   formatLocalTickMark,
   localBucketStartMs,
   nextCandleCloseMarks,
+  nextLocalBoundaryMs,
   planLocalTrade,
   plannedExpiryMs,
-  secondsToCandleCloseMs,
 } from '../services/localTime'
 import {
   CHART_TIMEFRAMES,
@@ -182,7 +190,14 @@ import {
   DEMO_STARTING_BALANCE_USD,
   REGISTERED_STARTING_BALANCE_USD,
 } from '../services/WalletService'
-import type { AccountMode, BinaryOutcome, Direction, MarketEvent, OtcPair } from '../types'
+import type {
+  AccountMode,
+  BinaryOutcome,
+  Direction,
+  MarketEvent,
+  OtcPair,
+  Position,
+} from '../types'
 import { formatClock, formatCountdown, formatDateTime, formatUsd } from '../lib/format'
 
 /**
@@ -194,6 +209,32 @@ import { formatClock, formatCountdown, formatDateTime, formatUsd } from '../lib/
  * smaller timeframe builds in under ~100ms.
  */
 const SEED_CANDLES = 2000
+
+/**
+ * Exact settlement price for one expiring position: deterministic
+ * price at the expiry instant (final instant before expiry = the
+ * closed candle's close), including every Admin event timestamped
+ * before expiry that has arrived by settlement time. Returns
+ * undefined while that market's events have not loaded yet, so
+ * settlement defers instead of deciding from an empty list — a
+ * last-moment Admin UP/DOWN tap delivered after the close still
+ * decides the candle (paired with TradeEngine's settlement grace).
+ */
+function settlementPriceForPosition(position: Position): number | undefined {
+  if (position.expiresAt === undefined) return undefined
+  const market =
+    findLatestMarket(position.symbol) ??
+    OTC_PAIRS.find((p) => p.symbol === position.symbol)
+  if (!market) return undefined
+  const events = getMarketEventsForSettlement(marketIdOf(market), Date.now())
+  if (events === null) return undefined
+  return settlementPriceAtExpiryMs(
+    position.symbol,
+    market.basePrice,
+    events,
+    position.expiresAt,
+  )
+}
 
 /**
  * Account-mode persistence — same pattern as the local-time switch
@@ -216,7 +257,7 @@ function readAccountMode(userId: string): AccountMode {
 
 /**
  * Local-time trades plan against the selected chart timeframe's
- * local-clock candle (5s … 1d), never against the user's arbitrary
+ * Asia/Dhaka-clock candle (5s … 1d), never against the user's arbitrary
  * duration-mode duration. `durationSeconds` still drives expiry only
  * when Local time is OFF.
  */
@@ -1207,7 +1248,9 @@ export default function Trade({
   useEffect(() => {
     void (async () => {
       await refresh()
-      await engine.settleDue(Date.now(), (symbol) => priceMapRef.current.get(symbol))
+      await engine.settleDue(Date.now(), settlementPriceForPosition, (symbol) =>
+        priceMapRef.current.get(symbol),
+      )
       await refresh()
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1313,7 +1356,9 @@ export default function Trade({
     const settleOnce = () => {
       void engine.activateDue(Date.now(), (symbol) => priceMapRef.current.get(symbol))
       void engine
-        .settleDue(Date.now(), (symbol) => priceMapRef.current.get(symbol))
+        .settleDue(Date.now(), settlementPriceForPosition, (symbol) =>
+          priceMapRef.current.get(symbol),
+        )
         .then((settled) => {
           recordSettled(settled)
           if (settled.length > 0) void refresh()
@@ -1337,7 +1382,7 @@ export default function Trade({
   // underlying ticks, so switching timeframe (5s -> 1m -> 5m -> 1h)
   // only re-groups the same history — it never changes it — and every
   // user sees the same candles. Candle buckets are anchored to the
-  // LOCAL wall clock (local midnight), so a 1m candle starts/ends
+  // Asia/Dhaka wall clock (Dhaka midnight), so a 1m candle starts/ends
   // exactly on the local minute, 5m on the 5-minute mark, 1h on the
   // hour — not on UTC boundaries.
   // Desktop and mobile portrait each get their own chart instance over
@@ -1717,7 +1762,9 @@ export default function Trade({
           }
         }
         // Settle expired trades against the latest simulated prices.
-        void engine.settleDue(Date.now(), (symbol) => priceMapRef.current.get(symbol)).then((settled) => {
+        void engine.settleDue(Date.now(), settlementPriceForPosition, (symbol) =>
+          priceMapRef.current.get(symbol),
+        ).then((settled) => {
           recordSettled(settled)
           if (settled.length > 0) void refresh()
         })
@@ -2817,12 +2864,17 @@ export default function Trade({
       ? ((currentPrice - sessionOpen) / sessionOpen) * 100
       : 0
 
-  // Time left until the current (live) candle closes — drives the small
-  // countdown chip on the chart. Recomputed from `now` (500ms clock).
+  // The current (live) candle's closing instant + countdown — drives
+  // the small chip on the chart. Recomputed from `now` (500ms clock).
   // The chip is a plain HTML overlay on top of the chart container, so
   // it stays visible while the user pans left/right through history.
-  // The close is the next LOCAL-clock boundary for the timeframe.
-  const candleCloseMs = secondsToCandleCloseMs(now, timeframeSeconds)
+  // The close is the next Asia/Dhaka-clock boundary for the selected
+  // timeframe — the identical bucket Admin candle control targets,
+  // labelled with the identical formatter, so both screens always
+  // show the same closing time for the same timeframe.
+  const candleCloseAtMs = nextLocalBoundaryMs(now, timeframeSeconds)
+  const candleCloseRemainingMs = candleCloseAtMs - now
+  const candleCloseChipLabel = `Candle closes at ${formatCandleCloseTime(candleCloseAtMs, now)} · ${formatCountdown(candleCloseRemainingMs)}`
 
   /**
    * Keep the amount inside the selected pair's limits when the pair
@@ -3646,7 +3698,7 @@ export default function Trade({
    */
   const candleCloseChipWidthPx = Math.max(
     CANDLE_CLOSE_CHIP_WIDTH_PX,
-    `Candle closes ${formatCountdown(candleCloseMs)}`.length * 7 + 34,
+    candleCloseChipLabel.length * 7 + 34,
   )
   const mobileChipPos = candleCloseChipPosition(
     mobileChart,
@@ -3846,9 +3898,9 @@ export default function Trade({
                 top: mobileChipPos.top,
                 transform: 'translateY(-50%)',
               }}
-              aria-label={`Candle closes in ${formatCountdown(candleCloseMs)}`}
+              aria-label={`${candleCloseChipLabel} Dhaka time`}
             >
-              <Clock className="h-3 w-3" /> Candle closes {formatCountdown(candleCloseMs)}
+              <Clock className="h-3 w-3" /> {candleCloseChipLabel}
             </span>
           )}
           {/* "Go to live" — appears after panning back through history */}
@@ -4608,9 +4660,9 @@ export default function Trade({
                       top: desktopChipPos.top,
                       transform: 'translateY(-50%)',
                     }}
-                    aria-label={`Candle closes in ${formatCountdown(candleCloseMs)}`}
+                    aria-label={`${candleCloseChipLabel} Dhaka time`}
                   >
-                    <Clock className="h-3 w-3" /> Candle closes {formatCountdown(candleCloseMs)}
+                    <Clock className="h-3 w-3" /> {candleCloseChipLabel}
                   </span>
                 )}
                 {/* "Go to live" — appears after panning away from the live edge */}
@@ -5017,7 +5069,7 @@ export default function Trade({
                   </span>
                 </h3>
                 <span className="font-mono text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
-                  {new Date(now).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}
+                  {formatDhakaDate(now)}
                 </span>
               </div>
               {history.length === 0 ? (

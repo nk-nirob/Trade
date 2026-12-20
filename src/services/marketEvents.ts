@@ -106,6 +106,10 @@ interface MarketEventChannel {
   events: MarketEvent[]
   listeners: Set<(events: MarketEvent[]) => void>
   unsub: (() => void) | null
+  /** True once a Firestore snapshot has landed for this channel. */
+  loaded: boolean
+  /** When settlement first asked for this channel (load fallback). */
+  settlementRequestedAtMs: number | null
 }
 
 const channels = new Map<string, MarketEventChannel>()
@@ -113,7 +117,13 @@ const channels = new Map<string, MarketEventChannel>()
 function channelFor(marketId: string): MarketEventChannel {
   let channel = channels.get(marketId)
   if (!channel) {
-    channel = { events: [], listeners: new Set(), unsub: null }
+    channel = {
+      events: [],
+      listeners: new Set(),
+      unsub: null,
+      loaded: false,
+      settlementRequestedAtMs: null,
+    }
     channels.set(marketId, channel)
   }
   return channel
@@ -147,6 +157,7 @@ function startChannelListener(marketId: string, channel: MarketEventChannel): vo
           if (parsed !== null) next.push(parsed)
         })
         channel.events = next
+        channel.loaded = true
         channel.listeners.forEach((cb) => cb(next))
       },
       () => {
@@ -154,6 +165,7 @@ function startChannelListener(marketId: string, channel: MarketEventChannel): vo
         // listener started — keep last known events and retry, so a
         // dead listener never sticks for the whole session.
         channel.unsub = null
+        channel.loaded = false
         if (channel.listeners.size > 0) {
           setTimeout(() => {
             if (channel.listeners.size > 0) startChannelListener(marketId, channel)
@@ -179,8 +191,40 @@ export function subscribeMarketEvents(
     if (channel.listeners.size === 0 && channel.unsub !== null) {
       channel.unsub()
       channel.unsub = null
+      // No live listener: the cached list may go stale, so settlement
+      // must wait for a fresh snapshot before trusting it again.
+      channel.loaded = false
     }
   }
+}
+
+// Channels kept subscribed solely so settlement always has fresh
+// events, even for markets the user is not currently viewing.
+const settlementChannels = new Set<string>()
+
+/**
+ * Events for settlement, or null while the first Firestore snapshot
+ * for this market has not landed yet. Settlement must not decide a
+ * trade from an empty pre-load list: a last-moment Admin tap whose
+ * snapshot arrives after the candle close still has to count (the
+ * caller pairs this with a short settlement grace). If the listener
+ * cannot load at all (rules/auth), fall back to the last known list
+ * after 5s so settlement never sticks forever.
+ */
+export function getMarketEventsForSettlement(
+  marketId: string,
+  nowMs: number,
+): MarketEvent[] | null {
+  const channel = channelFor(marketId)
+  if (!settlementChannels.has(marketId)) {
+    settlementChannels.add(marketId)
+    channel.settlementRequestedAtMs = nowMs
+    subscribeMarketEvents(marketId, () => {})
+  }
+  if (channel.loaded) return channel.events
+  const requestedAt = channel.settlementRequestedAtMs ?? nowMs
+  if (nowMs - requestedAt >= 5000) return channel.events
+  return null
 }
 
 export interface ScheduleEventInput {
@@ -252,10 +296,13 @@ export async function candleDirectionEvent(input: {
   timeframeSeconds: number
   marginPct: number
   candleCloseMs: number
+  /** Exact tap instant; defaults to now. A last-moment tap keeps its
+   * pre-close timestamp even if the write commits after the close. */
+  executeAtMs?: number
   actorUid: string
 }): Promise<number> {
   const { db } = getFirebase()
-  const now = Date.now()
+  const now = input.executeAtMs ?? Date.now()
   const eventId = buildCandleDirectiveEventId(
     input.timeframeSeconds,
     input.candleCloseMs,

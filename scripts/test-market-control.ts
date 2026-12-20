@@ -33,6 +33,7 @@ import {
   nextAutoCloseMs,
   parseAutoEventId,
   adjustedClosedCandle,
+  adjustedLiveCandle,
   adjustedFiveSecondCandle,
   adjustedPriceAtMs,
   buildCandleDirectiveEventId,
@@ -49,14 +50,22 @@ import {
   mergeMarkets,
   normalizeMarketSettings,
   runningCandleBucket,
+  runningCandleOpenPrice,
+  settlementPriceAtExpiryMs,
   totalsExpiringAtClose,
   totalsForCandle,
   validateMarketSettings,
   type LiveTradeDoc,
   type MarketSettings,
 } from '../src/services/marketControl.ts'
-import { planLocalTrade } from '../src/services/localTime.ts'
-import { aggregateCandles } from '../src/services/deterministicPrice.ts'
+import {
+  formatCandleCloseTime,
+  localBucketStartMs,
+  nextLocalBoundaryMs,
+  planLocalTrade,
+} from '../src/services/localTime.ts'
+import { CHART_TIMEFRAMES } from '../src/services/otcPairs.ts'
+import { aggregateCandles, liveCandle } from '../src/services/deterministicPrice.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
 let failures = 0
@@ -316,11 +325,11 @@ check('1d hold window capped', candleHoldWindowMs(86400).startMs === 3500)
 // the 1m local-time candle, and its bucket close is exactly the
 // minute mark local-time trades expire on (planLocalTrade, 60s).
 check('local-time candle default is 1m', LOCAL_TIME_CANDLE_SECONDS === 60)
-const at = (h: number, m: number, s: number) => new Date(2026, 11, 20, h, m, s).getTime()
+const at = (h: number, m: number, s: number) => Date.UTC(2026, 11, 20, h - 6, m, s)
 for (const now of [at(14, 25, 5), at(14, 25, 20), at(14, 25, 30)]) {
   const bucket = runningCandleBucket(now, LOCAL_TIME_CANDLE_SECONDS)
   check(
-    `targeted close == local-time expiry close at ${new Date(now).toLocaleTimeString('en-GB')}`,
+    `targeted close == local-time expiry close at ${formatCandleCloseTime(now, now)} Dhaka`,
     bucket.closeMs === planLocalTrade(now, 60).expiresAtMs &&
       bucket.closeMs === at(14, 26, 0) &&
       bucket.bucketStartMs === at(14, 25, 0),
@@ -339,6 +348,148 @@ check(
   '30s rule: trade placed at 14:25:45 expires 14:27:00',
   planLocalTrade(at(14, 25, 45), 60).expiresAtMs === at(14, 27, 0),
 )
+
+
+console.log('chart/Admin same bucket, open, close + last-moment tap')
+// One shared computation: for every timeframe, the Trade chart bucket
+// (localBucketStartMs/nextLocalBoundaryMs) and the Admin running
+// candle bucket are the identical start/close, and the Admin open is
+// exactly the chart candle open — with events before and inside the
+// candle. Runs under any device timezone (canonical Asia/Dhaka).
+{
+  const now = at(20, 16, 27)
+  for (const tf of CHART_TIMEFRAMES) {
+    const admin = runningCandleBucket(now, tf.seconds)
+    const chartStart = localBucketStartMs(now, tf.seconds)
+    const chartClose = nextLocalBoundaryMs(now, tf.seconds)
+    check(
+      `${tf.label} chart bucket == Admin bucket (same close ${formatCandleCloseTime(chartClose, now)})`,
+      admin.bucketStartMs === chartStart && admin.closeMs === chartClose,
+    )
+    const evts = [
+      ev({ id: `pre-${tf.seconds}`, direction: 'UP', magnitudePct: 1, executeAtMs: admin.bucketStartMs - 1000, marketId: 'nkb' }),
+      ev({ id: `in-${tf.seconds}`, direction: 'DOWN', magnitudePct: 0.5, executeAtMs: admin.bucketStartMs + 1000, marketId: 'nkb' }),
+    ]
+    const adminOpen = runningCandleOpenPrice('NKB', 100, evts, admin.bucketStartMs)
+    const chartLive = adjustedLiveCandle('NKB', 100, evts, admin.bucketStartMs / 1000, tf.seconds, now)
+    const chartClosed = adjustedClosedCandle('NKB', 100, evts, admin.bucketStartMs / 1000, tf.seconds)
+    check(
+      `${tf.label} Admin open == chart live/closed open`,
+      approx(adminOpen, chartLive.open) && approx(adminOpen, chartClosed.open),
+      `${adminOpen} vs ${chartLive.open}/${chartClosed.open}`,
+    )
+    const plainOpen = runningCandleOpenPrice('NKB', 100, [], admin.bucketStartMs)
+    const plainChart = liveCandle('NKB', 100, admin.bucketStartMs / 1000, tf.seconds, now)
+    check(`${tf.label} no-event Admin open == plain chart open`, approx(plainOpen, plainChart.open))
+  }
+
+  // Last-moment taps: T-1s and T-0.2s before the 1m close, both
+  // directions. The directive event is timestamped at tap time; even
+  // when its snapshot only reaches the trader AFTER the close, the
+  // recomputed settlement price (expiry-1ms) and the closed chart
+  // candle must show the tapped colour. Events after expiry excluded.
+  const bucket = runningCandleBucket(at(20, 16, 27), 60)
+  const open = runningCandleOpenPrice('NKB', 100, [], bucket.bucketStartMs)
+  for (const tapBeforeMs of [1000, 200]) {
+    for (const direction of ['UP', 'DOWN'] as const) {
+      const tapMs = bucket.closeMs - tapBeforeMs
+      const current = adjustedPriceAtMs('NKB', 100, [], tapMs)
+      const move = candleDirectionMove(direction, open, current, 0.1)
+      const tapEvent = ev({
+        id: buildCandleDirectiveEventId(60, bucket.closeMs, 0.1, tapMs),
+        direction,
+        magnitudePct: move?.magnitudePct ?? 0,
+        executeAtMs: tapMs,
+        createdAtMs: tapMs,
+        marketId: 'nkb',
+        candleCloseMs: bucket.closeMs,
+      })
+      // Delivered after close: settlement recomputation includes it.
+      const settle = settlementPriceAtExpiryMs('NKB', 100, [tapEvent], bucket.closeMs)
+      const closed = adjustedClosedCandle('NKB', 100, [tapEvent], bucket.bucketStartMs / 1000, 60)
+      const wantUp = direction === 'UP'
+      check(
+        `tap T-${tapBeforeMs}ms ${direction} decides settlement + closed candle colour`,
+        move !== null &&
+          (settle > open) === wantUp &&
+          (closed.close > closed.open) === wantUp &&
+          approx(settle, closed.close),
+        `open=${open} settle=${settle} close=${closed.close}`,
+      )
+      // A tap timestamped after expiry must never rewrite settlement.
+      const lateEvent = { ...tapEvent, id: `${tapEvent.id}-late`, executeAtMs: bucket.closeMs + 1 }
+      const settleLate = settlementPriceAtExpiryMs('NKB', 100, [lateEvent], bucket.closeMs)
+      const settleNone = settlementPriceAtExpiryMs('NKB', 100, [], bucket.closeMs)
+      check(
+        `event after expiry excluded (T-${tapBeforeMs}ms ${direction} case)`,
+        approx(settleLate, settleNone),
+      )
+    }
+  }
+}
+
+
+console.log('wicks: event extremes stay in high/low on every timeframe')
+{
+  // Price first pushed DOWN 2% inside the candle, then UP 4%: the
+  // candle closes green but must keep the lower wick from the dip.
+  // Mirror image for the upper wick. Checked on closed AND live
+  // candles for every timeframe, including a last-second event.
+  const now = at(20, 16, 27)
+  for (const tf of CHART_TIMEFRAMES) {
+    const bucket = runningCandleBucket(now, tf.seconds)
+    const spanMs = tf.seconds * 1000
+    const dipMs = bucket.bucketStartMs + Math.floor(spanMs * 0.3) + 200
+    const pushMs = bucket.bucketStartMs + Math.floor(spanMs * 0.7) + 200
+    const upEvents = [
+      ev({ id: `dip-${tf.seconds}`, direction: 'DOWN', magnitudePct: 2, executeAtMs: dipMs, marketId: 'nkb' }),
+      ev({ id: `push-${tf.seconds}`, direction: 'UP', magnitudePct: 4, executeAtMs: pushMs, marketId: 'nkb' }),
+    ]
+    const prePush = adjustedPriceAtMs('NKB', 100, upEvents, pushMs - 1)
+    const postPush = adjustedPriceAtMs('NKB', 100, upEvents, pushMs)
+    const closedUp = adjustedClosedCandle('NKB', 100, upEvents, bucket.bucketStartMs / 1000, tf.seconds)
+    const liveUp = adjustedLiveCandle('NKB', 100, upEvents, bucket.bucketStartMs / 1000, tf.seconds, pushMs + 100)
+    check(
+      `${tf.label} UP push keeps lower wick (low <= pre-event price, below body)`,
+      closedUp.low <= prePush + 1e-9 &&
+        closedUp.high >= postPush - 1e-9 &&
+        closedUp.low < Math.min(closedUp.open, closedUp.close) &&
+        liveUp.low < Math.min(liveUp.open, liveUp.close),
+      `low=${closedUp.low} pre=${prePush} open=${closedUp.open} close=${closedUp.close}`,
+    )
+    const downEvents = [
+      ev({ id: `rise-${tf.seconds}`, direction: 'UP', magnitudePct: 2, executeAtMs: dipMs, marketId: 'nkb' }),
+      ev({ id: `drop-${tf.seconds}`, direction: 'DOWN', magnitudePct: 4, executeAtMs: pushMs, marketId: 'nkb' }),
+    ]
+    const preDrop = adjustedPriceAtMs('NKB', 100, downEvents, pushMs - 1)
+    const postDrop = adjustedPriceAtMs('NKB', 100, downEvents, pushMs)
+    const closedDown = adjustedClosedCandle('NKB', 100, downEvents, bucket.bucketStartMs / 1000, tf.seconds)
+    const liveDown = adjustedLiveCandle('NKB', 100, downEvents, bucket.bucketStartMs / 1000, tf.seconds, pushMs + 100)
+    check(
+      `${tf.label} DOWN push keeps upper wick (high >= pre-event price, above body)`,
+      closedDown.high >= preDrop - 1e-9 &&
+        closedDown.low <= postDrop + 1e-9 &&
+        closedDown.high > Math.max(closedDown.open, closedDown.close) &&
+        liveDown.high > Math.max(liveDown.open, liveDown.close),
+      `high=${closedDown.high} pre=${preDrop} open=${closedDown.open} close=${closedDown.close}`,
+    )
+  }
+  // Event inside the final second of a 5s candle: pre-event extreme
+  // must still be the wick (previously dropped by the 5s reference).
+  const bucket5 = runningCandleBucket(now, 5)
+  const lastMs = bucket5.closeMs - 200
+  const lastEvents = [
+    ev({ id: 'last-dip', direction: 'DOWN', magnitudePct: 2, executeAtMs: bucket5.bucketStartMs + 1200, marketId: 'nkb' }),
+    ev({ id: 'last-push', direction: 'UP', magnitudePct: 4, executeAtMs: lastMs, marketId: 'nkb' }),
+  ]
+  const preLast = adjustedPriceAtMs('NKB', 100, lastEvents, lastMs - 1)
+  const five = adjustedFiveSecondCandle('NKB', 100, lastEvents, bucket5.bucketStartMs / 5000)
+  check(
+    '5s last-second UP tap keeps lower wick in reference candle',
+    five.low <= preLast + 1e-9 && five.low < Math.min(five.open, five.close),
+    `low=${five.low} pre=${preLast} open=${five.open} close=${five.close}`,
+  )
+}
 
 
 console.log('auto mode every timeframe + manual wins')

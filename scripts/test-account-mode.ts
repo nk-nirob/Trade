@@ -30,7 +30,11 @@
  * No localStorage: the engine runs on an in-memory persistence, so
  * this runs on plain node.
  */
-import { TradeEngine, realBlockedMessage } from '../src/services/TradeEngine.ts'
+import {
+  SETTLEMENT_EVENT_GRACE_MS,
+  TradeEngine,
+  realBlockedMessage,
+} from '../src/services/TradeEngine.ts'
 import type { AccountPersistence, PersistedAccount } from '../src/services/persistence.ts'
 
 let failures = 0
@@ -66,7 +70,7 @@ class MemoryPersistence implements AccountPersistence {
 }
 
 const BLOCKED_ZERO = 'Real balance $0.00 — You cannot trade in Real account. Insufficient balance.'
-const priceAt = (price: number) => (_symbol: string) => price
+const priceAt = (price: number) => (_position: unknown) => price
 
 async function main(): Promise<void> {
   const persistence = new MemoryPersistence()
@@ -151,7 +155,12 @@ async function main(): Promise<void> {
   snap = await engine.getSnapshot()
   assertClose(snap.realBalanceUsd, 90, 'stake deducted from real only')
   assertClose(snap.demoBalanceUsd, 10_000, 'real stake leaves demo untouched')
-  const settledReal = await engine.settleDue(Date.now() + 6000, priceAt(101))
+  // Settlement grace: just after expiry nothing settles yet, so a
+  // last-moment Admin tap delivered after the close can still count.
+  const duringGrace = await engine.settleDue(Date.now() + 6000, priceAt(101))
+  assert(duringGrace.length === 0, 'settlement waits out the event grace after expiry')
+  assert(SETTLEMENT_EVENT_GRACE_MS === 3000, 'settlement grace is 3s')
+  const settledReal = await engine.settleDue(Date.now() + 9000, priceAt(101))
   assert(settledReal.length === 1 && settledReal[0].outcome === 'WIN', 'real UP trade wins at 101')
   assertClose(settledReal[0].creditUsd, 19.4, 'real WIN credits stake + 94%')
   snap = await engine.getSnapshot()
@@ -204,7 +213,7 @@ async function main(): Promise<void> {
   assertClose(snap.demoBalanceUsd, 9980, 'demo stake deducted from demo only')
   assertClose(snap.realBalanceUsd, 159.4, 'real stake deducted from real only')
   // Exit 99: DOWN wins, UP loses.
-  const settledBoth = await reloaded.settleDue(Date.now() + 6000, priceAt(99))
+  const settledBoth = await reloaded.settleDue(Date.now() + 9000, priceAt(99))
   assert(settledBoth.length === 2, 'both open trades settle')
   snap = await reloaded.getSnapshot()
   assertClose(snap.demoBalanceUsd, 10_018.8, 'demo DOWN win settles into demo (9980 + 38.80)')
