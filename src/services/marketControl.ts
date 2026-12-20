@@ -365,7 +365,7 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
  * DRIFT_RATE_PCT_PER_10S (0.1% per 10 seconds = 0.01%/second, five
  * times slower than the previous 0.5%-per-10s default), gentle
  * enough that the base series' natural wiggle stays visible along
- * the way. The decisive move is reserved for the last-10-seconds
+ * the way. The decisive move is reserved for the last-20-seconds
  * Confirm UP / Confirm DOWN, which closes the confirmed colour no
  * matter how far price sits from the open.
  *
@@ -444,7 +444,20 @@ export interface DriftSegment {
  * is how reversing works — one tap, no separate stop needed); a
  * stop closes the running segment and is ignored when none runs.
  */
+const driftSegmentsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; segments: DriftSegment[] }
+>()
+
 export function driftSegments(events: readonly MarketEvent[]): DriftSegment[] {
+  const cached = driftSegmentsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.segments
+  const segments = computeDriftSegments(events)
+  driftSegmentsCache.set(events, { length: events.length, segments })
+  return segments
+}
+
+function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
   const driftEvents = events
     .filter((e) => isAppliedEvent(e) && isDriftEvent(e))
     .slice()
@@ -565,10 +578,17 @@ export function computeEventMultiplier(
   let multiplier = 1
   for (let i = 0; i < events.length; i++) {
     const e = events[i]
-    if (!isAppliedEvent(e) || e.executeAtMs > atMs || isDriftEvent(e)) continue
+    if (
+      !isAppliedEvent(e) ||
+      e.executeAtMs > atMs ||
+      isDriftEvent(e) ||
+      isConfirmRampEvent(e)
+    ) {
+      continue
+    }
     multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
   }
-  return multiplier * driftFactorAt(events, atMs)
+  return multiplier * driftFactorAt(events, atMs) * confirmRampFactorAt(events, atMs)
 }
 
 /** Adjusted price of one market at `atMs` (epoch ms). */
@@ -657,6 +677,17 @@ function includeEventExtremes(
     if (atCap > range.high) range.high = atCap
     if (atCap < range.low) range.low = atCap
   }
+  // Confirm-ramp path extremes: the ramp factor is monotonic, so its
+  // extremes land at the segment end / supersede instant — sample
+  // those so the wick reaches as far as the slow confirm move went.
+  for (const segment of confirmRampSegments(events)) {
+    for (const instantMs of [segment.endMs, segment.truncateMs]) {
+      if (instantMs === null || instantMs <= fromMs || instantMs > toMs) continue
+      const price = adjustedPriceAtMs(symbol, basePrice, events, instantMs)
+      if (price > range.high) range.high = price
+      if (price < range.low) range.low = price
+    }
+  }
 }
 
 /** Adjusted 5-second candle (reference implementation). */
@@ -728,10 +759,11 @@ export function adjustedClosedCandle(
     // Instant events step the multiplier at their executeAtMs; drift
     // directives never jump — their factor is integrated per knot.
     const applied = events
-      .filter((e) => isAppliedEvent(e) && !isDriftEvent(e))
+      .filter((e) => isAppliedEvent(e) && !isDriftEvent(e) && !isConfirmRampEvent(e))
       .slice()
       .sort((x, y) => x.executeAtMs - y.executeAtMs)
     const segments = driftSegments(events)
+    const rampSegments = confirmRampSegments(events)
 
     let multiplier = 1
     let ei = 0
@@ -752,7 +784,8 @@ export function adjustedClosedCandle(
       const w =
         knotLogPrice(symbol, n) +
         Math.log(multiplier) +
-        Math.log(driftFactorFromSegments(segments, knotMs))
+        Math.log(driftFactorFromSegments(segments, knotMs)) +
+        Math.log(confirmRampFactorFromSegments(rampSegments, knotMs))
       if (w > wMax) wMax = w
       if (w < wMin) wMin = w
     }
@@ -805,10 +838,11 @@ export function adjustedLiveCandle(
   // Instant events step the multiplier; drift is integrated per knot
   // so the live candle creeps slowly instead of jumping.
   const applied = events
-    .filter((e) => isAppliedEvent(e) && !isDriftEvent(e))
+    .filter((e) => isAppliedEvent(e) && !isDriftEvent(e) && !isConfirmRampEvent(e))
     .slice()
     .sort((x, y) => x.executeAtMs - y.executeAtMs)
   const segments = driftSegments(events)
+  const rampSegments = confirmRampSegments(events)
 
   let multiplier = 1
   let ei = 0
@@ -829,7 +863,8 @@ export function adjustedLiveCandle(
     const w =
       knotLogPrice(symbol, n) +
       Math.log(multiplier) +
-      Math.log(driftFactorFromSegments(segments, knotMs))
+      Math.log(driftFactorFromSegments(segments, knotMs)) +
+      Math.log(confirmRampFactorFromSegments(rampSegments, knotMs))
     if (w > wMax) wMax = w
     if (w < wMin) wMin = w
   }
@@ -1233,6 +1268,28 @@ export function buildCandleDirectiveEventId(
   return sequence > 0 ? `${base}-${sequence}` : base
 }
 
+/**
+ * Deterministic id for a SLOW confirm directive (NIrob, 2026-12-20):
+ * Confirm UP/DOWN no longer jumps the price at once — whichever he
+ * presses, the price moves SLOWLY that way and still closes that
+ * colour. Same fields as the legacy directive id with a `ramp-`
+ * infix, so latest-tap-wins, hold and Auto suppression read it
+ * exactly like a directive, while the price engine ramps its factor
+ * in gradually (see confirmRampSegments). Legacy `candle-…` ids
+ * keep their instant meaning, so historical candles never change.
+ */
+export function buildCandleRampDirectiveEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  marginPct: number,
+  createdAtMs: number,
+  sequence = 0,
+): string {
+  const marginBp = Math.round(marginPct * 100)
+  const base = `candle-ramp-${timeframeSeconds}-${candleCloseMs}-${marginBp}-${createdAtMs}`
+  return sequence > 0 ? `${base}-${sequence}` : base
+}
+
 /** Deterministic id for the pre-close hold correction of a directive. */
 export function buildCandleHoldEventId(
   timeframeSeconds: number,
@@ -1254,9 +1311,11 @@ export interface CandleDirective {
   createdAtMs: number
   /** Same-millisecond tap order from the directive id (0 = legacy). */
   sequence: number
+  /** True for a slow confirm ramp (candle-ramp-… id). */
+  ramp: boolean
 }
 
-const CANDLE_DIRECTIVE_ID_RE = /^candle-(\d+)-(\d+)-(\d+)-(\d+)(?:-(\d+))?$/
+const CANDLE_DIRECTIVE_ID_RE = /^candle-(ramp-)?(\d+)-(\d+)-(\d+)-(\d+)(?:-(\d+))?$/
 
 /** Parse a directive event id; null when it is not a candle directive. */
 export function parseCandleDirectiveEventId(
@@ -1267,16 +1326,18 @@ export function parseCandleDirectiveEventId(
   marginPct: number
   createdAtMs: number
   sequence: number
+  ramp: boolean
 } | null {
   const match = CANDLE_DIRECTIVE_ID_RE.exec(eventId)
   if (!match) return null
-  const timeframeSeconds = Number(match[1])
-  const candleCloseMs = Number(match[2])
-  const marginPct = Number(match[3]) / 100
-  const createdAtMs = Number(match[4])
-  const sequence = match[5] === undefined ? 0 : Number(match[5])
+  const ramp = match[1] !== undefined
+  const timeframeSeconds = Number(match[2])
+  const candleCloseMs = Number(match[3])
+  const marginPct = Number(match[4]) / 100
+  const createdAtMs = Number(match[5])
+  const sequence = match[6] === undefined ? 0 : Number(match[6])
   if (timeframeSeconds <= 0 || candleCloseMs <= 0 || marginPct <= 0) return null
-  return { timeframeSeconds, candleCloseMs, marginPct, createdAtMs, sequence }
+  return { timeframeSeconds, candleCloseMs, marginPct, createdAtMs, sequence, ramp }
 }
 
 /**
@@ -1305,6 +1366,7 @@ export function latestCandleDirectives(
       candleCloseMs: parsed.candleCloseMs,
       createdAtMs: parsed.createdAtMs,
       sequence: parsed.sequence,
+      ramp: parsed.ramp,
     }
     const key = `${directive.timeframeSeconds}:${directive.candleCloseMs}`
     const existing = byKey.get(key)
@@ -1318,6 +1380,199 @@ export function latestCandleDirectives(
     }
   }
   return [...byKey.values()].sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+}
+
+/* ------------------------------------------------------------------ */
+/* Slow confirm ramp (press = gradual move, colour still guaranteed)   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * NIrob's confirm rule (2026-12-20): "jeita te chap dibo oidik a
+ * ashte ashte move korte thakbe" — whichever Confirm UP / DOWN he
+ * presses, the price moves SLOWLY in that direction (no instant
+ * jump) and the candle still closes that colour, however far price
+ * sits from the open.
+ *
+ * A confirm writes a ramp directive (candle-ramp-… id) plus, when
+ * the move needs more than one 15%-capped event, chained
+ * candle-ramp-chain-… events — same sizing as before. The price
+ * engine does NOT apply them instantly: their compounded factor
+ * ramps in with a smoothstep from the press instant and completes
+ * shortly BEFORE the close (confirmRampEndMs), so settlement at
+ * expiry-1ms sees the full target beyond the open and the colour
+ * is guaranteed. The factor is a pure function of the event list
+ * and t — identical on every device, in historical candles, and
+ * for late-joining clients.
+ *
+ * Change of mind: a later confirm for the same close truncates the
+ * earlier ramp at the new press instant (its factor freezes where
+ * it had reached) and the new ramp glides from there to the new
+ * target — smooth reversal, latest confirm wins. The pre-close
+ * hold correction still guards the final colour if the base
+ * series moves against the confirmed side after the ramp ends.
+ */
+const CANDLE_RAMP_CHAIN_ID_RE = /^candle-ramp-chain-(\d+)-(\d+)-(\d+)-(\d+)-(\d+)$/
+
+/** Parse a ramp chain event id; null when it is not one. */
+export function parseCandleRampChainEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  createdAtMs: number
+  sequence: number
+  index: number
+} | null {
+  const match = CANDLE_RAMP_CHAIN_ID_RE.exec(eventId)
+  if (!match) return null
+  return {
+    timeframeSeconds: Number(match[1]),
+    candleCloseMs: Number(match[2]),
+    createdAtMs: Number(match[3]),
+    sequence: Number(match[4]),
+    index: Number(match[5]),
+  }
+}
+
+/** True when the event belongs to a slow confirm ramp. */
+export function isConfirmRampEvent(e: MarketEvent): boolean {
+  if (parseCandleRampChainEventId(e.id) !== null) return true
+  return parseCandleDirectiveEventId(e.id)?.ramp === true
+}
+
+/**
+ * Instant a confirm ramp completes: shortly before the close, so
+ * the full target is in place for settlement. The hold-back is 5%
+ * of the press-to-close span, clamped to 25ms..1s (a 20s confirm
+ * finishes 1s before close; a last-moment confirm still finishes
+ * before close). A press at/after the close completes instantly.
+ */
+export function confirmRampEndMs(startMs: number, candleCloseMs: number): number {
+  const durationMs = candleCloseMs - startMs
+  if (durationMs <= 0) return startMs
+  const holdBackMs = Math.min(
+    Math.max(durationMs * 0.05, 25),
+    1000,
+    durationMs * 0.5,
+  )
+  return candleCloseMs - holdBackMs
+}
+
+export interface ConfirmRampSegment {
+  eventId: string
+  direction: Direction
+  timeframeSeconds: number
+  candleCloseMs: number
+  startMs: number
+  /** Ramp completion instant (before the close). */
+  endMs: number
+  /** Compounded factor of directive + chain events at completion. */
+  fullFactor: number
+  /** Later confirm for the same close froze this ramp here. */
+  truncateMs: number | null
+  sequence: number
+}
+
+const confirmRampSegmentsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; segments: ConfirmRampSegment[] }
+>()
+
+/** Confirm ramp segments from the applied events, in press order. */
+export function confirmRampSegments(
+  events: readonly MarketEvent[],
+): ConfirmRampSegment[] {
+  const cached = confirmRampSegmentsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.segments
+  const byKey = new Map<string, ConfirmRampSegment>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const directive = parseCandleDirectiveEventId(event.id)
+    const chain =
+      directive?.ramp === true ? null : parseCandleRampChainEventId(event.id)
+    if (directive?.ramp !== true && chain === null) continue
+    const timeframeSeconds = directive?.timeframeSeconds ?? chain!.timeframeSeconds
+    const candleCloseMs = directive?.candleCloseMs ?? chain!.candleCloseMs
+    const createdAtMs = directive?.createdAtMs ?? chain!.createdAtMs
+    const sequence = directive?.sequence ?? chain!.sequence
+    const key = `${timeframeSeconds}:${candleCloseMs}:${createdAtMs}:${sequence}`
+    const factor = 1 + (event.direction === 'UP' ? 1 : -1) * (event.magnitudePct / 100)
+    const existing = byKey.get(key)
+    if (existing) {
+      existing.fullFactor *= factor
+      existing.startMs = Math.min(existing.startMs, event.executeAtMs)
+    } else {
+      byKey.set(key, {
+        eventId: event.id,
+        direction: event.direction,
+        timeframeSeconds,
+        candleCloseMs,
+        startMs: event.executeAtMs,
+        endMs: confirmRampEndMs(event.executeAtMs, candleCloseMs),
+        fullFactor: factor,
+        truncateMs: null,
+        sequence,
+      })
+    }
+  }
+  const segments = [...byKey.values()].sort(
+    (a, b) =>
+      a.startMs - b.startMs ||
+      a.candleCloseMs - b.candleCloseMs ||
+      a.sequence - b.sequence,
+  )
+  for (const segment of segments) {
+    segment.endMs = confirmRampEndMs(segment.startMs, segment.candleCloseMs)
+  }
+  // Change of mind: a later confirm for the same close freezes the
+  // earlier ramp where it had reached at the new press instant.
+  for (let i = 0; i < segments.length; i++) {
+    for (let j = i + 1; j < segments.length; j++) {
+      if (segments[j].candleCloseMs !== segments[i].candleCloseMs) continue
+      if (segments[j].startMs > segments[i].startMs) {
+        segments[i].truncateMs = segments[j].startMs
+        break
+      }
+    }
+  }
+  confirmRampSegmentsCache.set(events, { length: events.length, segments })
+  return segments
+}
+
+/** Eased ramp progress 0..1 of one segment at `atMs`. */
+export function confirmRampProgressAt(
+  segment: ConfirmRampSegment,
+  atMs: number,
+): number {
+  let effectiveMs = Math.min(atMs, segment.endMs)
+  if (segment.truncateMs !== null) {
+    effectiveMs = Math.min(effectiveMs, segment.truncateMs)
+  }
+  if (effectiveMs <= segment.startMs) return 0
+  const spanMs = segment.endMs - segment.startMs
+  if (spanMs <= 0) return 1
+  const raw = Math.min(1, (effectiveMs - segment.startMs) / spanMs)
+  // Smoothstep: gentle start, steady middle, gentle arrival.
+  return raw * raw * (3 - 2 * raw)
+}
+
+function confirmRampFactorFromSegments(
+  segments: readonly ConfirmRampSegment[],
+  atMs: number,
+): number {
+  let factor = 1
+  for (const segment of segments) {
+    if (atMs <= segment.startMs) continue
+    const progress = confirmRampProgressAt(segment, atMs)
+    if (progress > 0) factor *= Math.pow(segment.fullFactor, progress)
+  }
+  return factor
+}
+
+/** Combined confirm-ramp multiplier at `atMs` (1 when none running). */
+export function confirmRampFactorAt(
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  return confirmRampFactorFromSegments(confirmRampSegments(events), atMs)
 }
 
 /* ------------------------------------------------------------------ */
@@ -1585,12 +1840,12 @@ export function decideAutoForClose(input: {
 }
 
 /* ------------------------------------------------------------------ */
-/* Last-10-seconds direction confirm prompt                            */
+/* Last-20-seconds direction confirm prompt                            */
 /* ------------------------------------------------------------------ */
 
 /**
  * NIrob's confirm workflow (2026-12-20): margin-beyond-open stays as
- * it is, but direction is CONFIRMED in the last 10 seconds — the
+ * it is, but direction is CONFIRMED in the last 20 seconds — the
  * Admin panel asks him to confirm UP or DOWN for the selected
  * market + timeframe candle; whichever he confirms, that colour
  * candle closes (existing directive + margin sizing + hold, latest
@@ -1601,15 +1856,16 @@ export function decideAutoForClose(input: {
  * prompt never silently overrides; the panel states plainly which
  * fallback will happen.
  *
- * Timeframes shorter than 10s (5s) have no "last 10 seconds", so
- * the prompt window is min(10s, candle duration): on a 5s candle
+ * Timeframes shorter than 20s (5s/10s/15s) have no "last 20
+ * seconds", so the prompt window is min(20s, candle duration): on
+ * those candles
  * the prompt is up for the whole candle. The prompt resets every
  * candle because it is derived from the running bucket + the latest
  * directive for that exact close.
  */
-export const CONFIRM_PROMPT_WINDOW_MS = 10_000
+export const CONFIRM_PROMPT_WINDOW_MS = 20_000
 
-/** Prompt window for a timeframe: last 10s, capped at candle length. */
+/** Prompt window for a timeframe: last 20s, capped at candle length. */
 export function confirmPromptWindowMs(timeframeSeconds: number): number {
   return Math.min(CONFIRM_PROMPT_WINDOW_MS, timeframeSeconds * 1000)
 }

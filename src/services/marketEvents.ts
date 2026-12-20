@@ -40,7 +40,7 @@ import { getFirebase } from '../config/firebase'
 import type { Direction, MarketEvent } from '../types'
 import {
   DRIFT_RATE_PCT_PER_10S,
-  buildCandleDirectiveEventId,
+  buildCandleRampDirectiveEventId,
   buildDriftEventId,
 } from './marketControl'
 import { serverNowMs } from './serverClock'
@@ -280,15 +280,18 @@ export async function gapMarketEvent(input: {
 
 /**
  * Admin: Confirm UP / Confirm DOWN tap. Writes the decisive move
- * as executed 'gap' event(s) with a deterministic directive id
- * encoding timeframe / candle close / automatic margin (see
- * marketControl), so the admin-client scheduler can arm the
- * hold-until-close correction from history alone. When price sits
- * farther than one 15%-capped event from the target, the move is
- * CHAINED across several same-instant capped events (the first
- * carries the directive id, the rest candle-chain- ids) so the
- * confirmed colour closes no matter how far above/below the open
- * price is — no firestore.rules change.
+ * as executed 'gap' event(s) with a deterministic RAMP directive
+ * id encoding timeframe / candle close / automatic margin (see
+ * marketControl): whichever NIrob presses, the price moves SLOWLY
+ * that way (the price engine ramps the factor in gradually,
+ * completing before the close) and still closes that colour. The
+ * admin-client scheduler arms the hold-until-close correction from
+ * history alone. When price sits farther than one 15%-capped
+ * event from the target, the move is CHAINED across several
+ * capped events (the first carries the ramp directive id, the
+ * rest candle-ramp-chain- ids) so the confirmed colour closes no
+ * matter how far above/below the open price is — no
+ * firestore.rules change.
  */
 let candleTapSequence = 0
 
@@ -317,14 +320,14 @@ export async function candleDirectionEvent(input: {
   const events: MarketEvent[] = magnitudes.map((magnitudePct, index) => ({
     id:
       index === 0
-        ? buildCandleDirectiveEventId(
+        ? buildCandleRampDirectiveEventId(
             input.timeframeSeconds,
             input.candleCloseMs,
             input.marginPct,
             now,
             sequence,
           )
-        : `candle-chain-${input.timeframeSeconds}-${input.candleCloseMs}-${now}-${sequence}-${index}`,
+        : `candle-ramp-chain-${input.timeframeSeconds}-${input.candleCloseMs}-${now}-${sequence}-${index}`,
     direction: input.direction,
     magnitudePct,
     executeAtMs: now,

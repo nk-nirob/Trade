@@ -47,6 +47,10 @@ import {
   adjustedFiveSecondCandle,
   adjustedPriceAtMs,
   buildCandleDirectiveEventId,
+  buildCandleRampDirectiveEventId,
+  confirmRampEndMs,
+  confirmRampFactorAt,
+  confirmRampSegments,
   candleDirectionMove,
   candleHoldWindowMs,
   computeEventMultiplier,
@@ -73,6 +77,10 @@ import {
   type LiveTradeDoc,
   type MarketSettings,
 } from '../src/services/marketControl.ts'
+import {
+  interpolatePrice,
+  shouldSnapPrice,
+} from '../src/services/priceSmoothing.ts'
 import {
   formatCandleCloseTime,
   localBucketStartMs,
@@ -697,16 +705,17 @@ console.log('Admin/Trade closing-time label at boundaries')
   }
 }
 
-// Last-10-seconds confirm prompt: appears at T-10s, confirm decides
+// Last-20-seconds confirm prompt: appears at T-20s, confirm decides
 // the close colour, change of mind (last confirm) wins, no confirm
 // falls back to Auto majority-loses (toggle + threshold respected),
-// sub-10s timeframe prompt covers the whole candle.
-console.log('last-10s confirm prompt')
+// sub-20s timeframe prompt covers the whole candle.
+console.log('last-20s confirm prompt')
 {
   const bucket = runningCandleBucket(at(21, 10, 5), 60)
   const close = bucket.closeMs
-  check('prompt hidden at T-11s', !isConfirmPromptWindow(close - 11_000, close, 60))
-  check('prompt appears at T-10s', isConfirmPromptWindow(close - 10_000, close, 60))
+  check('prompt hidden at T-21s', !isConfirmPromptWindow(close - 21_000, close, 60))
+  check('prompt appears at T-20s', isConfirmPromptWindow(close - 20_000, close, 60))
+  check('prompt up at T-11s (20s window, not 10s)', isConfirmPromptWindow(close - 11_000, close, 60))
   check('prompt still up at T-1s', isConfirmPromptWindow(close - 1_000, close, 60))
   check('prompt gone at close (next candle resets)', !isConfirmPromptWindow(close, close, 60))
   check('5s candle: prompt window = whole candle', confirmPromptWindowMs(5) === 5000)
@@ -715,7 +724,8 @@ console.log('last-10s confirm prompt')
     '5s candle: prompt up from candle start',
     isConfirmPromptWindow(bucket5.bucketStartMs + 1, bucket5.closeMs, 5),
   )
-  check('1d candle: prompt window still 10s', confirmPromptWindowMs(86400) === 10_000)
+  check('1d candle: prompt window still 20s', confirmPromptWindowMs(86400) === 20_000)
+  check('15s candle: prompt window = whole candle', confirmPromptWindowMs(15) === 15_000)
 
   const open = runningCandleOpenPrice('NKB', 100, [], bucket.bucketStartMs)
   // Confirm UP inside the prompt window -> green close; then change
@@ -872,7 +882,7 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
 {
   // NIrob (2026-12-20): remove the scheduled-move section
   // (Direction / Move size / When / "My Own Market Trade Details
-  // Update"); direction is confirmed in the last 10 seconds; GAP
+  // Update"); direction is confirmed in the last 20 seconds; GAP
   // UP/DOWN keep % chips like margin; no tap = no gap; Auto gaps
   // across the majority side's entries.
   const candleSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
@@ -884,11 +894,11 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
   check('no schedule API remains (no new scheduled moves)',
     !eventsSrc.includes('scheduleMarketEvent') && !eventsSrc.includes('MARKET_DELAY_OPTIONS'))
   check('already-scheduled pending still surfaced with cancel',
-    candleSrc2.includes('Pending scheduled events') && candleSrc2.includes('handleCancel(event)'))
+    candleSrc2.includes('Pending scheduled events') && candleSrc2.includes('onCancel(event)'))
   check('gap % chips drive manual gap size',
-    candleSrc2.includes('Gap size (%)') && candleSrc2.includes('onClick={() => setGapPct(pct)}') &&
+    candleSrc2.includes('Gap size (%)') && candleSrc2.includes('handleSelectGap') &&
     candleSrc2.includes('magnitudePct: gapPct') && candleSrc2.includes('GAP UP {gapPct}%'))
-  check('last-10s confirm prompt kept', candleSrc2.includes('Confirm UP') && candleSrc2.includes('Confirm DOWN'))
+  check('last-20s confirm prompt kept', candleSrc2.includes('Confirm UP') && candleSrc2.includes('Confirm DOWN'))
   const schedulerSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
   check('auto gap sized by sizeAutoGapMove in scheduler',
     schedulerSrc.includes('sizeAutoGapMove({') && schedulerSrc.includes('gapPct: move.magnitudePct'))
@@ -1099,7 +1109,7 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
     }),
   ]
   const confirmedCandle = adjustedClosedCandle('NKB', 100, confirmedEvents, T / 1000, 60)
-  check('confirm UP in last 10s closes green despite earlier DOWN drift',
+  check('confirm UP closes green despite earlier DOWN drift',
     confirmMove !== null && confirmedCandle.close > confirmedCandle.open,
     JSON.stringify(confirmedCandle))
   check('confirm recorded for the candle',
@@ -1146,8 +1156,152 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
     controlsSrc.includes('Gap size (%)') &&
     controlsSrc.includes('GAP UP') && controlsSrc.includes('GAP DOWN'))
   const eventsSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
-  check('confirm writes chained capped events (candle-chain ids)',
-    eventsSrc.includes('candle-chain-') && eventsSrc.includes('magnitudesPct'))
+  check('confirm writes chained capped ramp events (candle-ramp-chain ids)',
+    eventsSrc.includes('candle-ramp-chain-') &&
+    eventsSrc.includes('buildCandleRampDirectiveEventId') &&
+    eventsSrc.includes('magnitudesPct'))
+}
+
+
+// Slow confirm ramp (NIrob, 2026-12-20): whichever Confirm UP/DOWN
+// he presses, price moves SLOWLY that way — no instant jump — and
+// still closes that colour, however far from the open. Change of
+// mind reverses smoothly; latest confirm wins.
+console.log('slow confirm ramp')
+{
+  const bucket = runningCandleBucket(at(22, 30, 5), 60)
+  const close = bucket.closeMs
+  const open = runningCandleOpenPrice('NKB', 100, [], bucket.bucketStartMs)
+  const pressMs = close - 20_000
+  const prePrice = adjustedPriceAtMs('NKB', 100, [], pressMs)
+  const move = candleDirectionMove('UP', open, prePrice, CONFIRM_MARGIN_PCT)
+  const rampEvents: MarketEvent[] = (move?.magnitudesPct ?? []).map((pct, i) =>
+    ev({
+      id: i === 0
+        ? buildCandleRampDirectiveEventId(60, close, CONFIRM_MARGIN_PCT, pressMs, 1)
+        : `candle-ramp-chain-60-${close}-${pressMs}-1-${i}`,
+      direction: 'UP', magnitudePct: pct,
+      executeAtMs: pressMs, createdAtMs: pressMs, candleCloseMs: close,
+    }))
+  check('ramp: no jump at press instant',
+    approx(adjustedPriceAtMs('NKB', 100, rampEvents, pressMs), prePrice, 1e-9))
+  const midMs = pressMs + 10_000
+  const midFactor = confirmRampFactorAt(rampEvents, midMs)
+  const fullFactor = confirmRampFactorAt(rampEvents, close - 1)
+  check('ramp: gradual — midway factor between 1 and full',
+    midFactor > 1 && midFactor < fullFactor,
+    `mid=${midFactor} full=${fullFactor}`)
+  check('ramp: completes before close (full factor by ramp end)',
+    approx(confirmRampFactorAt(rampEvents, confirmRampEndMs(pressMs, close)), fullFactor, 1e-12) &&
+    confirmRampEndMs(pressMs, close) < close)
+  const rampClosed = adjustedClosedCandle('NKB', 100, rampEvents, bucket.bucketStartMs / 1000, 60)
+  check('ramp: closes green (confirmed colour)',
+    rampClosed.close > rampClosed.open,
+    `open=${rampClosed.open} close=${rampClosed.close}`)
+  check('ramp: settlement price is green side of open',
+    settlementPriceAtExpiryMs('NKB', 100, rampEvents, close) > open)
+  check('ramp: confirmed direction recorded + auto suppressed',
+    confirmedDirectionForCandle(rampEvents, 'nkb', 60, close, pressMs + 100) === 'UP' &&
+    hasManualDirectiveAtClose(rampEvents, 'nkb', close, pressMs + 100))
+
+  // Far from open: price pushed to ~60 by a gap, confirm UP at
+  // T-20s ramps slowly and still closes green via chained events.
+  const farGap = [ev({ id: 'far-gap', direction: 'DOWN', magnitudePct: 15,
+    executeAtMs: bucket.bucketStartMs + 1000, createdAtMs: bucket.bucketStartMs + 1000 })]
+  // Compound three 15% down gaps before the candle to sit far below.
+  const farEvents: MarketEvent[] = [1, 2, 3].map((i) =>
+    ev({ id: `far-gap-${i}`, direction: 'DOWN', magnitudePct: 15,
+      executeAtMs: bucket.bucketStartMs - i * 1000,
+      createdAtMs: bucket.bucketStartMs - i * 1000 }))
+  void farGap
+  const farOpen = runningCandleOpenPrice('NKB', 100, farEvents, bucket.bucketStartMs)
+  const farPre = adjustedPriceAtMs('NKB', 100, farEvents, pressMs)
+  const farMove = candleDirectionMove('UP', farOpen, farPre, CONFIRM_MARGIN_PCT)
+  const farRamp: MarketEvent[] = [
+    ...farEvents,
+    ...(farMove?.magnitudesPct ?? []).map((pct, i) =>
+      ev({
+        id: i === 0
+          ? buildCandleRampDirectiveEventId(60, close, CONFIRM_MARGIN_PCT, pressMs, 7)
+          : `candle-ramp-chain-60-${close}-${pressMs}-7-${i}`,
+        direction: 'UP', magnitudePct: pct,
+        executeAtMs: pressMs, createdAtMs: pressMs, candleCloseMs: close,
+      })),
+  ]
+  check('ramp far: no jump at press, gradual midway',
+    approx(adjustedPriceAtMs('NKB', 100, farRamp, pressMs), farPre, 1e-9) &&
+    confirmRampFactorAt(farRamp, pressMs + 10_000) > 1)
+  const farClosed = adjustedClosedCandle('NKB', 100, farRamp, bucket.bucketStartMs / 1000, 60)
+  check('ramp far: still closes green however far below open',
+    farClosed.close > farClosed.open,
+    `open=${farClosed.open} close=${farClosed.close}`)
+
+  // Change of mind: UP ramp, then DOWN confirm at T-5s — earlier
+  // ramp freezes, new ramp glides down, candle closes red.
+  const mindEvents: MarketEvent[] = [...rampEvents]
+  const mindMs = close - 5_000
+  const mindPre = adjustedPriceAtMs('NKB', 100, mindEvents, mindMs)
+  const mindMove = candleDirectionMove('DOWN', open, mindPre, CONFIRM_MARGIN_PCT)
+  mindEvents.push(...(mindMove?.magnitudesPct ?? []).map((pct, i) =>
+    ev({
+      id: i === 0
+        ? buildCandleRampDirectiveEventId(60, close, CONFIRM_MARGIN_PCT, mindMs, 2)
+        : `candle-ramp-chain-60-${close}-${mindMs}-2-${i}`,
+      direction: 'DOWN', magnitudePct: pct,
+      executeAtMs: mindMs, createdAtMs: mindMs, candleCloseMs: close,
+    })))
+  check('ramp change-of-mind: no jump at second press',
+    approx(adjustedPriceAtMs('NKB', 100, mindEvents, mindMs), mindPre, 1e-9))
+  check('ramp change-of-mind: earlier ramp truncated at second press',
+    confirmRampSegments(mindEvents)[0]?.truncateMs === mindMs)
+  const mindClosed = adjustedClosedCandle('NKB', 100, mindEvents, bucket.bucketStartMs / 1000, 60)
+  check('ramp change-of-mind: last confirm (DOWN) closes red',
+    mindClosed.close < mindClosed.open,
+    `open=${mindClosed.open} close=${mindClosed.close}`)
+
+  // Legacy instant directive keeps instant meaning (history stable).
+  const legacy = [ev({
+    id: buildCandleDirectiveEventId(60, close, 0.5, pressMs, 3),
+    direction: 'UP', magnitudePct: 2,
+    executeAtMs: pressMs, createdAtMs: pressMs, candleCloseMs: close,
+  })]
+  check('legacy directive still instant (factor 1.02 at press)',
+    approx(computeEventMultiplier(legacy, pressMs), 1.02, 1e-12))
+}
+
+// Smooth chart display (Quotex-like): interpolation glides between
+// 1s ticks, genuine jumps snap, settlement never uses smoothed.
+console.log('smooth chart display')
+{
+  check('interpolate: start/mid/end',
+    interpolatePrice(100, 101, 0) === 100 &&
+    interpolatePrice(100, 101, 500) === 100.5 &&
+    interpolatePrice(100, 101, 1000) === 101 &&
+    interpolatePrice(100, 101, 5000) === 101)
+  check('interpolate: monotonic glide, no step',
+    interpolatePrice(100, 99, 250) === 99.75 &&
+    interpolatePrice(100, 99, 750) === 99.25)
+  check('snap: small tick glides, gap-sized jump snaps',
+    !shouldSnapPrice(100, 100.1) && shouldSnapPrice(100, 100.5) &&
+    shouldSnapPrice(100, 99.4))
+  const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('chart: rAF glide wired, display-only',
+    tradeSrc.includes('requestAnimationFrame') &&
+    tradeSrc.includes('interpolatePrice') &&
+    tradeSrc.includes('shouldSnapPrice'))
+  check('settlement uses exact price, never smoothed',
+    tradeSrc.includes('settlementPriceAtExpiryMs') &&
+    !tradeSrc.includes('interpolatePrice(') === false &&
+    !readFileSync('src/services/TradeEngine.ts', 'utf8').includes('priceSmoothing'))
+  const controlsSrc3 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('candle control fast: memoized chips + history',
+    controlsSrc3.includes('const ChipButton = memo') &&
+    controlsSrc3.includes('const EventHistory = memo') &&
+    controlsSrc3.includes('handleSelectTimeframe'))
+  check('copy: last 20 seconds, slow confirm move',
+    controlsSrc3.includes('last 20 seconds') &&
+    !controlsSrc3.includes('last 10 seconds') &&
+    controlsSrc3.includes('moves slowly'))
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

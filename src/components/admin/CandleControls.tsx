@@ -2,7 +2,7 @@
  * CandleControls — the Admin Panel's candle control for EVERY market
  * (generalised from the NKB-only controls, 2026-12-20).
  *
- * Direction is confirmed in the last 10 seconds (Confirm UP /
+ * Direction is confirmed in the last 20 seconds (Confirm UP /
  * Confirm DOWN prompt below): whichever NIrob confirms, that colour
  * candle closes. The scheduled-move section was removed at his
  * direction (2026-12-20) — no new scheduled moves can be created.
@@ -25,7 +25,7 @@
  * + selected candle timeframe — open live trades expiring inside
  * that timeframe's current candle. Demo trades never count.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, Clock, Square, Trash2, X, Zap } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
@@ -93,7 +93,7 @@ function sourceLabel(event: MarketEvent): string {
   const drift = parseDriftEventId(event.id)
   if (drift !== null) return drift.action === 'start' ? `DRIFT ${event.direction}` : 'DRIFT STOP'
   if (event.id.startsWith('candle-hold-')) return 'CANDLE HOLD'
-  if (event.id.startsWith('candle-chain-')) return `CANDLE ${event.direction}`
+  if (event.id.startsWith('candle-ramp-chain-')) return `CANDLE ${event.direction}`
   if (parseCandleDirectiveEventId(event.id) !== null) return `CANDLE ${event.direction}`
   if (event.source === 'gap') return 'GAP'
   if (event.source === 'auto') {
@@ -106,6 +106,219 @@ function sourceLabel(event: MarketEvent): string {
 function timeframeLabel(seconds: number): string {
   return CHART_TIMEFRAMES.find((t) => t.seconds === seconds)?.label ?? `${seconds}s`
 }
+
+
+/**
+ * Event history lists, memoized (NIrob: "candle control onek slow
+ * select hoy — fast kore dew"). The panel re-renders on a 200ms
+ * clock tick; without this, every tick rebuilt the pending /
+ * executed / cancelled rows and market/timeframe selection felt
+ * laggy. Props only change on a new snapshot, a busy row, or once
+ * per second (pending countdown), so selection taps render only
+ * the controls above.
+ */
+const EventHistory = memo(function EventHistory(props: {
+  pendingEvents: MarketEvent[]
+  executedEvents: MarketEvent[]
+  cancelledEvents: MarketEvent[]
+  marketSymbol: string | null
+  busyEventId: string | null
+  nowSecond: number
+  onCancel: (event: MarketEvent) => Promise<void>
+  onDelete: (event: MarketEvent) => Promise<void>
+}) {
+  const {
+    pendingEvents,
+    executedEvents,
+    cancelledEvents,
+    marketSymbol,
+    busyEventId,
+    nowSecond,
+    onCancel,
+    onDelete,
+  } = props
+  return (
+    <>
+    {/* Pending */}
+    <div className="mt-8">
+      <h4 className="text-sm font-bold text-white">
+        Pending scheduled events ({pendingEvents.length})
+      </h4>
+      <p className="mt-1 text-xs text-slate-400">
+        Moves scheduled before the scheduled section was removed still
+        execute at their time. Cancel or delete any you no longer want.
+      </p>
+      {pendingEvents.length === 0 ? (
+        <p className="mt-2 text-sm text-slate-400">
+          No pending scheduled events for {marketSymbol ?? 'this market'}.
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {pendingEvents.map((event) => (
+            <li
+              key={event.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink-600 bg-ink-950 px-3 py-2.5"
+            >
+              <span className="flex flex-wrap items-center gap-2 text-sm">
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${directionPill(event.direction)}`}
+                >
+                  {event.direction} {event.magnitudePct}%
+                </span>
+                <span className="text-slate-300">
+                  executes {formatDateTime(event.executeAtMs)}
+                </span>
+                <span className="text-xs text-slate-500">
+                  in {Math.max(0, Math.ceil((event.executeAtMs - nowSecond * 1000) / 1000))}s
+                </span>
+              </span>
+              <span className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onCancel(event)}
+                  disabled={busyEventId === event.id}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-ink-800 disabled:opacity-60"
+                >
+                  <X className="h-3.5 w-3.5" /> Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onDelete(event)}
+                  disabled={busyEventId === event.id}
+                  aria-label={`Delete pending ${event.direction} ${event.magnitudePct}% event`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-down/40 px-3 py-1.5 text-xs font-bold text-down hover:bg-down/10 disabled:opacity-60"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+
+    {/* Executed history (incl. GAP + AUTO) */}
+    <div className="mt-6">
+      <h4 className="text-sm font-bold text-white">
+        Recently executed ({executedEvents.length})
+      </h4>
+      {executedEvents.length === 0 ? (
+        <p className="mt-2 text-sm text-slate-400">
+          No executed events yet for {marketSymbol ?? 'this market'}.
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {executedEvents.map((event) => (
+            <li
+              key={event.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink-600 bg-ink-950 px-3 py-2.5"
+            >
+              <span className="flex flex-wrap items-center gap-2 text-sm">
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${directionPill(event.direction)}`}
+                >
+                  {event.direction} {event.magnitudePct}%
+                </span>
+                <span className="rounded-full bg-ink-800 px-2 py-0.5 text-xs font-bold text-slate-300">
+                  {sourceLabel(event)}
+                </span>
+                <span className="text-slate-300">
+                  executed at {formatDateTime(event.executeAtMs)}
+                </span>
+                {parseCandleDirectiveEventId(event.id) !== null && (
+                  <span className="text-xs text-slate-400">
+                    {timeframeLabel(parseCandleDirectiveEventId(event.id)!.timeframeSeconds)}{' '}
+                    candle, closes{' '}
+                    {formatTime(parseCandleDirectiveEventId(event.id)!.candleCloseMs)}
+                  </span>
+                )}
+                {event.source === 'auto' && parseAutoEventId(event.id) !== null && (
+                  <span className="text-xs text-slate-400">
+                    {timeframeLabel(parseAutoEventId(event.id)!.timeframeSeconds)} candle,
+                    closes {formatTime(parseAutoEventId(event.id)!.candleCloseMs)}
+                  </span>
+                )}
+                {event.source === 'auto' &&
+                  event.upTotalUsd !== undefined &&
+                  event.downTotalUsd !== undefined && (
+                    <span className="text-xs text-slate-400">
+                      UP ${event.upTotalUsd.toLocaleString('en-US')} / DOWN $
+                      {event.downTotalUsd.toLocaleString('en-US')}
+                      {event.thresholdUsd !== undefined
+                        ? ` (threshold $${event.thresholdUsd.toLocaleString('en-US')})`
+                        : ''}
+                    </span>
+                  )}
+              </span>
+              <span className="text-xs text-slate-500">{event.status}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+
+    {cancelledEvents.length > 0 && (
+      <div className="mt-6">
+        <h4 className="text-sm font-bold text-white">
+          Recently cancelled ({cancelledEvents.length})
+        </h4>
+        <ul className="mt-3 space-y-2">
+          {cancelledEvents.map((event) => (
+            <li
+              key={event.id}
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-ink-600 bg-ink-950 px-3 py-2.5 text-sm text-slate-400"
+            >
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${directionPill(event.direction)}`}
+              >
+                {event.direction} {event.magnitudePct}%
+              </span>
+              <span>was scheduled for {formatDateTime(event.executeAtMs)}</span>
+              <button
+                type="button"
+                onClick={() => void onDelete(event)}
+                disabled={busyEventId === event.id}
+                className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-down/40 px-3 py-1.5 text-xs font-bold text-down hover:bg-down/10 disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Delete
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
+    </>
+  )
+})
+
+
+/**
+ * One selectable chip, memoized so the 200ms clock tick and
+ * unrelated state changes never re-render the market / timeframe /
+ * gap chip rows — selection responds instantly (NIrob: candle
+ * control select was very slow).
+ */
+const ChipButton = memo(function ChipButton(props: {
+  selected: boolean
+  label: string
+  value: string | number
+  onSelect: (value: string | number) => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => props.onSelect(props.value)}
+      aria-pressed={props.selected}
+      className={`rounded-xl border px-3 py-2.5 text-sm font-bold transition-colors ${
+        props.selected
+          ? 'border-accent bg-accent/15 text-accent'
+          : 'border-ink-600 bg-ink-900 text-slate-300 hover:border-slate-500 hover:text-white'
+      }`}
+    >
+      {props.label}
+    </button>
+  )
+})
 
 export default function CandleControls() {
   const { user } = useAuth()
@@ -223,8 +436,8 @@ export default function CandleControls() {
   // slowly that way, same press again stops, opposite reverses.
   const drift = activeDrift(events, nowMs)
 
-  // Last-10-seconds confirm prompt (NIrob, 2026-12-20): in the final
-  // 10s of the selected candle the panel asks him to confirm UP or
+  // Last-20-seconds confirm prompt (NIrob, 2026-12-20): in the final
+  // 20s of the selected candle the panel asks him to confirm UP or
   // DOWN; the confirmed colour closes however far price sits from
   // the open (automatic sizing, chained capped events + hold,
   // latest confirm wins). No confirm -> Auto Mode fallback
@@ -428,11 +641,11 @@ export default function CandleControls() {
   }
 
   /**
-   * Last-10-seconds Confirm UP / Confirm DOWN: the decisive move.
-   * Whichever direction NIrob confirms, that colour candle closes
-   * no matter how far above/below the open price sits (automatic
-   * sizing chained across capped events + hold, latest confirm
-   * wins). A drift running
+   * Last-20-seconds Confirm UP / Confirm DOWN: whichever direction
+   * NIrob presses, the price moves SLOWLY that way (confirm ramp,
+   * no instant jump) and that colour candle closes no matter how
+   * far above/below the open price sits (automatic sizing chained
+   * across capped events + hold, latest confirm wins). A drift running
    * AGAINST the confirmed direction is stopped first so it can
    * never fight the confirmed close; a same-direction drift keeps
    * running and helps.
@@ -522,10 +735,10 @@ export default function CandleControls() {
       const totalMovePct =
         (Math.abs(move.targetPrice / tapCurrentPrice - 1) * 100).toFixed(3)
       setSuccess(
-        `${market.symbol} ${candleName} moved ${candleDirection} ` +
-          `${totalMovePct}% and is now ${colour}. ` +
-          `It will be held ${candleDirection} until it closes at ${formatTime(tapBucket.closeMs)}; ` +
-          'keep an admin signed in online near the close.',
+        `${market.symbol} ${candleName} is now moving slowly ${candleDirection} ` +
+          `(${totalMovePct}% total, no instant jump) and will close ${colour} ` +
+          `at ${formatTime(tapBucket.closeMs)}. ` +
+          'Keep an admin signed in online near the close.',
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
@@ -537,36 +750,51 @@ export default function CandleControls() {
     }
   }
 
-  async function handleCancel(event: MarketEvent): Promise<void> {
-    setError(null)
-    setBusyEventId(event.id)
-    try {
-      await cancelMarketEvent(activeMarketId, event.id)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to cancel the event.')
-    } finally {
-      setBusyEventId(null)
-    }
-  }
+  const handleCancel = useCallback(
+    async (event: MarketEvent): Promise<void> => {
+      setError(null)
+      setBusyEventId(event.id)
+      try {
+        await cancelMarketEvent(activeMarketId, event.id)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to cancel the event.')
+      } finally {
+        setBusyEventId(null)
+      }
+    },
+    [activeMarketId],
+  )
 
-  async function handleDelete(event: MarketEvent): Promise<void> {
-    setError(null)
-    setBusyEventId(event.id)
-    try {
-      await deleteMarketEvent(activeMarketId, event.id)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete the event.')
-    } finally {
-      setBusyEventId(null)
-    }
-  }
+  const handleDelete = useCallback(
+    async (event: MarketEvent): Promise<void> => {
+      setError(null)
+      setBusyEventId(event.id)
+      try {
+        await deleteMarketEvent(activeMarketId, event.id)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to delete the event.')
+      } finally {
+        setBusyEventId(null)
+      }
+    },
+    [activeMarketId],
+  )
 
-  const selectButton = (selected: boolean) =>
-    `rounded-xl border px-3 py-2.5 text-sm font-bold transition-colors ${
-      selected
-        ? 'border-accent bg-accent/15 text-accent'
-        : 'border-ink-600 bg-ink-900 text-slate-300 hover:border-slate-500 hover:text-white'
-    }`
+  const handleSelectMarket = useCallback((value: string | number) => {
+    autoDirtyRef.current = false
+    setMarketId(String(value))
+    setNowMs(serverNowMs())
+  }, [])
+  const handleSelectTimeframe = useCallback((value: string | number) => {
+    setCandleTimeframe(Number(value))
+    // Refresh the clock in the same tap, so the closing time shown
+    // is for this exact instant, never up to one tick stale.
+    setNowMs(serverNowMs())
+  }, [])
+  const handleSelectGap = useCallback(
+    (value: string | number) => setGapPct(Number(value)),
+    [],
+  )
 
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900 p-4 sm:p-6">
@@ -575,7 +803,7 @@ export default function CandleControls() {
           <h3 className="text-base font-bold text-white">Candle control</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
             Live totals, Auto Mode, slow drift with the
-            last-10-seconds confirm, and instant GAP UP / GAP DOWN for any
+            last-20-seconds confirm, and instant GAP UP / GAP DOWN for any
             market. Every user sees the same move at the same time.
           </p>
         </div>
@@ -673,16 +901,13 @@ export default function CandleControls() {
           {markets.map((m) => {
             const id = marketIdOf(m)
             return (
-              <button
+              <ChipButton
                 key={id}
-                type="button"
-                onClick={() => { autoDirtyRef.current = false; setMarketId(id) }}
-                aria-pressed={activeMarketId === id}
-                className={selectButton(activeMarketId === id)}
-              >
-                {m.symbol}
-                {m.enabled === false ? ' (disabled)' : ''}
-              </button>
+                selected={activeMarketId === id}
+                label={`${m.symbol}${m.enabled === false ? ' (disabled)' : ''}`}
+                value={id}
+                onSelect={handleSelectMarket}
+              />
             )
           })}
         </div>
@@ -716,7 +941,7 @@ export default function CandleControls() {
           DOWN entry. The deciding gap % is the margin beyond those entries
           and the minimum move; the move is capped at 15%, so entries
           farther than that cannot be fully crossed. Unless you confirm UP
-          or DOWN in the last 10 seconds, which always wins. Set the
+          or DOWN in the last 20 seconds, which always wins. Set the
           threshold to any dollar amount (for example 100 or 1000). An admin
           must be signed in online near the close for Auto Mode to fire.
         </p>
@@ -770,8 +995,9 @@ export default function CandleControls() {
           way — and keeps drifting until you press again: same direction
           stops it, opposite direction reverses it. In the last 10
           seconds the panel asks you to confirm UP or DOWN; whichever
-          you confirm, that colour candle closes, no matter how far
-          above or below the open the price is. If you do not confirm,
+          you press, the price moves slowly that way and that colour
+          candle closes, no matter how far above or below the open
+          the price is. If you do not confirm,
           Auto Mode decides as saved above.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
@@ -779,23 +1005,17 @@ export default function CandleControls() {
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           {CHART_TIMEFRAMES.map((tf) => (
-            <button
+            <ChipButton
               key={tf.label}
-              type="button"
-              onClick={() => {
-                setCandleTimeframe(tf.seconds)
-                // Refresh the clock in the same tap, so the closing
-                // time shown is for this exact instant, never up to
-                // one tick stale.
-                setNowMs(serverNowMs())
-              }}
-              aria-pressed={candleTimeframe === tf.seconds}
-              className={selectButton(candleTimeframe === tf.seconds)}
-            >
-              {tf.seconds === LOCAL_TIME_CANDLE_SECONDS
-                ? `${tf.label} · Local time`
-                : tf.label}
-            </button>
+              selected={candleTimeframe === tf.seconds}
+              label={
+                tf.seconds === LOCAL_TIME_CANDLE_SECONDS
+                  ? `${tf.label} · Local time`
+                  : tf.label
+              }
+              value={tf.seconds}
+              onSelect={handleSelectTimeframe}
+            />
           ))}
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/50 bg-accent/10 px-4 py-3">
@@ -912,9 +1132,10 @@ export default function CandleControls() {
               </span>
             </div>
             <p className="mt-1 text-sm text-slate-300">
-              Confirm UP or DOWN now — whichever you confirm, that colour
-              candle will close at {formatTime(candleCloseMs)}, no matter
-              how far above or below the open the price is.
+              Confirm UP or DOWN now — whichever you press, the price
+              moves slowly that way and that colour candle will close at{' '}
+              {formatTime(candleCloseMs)}, no matter how far above or
+              below the open the price is.
             </p>
             <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:max-w-md">
               <div className="rounded-xl border border-up/40 bg-ink-950 px-3 py-2">
@@ -994,15 +1215,13 @@ export default function CandleControls() {
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           {MARKET_PERCENT_OPTIONS.map((pct) => (
-            <button
+            <ChipButton
               key={pct}
-              type="button"
-              onClick={() => setGapPct(pct)}
-              aria-pressed={gapPct === pct}
-              className={selectButton(gapPct === pct)}
-            >
-              {pct}%
-            </button>
+              selected={gapPct === pct}
+              label={`${pct}%`}
+              value={pct}
+              onSelect={handleSelectGap}
+            />
           ))}
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
@@ -1036,154 +1255,16 @@ export default function CandleControls() {
         </p>
       )}
 
-      {/* Pending */}
-      <div className="mt-8">
-        <h4 className="text-sm font-bold text-white">
-          Pending scheduled events ({pendingEvents.length})
-        </h4>
-        <p className="mt-1 text-xs text-slate-400">
-          Moves scheduled before the scheduled section was removed still
-          execute at their time. Cancel or delete any you no longer want.
-        </p>
-        {pendingEvents.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-400">
-            No pending scheduled events for {market?.symbol ?? 'this market'}.
-          </p>
-        ) : (
-          <ul className="mt-3 space-y-2">
-            {pendingEvents.map((event) => (
-              <li
-                key={event.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink-600 bg-ink-950 px-3 py-2.5"
-              >
-                <span className="flex flex-wrap items-center gap-2 text-sm">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${directionPill(event.direction)}`}
-                  >
-                    {event.direction} {event.magnitudePct}%
-                  </span>
-                  <span className="text-slate-300">
-                    executes {formatDateTime(event.executeAtMs)}
-                  </span>
-                  <span className="text-xs text-slate-500">
-                    in {Math.max(0, Math.ceil((event.executeAtMs - nowMs) / 1000))}s
-                  </span>
-                </span>
-                <span className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCancel(event)}
-                    disabled={busyEventId === event.id}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-ink-800 disabled:opacity-60"
-                  >
-                    <X className="h-3.5 w-3.5" /> Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(event)}
-                    disabled={busyEventId === event.id}
-                    aria-label={`Delete pending ${event.direction} ${event.magnitudePct}% event`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-down/40 px-3 py-1.5 text-xs font-bold text-down hover:bg-down/10 disabled:opacity-60"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> Delete
-                  </button>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      {/* Executed history (incl. GAP + AUTO) */}
-      <div className="mt-6">
-        <h4 className="text-sm font-bold text-white">
-          Recently executed ({executedEvents.length})
-        </h4>
-        {executedEvents.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-400">
-            No executed events yet for {market?.symbol ?? 'this market'}.
-          </p>
-        ) : (
-          <ul className="mt-3 space-y-2">
-            {executedEvents.map((event) => (
-              <li
-                key={event.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink-600 bg-ink-950 px-3 py-2.5"
-              >
-                <span className="flex flex-wrap items-center gap-2 text-sm">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${directionPill(event.direction)}`}
-                  >
-                    {event.direction} {event.magnitudePct}%
-                  </span>
-                  <span className="rounded-full bg-ink-800 px-2 py-0.5 text-xs font-bold text-slate-300">
-                    {sourceLabel(event)}
-                  </span>
-                  <span className="text-slate-300">
-                    executed at {formatDateTime(event.executeAtMs)}
-                  </span>
-                  {parseCandleDirectiveEventId(event.id) !== null && (
-                    <span className="text-xs text-slate-400">
-                      {timeframeLabel(parseCandleDirectiveEventId(event.id)!.timeframeSeconds)}{' '}
-                      candle, closes{' '}
-                      {formatTime(parseCandleDirectiveEventId(event.id)!.candleCloseMs)}
-                    </span>
-                  )}
-                  {event.source === 'auto' && parseAutoEventId(event.id) !== null && (
-                    <span className="text-xs text-slate-400">
-                      {timeframeLabel(parseAutoEventId(event.id)!.timeframeSeconds)} candle,
-                      closes {formatTime(parseAutoEventId(event.id)!.candleCloseMs)}
-                    </span>
-                  )}
-                  {event.source === 'auto' &&
-                    event.upTotalUsd !== undefined &&
-                    event.downTotalUsd !== undefined && (
-                      <span className="text-xs text-slate-400">
-                        UP ${event.upTotalUsd.toLocaleString('en-US')} / DOWN $
-                        {event.downTotalUsd.toLocaleString('en-US')}
-                        {event.thresholdUsd !== undefined
-                          ? ` (threshold $${event.thresholdUsd.toLocaleString('en-US')})`
-                          : ''}
-                      </span>
-                    )}
-                </span>
-                <span className="text-xs text-slate-500">{event.status}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      {cancelledEvents.length > 0 && (
-        <div className="mt-6">
-          <h4 className="text-sm font-bold text-white">
-            Recently cancelled ({cancelledEvents.length})
-          </h4>
-          <ul className="mt-3 space-y-2">
-            {cancelledEvents.map((event) => (
-              <li
-                key={event.id}
-                className="flex flex-wrap items-center gap-2 rounded-xl border border-ink-600 bg-ink-950 px-3 py-2.5 text-sm text-slate-400"
-              >
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${directionPill(event.direction)}`}
-                >
-                  {event.direction} {event.magnitudePct}%
-                </span>
-                <span>was scheduled for {formatDateTime(event.executeAtMs)}</span>
-                <button
-                  type="button"
-                  onClick={() => void handleDelete(event)}
-                  disabled={busyEventId === event.id}
-                  className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-down/40 px-3 py-1.5 text-xs font-bold text-down hover:bg-down/10 disabled:opacity-60"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Delete
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <EventHistory
+        pendingEvents={pendingEvents}
+        executedEvents={executedEvents}
+        cancelledEvents={cancelledEvents}
+        marketSymbol={market?.symbol ?? null}
+        busyEventId={busyEventId}
+        nowSecond={Math.floor(nowMs / 1000)}
+        onCancel={handleCancel}
+        onDelete={handleDelete}
+      />
     </div>
   )
 }

@@ -63,6 +63,7 @@ import {
   buildAutoEventId,
   buildCandleHoldEventId,
   candleHoldWindowMs,
+  confirmRampEndMs,
   decideAutoForClose,
   decideCandleHold,
   isAutoDecisionWindow,
@@ -494,7 +495,19 @@ function sweepCandleHolds(): void {
       if (candleHoldHandled.has(directive.eventId)) continue
       const msToClose = directive.candleCloseMs - now
       const window = candleHoldWindowMs(directive.timeframeSeconds)
-      if (msToClose > window.startMs || msToClose < window.endMs) continue
+      if (msToClose > window.startMs) continue
+      if (directive.ramp) {
+        // Slow confirm ramp: never jump in while the price is still
+        // gliding to the confirmed side. Check only once the ramp
+        // has completed (shortly before the close); if the base
+        // series then moved against the confirmed colour, correct.
+        if (now < confirmRampEndMs(directive.createdAtMs, directive.candleCloseMs)) {
+          continue
+        }
+        if (msToClose <= 0) continue
+      } else if (msToClose < window.endMs) {
+        continue
+      }
       candleHoldHandled.add(directive.eventId)
       const bucketStartMs =
         directive.candleCloseMs - directive.timeframeSeconds * 1000

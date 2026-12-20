@@ -471,7 +471,7 @@ export default function MarketControls({
                   entries, so that side loses and the smaller side wins. The
                   deciding gap % is the margin beyond those entries and the
                   minimum move (capped at 15%). Confirming UP or DOWN in the
-                  last 10 seconds always wins over Auto.
+                  last 20 seconds always wins over Auto.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">
                   <div>

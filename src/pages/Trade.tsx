@@ -151,6 +151,11 @@ import {
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
 import {
+  SMOOTH_TICK_MS,
+  interpolatePrice,
+  shouldSnapPrice,
+} from '../services/priceSmoothing'
+import {
   formatCandleCloseTime,
   formatDhakaDate,
   formatLocalChartTime,
@@ -1165,6 +1170,23 @@ export default function Trade({
   const timeframeRef = useRef(timeframeSeconds)
   const chartTypeRef = useRef<ChartType>(chartType)
   const priceMapRef = useRef(new Map<string, number>())
+  /**
+   * Display-only smoothing of the live candle (Quotex-smooth, NIrob
+   * 2026-12-20): exact prices tick every second; the chart glides
+   * the displayed close from the previous tick to the newest tick
+   * over SMOOTH_TICK_MS via requestAnimationFrame, so the candle
+   * never moves in stuck 1-second steps. Entry/settlement always
+   * use the exact price — never this displayed value.
+   */
+  const smoothRef = useRef<{
+    from: number
+    to: number
+    startPerfMs: number
+    bucketTime: number
+    exact: Candle
+    haExact: Candle | undefined
+    displayed: number
+  } | null>(null)
 
   pairRef.current = pair
   timeframeRef.current = timeframeSeconds
@@ -1390,6 +1412,52 @@ export default function Trade({
    */
   const marketEventsForChart = pair ? marketEvents : EMPTY_MARKET_EVENTS
 
+  // Smooth live-candle glide (display only): every animation frame,
+  // move the displayed close toward the latest exact tick price and
+  // update ONLY the live candle on each chart instance — no chart
+  // rebuild, no React state, so phone and desktop stay cheap.
+  useEffect(() => {
+    let raf = 0
+    const frame = () => {
+      raf = requestAnimationFrame(frame)
+      const smooth = smoothRef.current
+      if (smooth === null || smooth.displayed === smooth.to) return
+      const displayed = interpolatePrice(
+        smooth.from,
+        smooth.to,
+        performance.now() - smooth.startPerfMs,
+        SMOOTH_TICK_MS,
+      )
+      if (displayed === smooth.displayed) return
+      smooth.displayed = displayed
+      const exact = smooth.exact
+      const displayCandle: Candle = {
+        ...exact,
+        close: displayed,
+        high: Math.max(exact.high, displayed),
+        low: Math.min(exact.low, displayed),
+      }
+      let displayHa: Candle | undefined
+      if (smooth.haExact) {
+        const haClose = smooth.haExact.close + (displayed - exact.close) / 4
+        displayHa = {
+          ...smooth.haExact,
+          close: haClose,
+          high: Math.max(smooth.haExact.high, haClose),
+          low: Math.min(smooth.haExact.low, haClose),
+        }
+      }
+      if (seriesRef.current) {
+        pushCandle(seriesRef.current, chartTypeRef.current, displayCandle, displayHa)
+      }
+      if (mobileSeriesRef.current) {
+        pushCandle(mobileSeriesRef.current, chartTypeRef.current, displayCandle, displayHa)
+      }
+    }
+    raf = requestAnimationFrame(frame)
+    return () => cancelAnimationFrame(raf)
+  }, [])
+
   // Chart: rebuild when the pair, timeframe or chart type changes.
   // The candles come from ONE deterministic series per market
   // (deterministicPrice.ts): every timeframe is built from the same
@@ -1433,6 +1501,7 @@ export default function Trade({
           )
     ).map(toChartCandle)
     candlesRef.current = candles
+    smoothRef.current = null
     seriesBarCountRef.current = candles.length
     const haCandles = computeHeikenAshi(candles)
     haCandlesRef.current = haCandles
@@ -1732,7 +1801,35 @@ export default function Trade({
                   : liveCandle(livePair.symbol, livePair.basePrice, bucket, candleSeconds, tick.timestamp),
               )
               candles[candles.length - 1] = updated
-              pushToAll(updated, updateHa(updated, false))
+              const haUpdated = updateHa(updated, false)
+              // Glide the displayed close to this tick (smooth,
+              // Quotex-like); a genuine jump (admin GAP) snaps.
+              const prevSmooth = smoothRef.current
+              const glideFrom =
+                prevSmooth !== null && prevSmooth.bucketTime === bucket
+                  ? prevSmooth.displayed
+                  : updated.close
+              const from = shouldSnapPrice(glideFrom, updated.close)
+                ? updated.close
+                : glideFrom
+              smoothRef.current = {
+                from,
+                to: updated.close,
+                startPerfMs: performance.now(),
+                bucketTime: bucket,
+                exact: updated,
+                haExact: haUpdated,
+                displayed: from,
+              }
+              pushToAll(
+                {
+                  ...updated,
+                  close: from,
+                  high: Math.max(updated.high, from),
+                  low: Math.min(updated.low, from),
+                },
+                haUpdated,
+              )
               setLastCandle(updated)
             } else if (livePair !== null && lastTime < bucket) {
               // The old live candle has closed: replace it with its
@@ -1769,6 +1866,7 @@ export default function Trade({
               candles.push(next)
               if (candles.length > SEED_CANDLES) candles.splice(0, candles.length - SEED_CANDLES)
               seriesBarCountRef.current += 1
+              smoothRef.current = null
               pushToAll(next, updateHa(next, true))
               setLastCandle(next)
               scrollAllToRealTime()
