@@ -466,9 +466,12 @@ export default function MarketControls({
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
                   Auto Mode decides every timeframe candle close (5s to 1d) by
-                  majority dollars: the side with more live dollars expiring at
-                  that close loses — unless you manually set that candle UP or
-                  DOWN, which always wins.
+                  majority dollars: Auto gaps against the side with more live
+                  dollars expiring at that close and closes beyond its trade
+                  entries, so that side loses and the smaller side wins. The
+                  deciding gap % is the margin beyond those entries and the
+                  minimum move (capped at 15%). Confirming UP or DOWN in the
+                  last 10 seconds always wins over Auto.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">
                   <div>

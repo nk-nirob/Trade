@@ -14,7 +14,9 @@
  * totals of open live trades expiring at that close timestamp are
  * checked per market with Auto Mode on. If the larger side exceeds
  * the admin's threshold, an instant gap event (source 'auto') is
- * written against the majority side so it loses. Coincident closes
+ * written against the majority side, sized to cross the majority
+ * side's entry prices (saved gap % = margin beyond the entry
+ * extreme + minimum move, 15% cap) so it loses. Coincident closes
  * decide once per (market, timestamp). A manual running-candle
  * directive for a candle closing at that timestamp suppresses Auto
  * Mode there — NIrob's tap always wins. The event document id is
@@ -68,6 +70,7 @@ import {
   marketIdOf,
   nextAutoCloseMs,
   runningCandleOpenPrice,
+  sizeAutoGapMove,
   type CandleDirective,
   type LiveTradeDoc,
   type MarketSettings,
@@ -368,20 +371,37 @@ function sweepAutoMode(): void {
     if (autoHandled.has(key)) continue
     autoHandled.add(key)
 
+    const events = allEventsByMarket.get(marketId) ?? []
     const result = decideAutoForClose({
       trades: liveTradesCache,
-      events: allEventsByMarket.get(marketId) ?? [],
+      events,
       marketId,
       candleCloseMs,
       nowMs: now,
       thresholdUsd: setting.thresholdUsd,
     })
     if (!result) continue
+    // Size the deciding gap to CROSS the majority side's entry
+    // prices (NIrob, 2026-12-20): e.g. a small red candle with more
+    // DOWN dollars gaps UP to close above every DOWN entry, so DOWN
+    // loses and the smaller side profits. The saved deciding-gap %
+    // is the margin beyond the entry extreme and the minimum move;
+    // the 15% event cap still applies (see sizeAutoGapMove). This
+    // and NIrob's manual GAP tap are the only gaps that ever fire —
+    // no tap and no Auto decision means no gap at all.
+    const currentPrice = adjustedPriceAtMs(market.symbol, market.basePrice, events, now)
+    const move = sizeAutoGapMove({
+      gapDirection: result.decision.gapDirection,
+      majorityEntryExtreme: result.majorityEntryExtreme,
+      currentPrice,
+      gapPct: setting.gapPct,
+    })
+    if (move === null) continue
     void fireAutoModeEvent({
       market,
       marketId,
       gapDirection: result.decision.gapDirection,
-      gapPct: setting.gapPct,
+      gapPct: move.magnitudePct,
       upUsd: result.decision.upUsd,
       downUsd: result.decision.downUsd,
       thresholdUsd: setting.thresholdUsd,

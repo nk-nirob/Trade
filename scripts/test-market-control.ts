@@ -56,6 +56,7 @@ import {
   mergeMarkets,
   normalizeMarketSettings,
   runningCandleBucket,
+  sizeAutoGapMove,
   runningCandleOpenPrice,
   settlementPriceAtExpiryMs,
   totalsExpiringAtClose,
@@ -828,6 +829,102 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   check('switching market switches totals', otherMarket.downUsd === 999 && otherMarket.upUsd === 0)
   const tf5s = totalsForCandle(trades, 'nkb', T + 40_000, 5, now)
   check('switching timeframe switches totals', tf5s.upUsd === 250 && tf5s.downUsd === 0, JSON.stringify(tf5s))
+}
+
+console.log('scheduled section removed; gap chips; auto gap crosses majority entries')
+{
+  // NIrob (2026-12-20): remove the scheduled-move section
+  // (Direction / Move size / When / "My Own Market Trade Details
+  // Update"); direction is confirmed in the last 10 seconds; GAP
+  // UP/DOWN keep % chips like margin; no tap = no gap; Auto gaps
+  // across the majority side's entries.
+  const candleSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('scheduled UI gone: no update button', !candleSrc2.includes('My Own Market Trade Details Update'))
+  check('scheduled UI gone: no direction/move/when steps',
+    !candleSrc2.includes('1 · Direction') && !candleSrc2.includes('2 · Move size') &&
+    !candleSrc2.includes('3 · When') && !candleSrc2.includes('delay from now'))
+  const eventsSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
+  check('no schedule API remains (no new scheduled moves)',
+    !eventsSrc.includes('scheduleMarketEvent') && !eventsSrc.includes('MARKET_DELAY_OPTIONS'))
+  check('already-scheduled pending still surfaced with cancel',
+    candleSrc2.includes('Pending scheduled events') && candleSrc2.includes('handleCancel(event)'))
+  check('gap % chips drive manual gap size',
+    candleSrc2.includes('Gap size (%)') && candleSrc2.includes('onClick={() => setGapPct(pct)}') &&
+    candleSrc2.includes('magnitudePct: gapPct') && candleSrc2.includes('GAP UP {gapPct}%'))
+  check('last-10s confirm prompt kept', candleSrc2.includes('Confirm UP') && candleSrc2.includes('Confirm DOWN'))
+  const schedulerSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
+  check('auto gap sized by sizeAutoGapMove in scheduler',
+    schedulerSrc.includes('sizeAutoGapMove({') && schedulerSrc.includes('gapPct: move.magnitudePct'))
+
+  // NIrob's example: candle running small red (open 100, now 99.9),
+  // but DOWN has more live dollars -> Auto gaps UP and closes above
+  // every DOWN entry, so DOWN loses and the smaller UP side profits.
+  const closeMs = T + 60_000
+  const exampleTrades: LiveTradeDoc[] = [
+    trade({ id: 'x1', direction: 'DOWN', amountUsd: 2000, entryPrice: 100.2, expiryMs: closeMs }),
+    trade({ id: 'x2', direction: 'DOWN', amountUsd: 1000, entryPrice: 99.95, expiryMs: closeMs }),
+    trade({ id: 'x3', direction: 'UP', amountUsd: 300, entryPrice: 99.8, expiryMs: closeMs }),
+  ]
+  const example = decideAutoForClose({
+    trades: exampleTrades, events: [], marketId: 'nkb',
+    candleCloseMs: closeMs, nowMs: closeMs - 2_000, thresholdUsd: 100,
+  })
+  check('example: DOWN majority -> gap UP', example?.decision.gapDirection === 'UP' &&
+    example?.decision.majorityDirection === 'DOWN')
+  check('example: majority entry extreme is highest DOWN entry',
+    example?.majorityEntryExtreme === 100.2, String(example?.majorityEntryExtreme))
+  const exampleMove = sizeAutoGapMove({
+    gapDirection: 'UP', majorityEntryExtreme: example?.majorityEntryExtreme ?? null,
+    currentPrice: 99.9, gapPct: 0.2,
+  })
+  check('example: gap closes above every DOWN entry (DOWN loses)',
+    exampleMove !== null && exampleMove.targetPrice > 100.2 && exampleMove.crossesMajorityEntries &&
+    !exampleMove.capped, JSON.stringify(exampleMove))
+  check('example: minority UP entry also below close (UP profits)',
+    exampleMove !== null && exampleMove.targetPrice > 99.8)
+  check('example: margin beyond extreme respected',
+    exampleMove !== null && approx(exampleMove.targetPrice, 100.2 * 1.002, 1e-9))
+
+  // Symmetric: UP majority -> gap DOWN below every UP entry.
+  const upTrades: LiveTradeDoc[] = [
+    trade({ id: 'y1', direction: 'UP', amountUsd: 2000, entryPrice: 99.8, expiryMs: closeMs }),
+    trade({ id: 'y2', direction: 'UP', amountUsd: 1000, entryPrice: 100.1, expiryMs: closeMs }),
+    trade({ id: 'y3', direction: 'DOWN', amountUsd: 300, entryPrice: 100.3, expiryMs: closeMs }),
+  ]
+  const upExample = decideAutoForClose({
+    trades: upTrades, events: [], marketId: 'nkb',
+    candleCloseMs: closeMs, nowMs: closeMs - 2_000, thresholdUsd: 100,
+  })
+  const upMove = sizeAutoGapMove({
+    gapDirection: 'DOWN', majorityEntryExtreme: upExample?.majorityEntryExtreme ?? null,
+    currentPrice: 100.1, gapPct: 0.2,
+  })
+  check('UP majority: extreme is lowest UP entry, gap closes below it (UP loses)',
+    upExample?.majorityEntryExtreme === 99.8 && upMove !== null &&
+    upMove.targetPrice < 99.8 && upMove.crossesMajorityEntries, JSON.stringify(upMove))
+
+  // Already beyond entries: still at least the deciding-gap move.
+  const alreadyMove = sizeAutoGapMove({
+    gapDirection: 'UP', majorityEntryExtreme: 100.2, currentPrice: 101, gapPct: 0.2,
+  })
+  check('already beyond: minimum deciding-gap move still applied',
+    alreadyMove !== null && approx(alreadyMove.magnitudePct, 0.2, 1e-9) &&
+    alreadyMove.crossesMajorityEntries)
+
+  // Cap: entries farther than 15% cannot be fully crossed — flagged.
+  const cappedMove = sizeAutoGapMove({
+    gapDirection: 'UP', majorityEntryExtreme: 130, currentPrice: 100, gapPct: 0.2,
+  })
+  check('cap: magnitude capped at 15 and crossing flagged false',
+    cappedMove !== null && cappedMove.magnitudePct === 15 && cappedMove.capped &&
+    !cappedMove.crossesMajorityEntries, JSON.stringify(cappedMove))
+
+  // No gap without tap/auto: at/below threshold decides nothing.
+  check('no auto decision at/below threshold (no gap)',
+    decideAutoForClose({
+      trades: exampleTrades, events: [], marketId: 'nkb',
+      candleCloseMs: closeMs, nowMs: closeMs - 2_000, thresholdUsd: 5000,
+    }) === null)
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

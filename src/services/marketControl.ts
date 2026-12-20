@@ -1187,6 +1187,93 @@ export interface AutoCloseDecision {
   /** Largest timeframe closing at this timestamp (history label). */
   timeframeSeconds: number
   candleCloseMs: number
+  /**
+   * Entry extreme of the majority side expiring at this close: the
+   * HIGHEST entry when DOWN is the majority (the deciding gap UP
+   * must close above it so every DOWN trade loses), the LOWEST
+   * entry when UP is the majority (gap DOWN must close below it).
+   * Null when no majority trade carries a usable entry price.
+   */
+  majorityEntryExtreme: number | null
+}
+
+export interface AutoGapMove {
+  /** Price the deciding gap aims to reach. */
+  targetPrice: number
+  /** Event magnitude (%) to apply, capped at the 15% event cap. */
+  magnitudePct: number
+  /** True when crossing the majority entries needs more than 15%. */
+  capped: boolean
+  /**
+   * True when the applied move actually lands beyond every majority
+   * entry (false only when the 15% cap prevents full crossing).
+   */
+  crossesMajorityEntries: boolean
+}
+
+/**
+ * Size the Auto Mode deciding gap (NIrob, 2026-12-20): not merely a
+ * fixed % — the gap must CROSS the majority side's entry prices so
+ * the majority really loses. His example: the candle is running
+ * small red, but DOWN has more trade dollars, so Auto gaps UP and
+ * closes ABOVE every DOWN trade's entry; DOWN loses, the smaller UP
+ * side profits. Symmetrically, an UP majority gaps DOWN to close
+ * below every UP entry.
+ *
+ * The saved deciding-gap % is both the margin beyond the majority
+ * entry extreme and the minimum move from the current price, so the
+ * close never lands exactly on an entry (a tie) and the move is
+ * always at least the configured gap. The 15% event cap still
+ * applies: when the majority entries sit farther than that, the
+ * move is capped and `crossesMajorityEntries` is false — disclosed
+ * in the panel copy, never silently promised.
+ */
+export function sizeAutoGapMove(input: {
+  gapDirection: Direction
+  majorityEntryExtreme: number | null
+  currentPrice: number
+  /** Saved deciding-gap %: margin beyond the extreme + minimum move. */
+  gapPct: number
+}): AutoGapMove | null {
+  const { gapDirection, majorityEntryExtreme, currentPrice } = input
+  if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null
+  if (!Number.isFinite(input.gapPct) || input.gapPct <= 0) return null
+  const marginPct = Math.min(input.gapPct, MAX_EVENT_MAGNITUDE_PCT)
+  const extreme =
+    majorityEntryExtreme !== null &&
+    Number.isFinite(majorityEntryExtreme) &&
+    majorityEntryExtreme > 0
+      ? majorityEntryExtreme
+      : null
+  let targetPrice: number
+  let rawPct: number
+  if (gapDirection === 'UP') {
+    const crossTarget = extreme !== null ? extreme * (1 + marginPct / 100) : null
+    const minMoveTarget = currentPrice * (1 + marginPct / 100)
+    targetPrice = crossTarget !== null ? Math.max(crossTarget, minMoveTarget) : minMoveTarget
+    rawPct = (targetPrice / currentPrice - 1) * 100
+  } else {
+    const crossTarget = extreme !== null ? extreme * (1 - marginPct / 100) : null
+    const minMoveTarget = currentPrice * (1 - marginPct / 100)
+    targetPrice = crossTarget !== null ? Math.min(crossTarget, minMoveTarget) : minMoveTarget
+    rawPct = (1 - targetPrice / currentPrice) * 100
+  }
+  const capped = rawPct > MAX_EVENT_MAGNITUDE_PCT
+  const magnitudePct = Math.min(
+    Math.max(rawPct, CANDLE_ARM_MARKER_PCT),
+    MAX_EVENT_MAGNITUDE_PCT,
+  )
+  const effectivePrice =
+    gapDirection === 'UP'
+      ? currentPrice * (1 + magnitudePct / 100)
+      : currentPrice * (1 - magnitudePct / 100)
+  const crossesMajorityEntries =
+    extreme === null
+      ? true
+      : gapDirection === 'UP'
+        ? effectivePrice > extreme
+        : effectivePrice < extreme
+  return { targetPrice, magnitudePct, capped, crossesMajorityEntries }
 }
 
 /**
@@ -1218,10 +1305,28 @@ export function decideAutoForClose(input: {
   if (totals.upCount + totals.downCount === 0) return null
   const decision = decideAutoMode(totals, input.thresholdUsd)
   if (decision === null) return null
+  // Majority entry extreme among the trades expiring at this close
+  // (same window totalsExpiringAtClose uses), so the deciding gap
+  // can be sized to cross every majority entry — see sizeAutoGapMove.
+  let majorityEntryExtreme: number | null = null
+  for (const trade of input.trades) {
+    if (trade.marketId !== input.marketId) continue
+    if (trade.direction !== decision.majorityDirection) continue
+    if (trade.expiryMs <= input.nowMs) continue
+    if (Math.abs(trade.expiryMs - input.candleCloseMs) > 999) continue
+    if (!Number.isFinite(trade.entryPrice) || trade.entryPrice <= 0) continue
+    majorityEntryExtreme =
+      majorityEntryExtreme === null
+        ? trade.entryPrice
+        : decision.majorityDirection === 'DOWN'
+          ? Math.max(majorityEntryExtreme, trade.entryPrice)
+          : Math.min(majorityEntryExtreme, trade.entryPrice)
+  }
   return {
     decision,
     timeframeSeconds: largestTimeframeClosingAt(input.candleCloseMs),
     candleCloseMs: input.candleCloseMs,
+    majorityEntryExtreme,
   }
 }
 

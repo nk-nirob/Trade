@@ -755,7 +755,7 @@ export default function Admin({
 
           {activeSection === 'candle' && (
             <>
-              {sectionHeading('Candle Control', 'Live UP / DOWN totals, running-candle UP / DOWN, last-10-seconds confirm, scheduled moves and GAP for any market.')}
+              {sectionHeading('Candle Control', 'Live UP / DOWN totals, running-candle UP / DOWN, last-10-seconds confirm and GAP for any market.')}
               <div className="mt-6"><CandleControls /></div>
             </>
           )}

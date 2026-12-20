@@ -7,9 +7,12 @@
  * NKB events keep working with no migration and no data loss.
  *
  * Event kinds:
- * - scheduled (source 'manual', status 'pending'): the in-app
- *   scheduler claims it at executeAtMs (transactional, no duplicates)
- *   and marks it 'executed'; only then does the price move.
+ * - scheduled (source 'manual', status 'pending'): created before
+ *   the scheduled-move UI was removed (2026-12-20); no new ones can
+ *   be created, but the in-app scheduler still claims existing ones
+ *   at executeAtMs (transactional, no duplicates) and marks them
+ *   'executed'; only then does the price move. The panel lists them
+ *   with Cancel/Delete so none are stranded silently.
  * - GAP (source 'gap', status 'executed', executeAtMs = now): an
  *   instant admin-forced jump, visible as a gap on every chart.
  * - Auto Mode (source 'auto', status 'executed'): fired by the
@@ -45,20 +48,6 @@ export function marketEventsCollection(marketId: string): string {
 
 /** The 10 % move options the admin picks from. */
 export const MARKET_PERCENT_OPTIONS = [0.1, 0.25, 0.5, 1, 2, 3, 5, 7, 10, 15] as const
-
-/** The 10 delay options (when a scheduled move happens, from now). */
-export const MARKET_DELAY_OPTIONS = [
-  { label: '5s', ms: 5_000 },
-  { label: '10s', ms: 10_000 },
-  { label: '15s', ms: 15_000 },
-  { label: '30s', ms: 30_000 },
-  { label: '1m', ms: 60_000 },
-  { label: '2m', ms: 120_000 },
-  { label: '5m', ms: 300_000 },
-  { label: '10m', ms: 600_000 },
-  { label: '15m', ms: 900_000 },
-  { label: '30m', ms: 1_800_000 },
-] as const
 
 /** Validate one Firestore document into a MarketEvent; null when unusable. */
 export function parseMarketEvent(
@@ -258,34 +247,6 @@ export function getMarketEventsForSettlement(
   const requestedAt = channel.settlementRequestedAtMs ?? nowMs
   if (nowMs - requestedAt >= 5000) return channel.events
   return null
-}
-
-export interface ScheduleEventInput {
-  marketId: string
-  marketSymbol: string
-  direction: Direction
-  magnitudePct: number
-  /** Delay from now, ms. */
-  delayMs: number
-  actorUid: string
-}
-
-/** Admin: schedule a candle move (pending until the scheduler fires it). */
-export async function scheduleMarketEvent(input: ScheduleEventInput): Promise<number> {
-  const { db } = getFirebase()
-  const executeAtMs = serverNowMs() + input.delayMs
-  await addDoc(collection(db, marketEventsCollection(input.marketId)), {
-    direction: input.direction,
-    magnitudePct: input.magnitudePct,
-    executeAtMs,
-    source: 'manual',
-    actorUid: input.actorUid,
-    status: 'pending',
-    createdAtMs: serverNowMs(),
-    marketId: input.marketId,
-    marketSymbol: input.marketSymbol,
-  })
-  return executeAtMs
 }
 
 /** Admin: force an instant GAP UP/DOWN (executed immediately). */

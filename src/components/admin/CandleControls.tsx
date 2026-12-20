@@ -2,16 +2,22 @@
  * CandleControls — the Admin Panel's candle control for EVERY market
  * (generalised from the NKB-only controls, 2026-12-20).
  *
- * Flow: pick a market, a direction (UP/DOWN), a % (0.1–15, 10
- * options) and a delay (5s–30m, 10 options), then
- * "My Own Market Trade Details Update" schedules the move. The
- * in-app scheduler executes it at its time for all users.
+ * Direction is confirmed in the last 10 seconds (Confirm UP /
+ * Confirm DOWN prompt below): whichever NIrob confirms, that colour
+ * candle closes. The scheduled-move section was removed at his
+ * direction (2026-12-20) — no new scheduled moves can be created.
+ * Already-scheduled pending events from before still execute via
+ * the in-app scheduler and are listed with Cancel/Delete so they
+ * are never stranded silently.
  *
- * GAP UP / GAP DOWN force the selected % immediately — the price
- * jumps now and shows as a gap on every user's chart.
+ * GAP UP / GAP DOWN force the selected gap % (0.1–15 chips, like
+ * the margin chips) immediately — the price jumps now and shows as
+ * a gap on every user's chart. If NIrob does not tap GAP, the
+ * market never gaps on its own: the only other gap is an Auto Mode
+ * decision, sized to cross the majority side's entry prices.
  *
- * Pending events can be cancelled/deleted; executed (including GAP
- * and Auto Mode) and cancelled history is shown per market.
+ * Executed (including GAP and Auto Mode) and cancelled history is
+ * shown per market.
  *
  * Live totals (NIrob, 2026-12-20): the separate Live Totals option
  * was removed; the live (Real account) UP vs DOWN dollar totals now
@@ -45,14 +51,12 @@ import {
 } from '../../services/marketControl'
 import { deleteStaleLiveTrades, subscribeAllLiveTrades } from '../../services/liveTrades'
 import {
-  MARKET_DELAY_OPTIONS,
   MARKET_PERCENT_OPTIONS,
   cancelMarketEvent,
   candleDirectionEvent,
   deleteMarketEvent,
   gapMarketEvent,
   getLatestMarketEvents,
-  scheduleMarketEvent,
   subscribeMarketEvents,
 } from '../../services/marketEvents'
 import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
@@ -100,9 +104,8 @@ export default function CandleControls() {
   const { user } = useAuth()
   const [markets, setMarkets] = useState<OtcPair[]>([])
   const [marketId, setMarketId] = useState<string>('nkb')
-  const [direction, setDirection] = useState<Direction | null>(null)
-  const [magnitudePct, setMagnitudePct] = useState<number | null>(null)
-  const [delayMs, setDelayMs] = useState<number | null>(null)
+  // Manual GAP size (%), picked from chips like the margin chips.
+  const [gapPct, setGapPct] = useState<number>(DEFAULT_CANDLE_MARGIN_PCT)
   const [events, setEvents] = useState<MarketEvent[]>([])
   const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [submitting, setSubmitting] = useState(false)
@@ -193,7 +196,6 @@ export default function CandleControls() {
         .slice(0, 5),
     [events],
   )
-  const nextEvent = pendingEvents[0] ?? null
 
   const currentPrice = market
     ? adjustedPriceAtMs(market.symbol, market.basePrice, events, nowMs)
@@ -285,47 +287,11 @@ export default function CandleControls() {
     }
   }
 
-  async function handleSchedule(): Promise<void> {
-    setSuccess(null)
-    setError(null)
-    if (!market || !direction || magnitudePct === null || delayMs === null) {
-      setError('Pick a market, a direction, a %, and a time before updating.')
-      return
-    }
-    if (!user) {
-      setError('You must be signed in to control candles.')
-      return
-    }
-    setSubmitting(true)
-    try {
-      const executeAtMs = await scheduleMarketEvent({
-        marketId: activeMarketId,
-        marketSymbol: market.symbol,
-        direction,
-        magnitudePct,
-        delayMs,
-        actorUid: user.uid,
-      })
-      setSuccess(
-        `Scheduled: ${market.symbol} ${direction} ${magnitudePct}% at ${formatTime(executeAtMs)} (local time). ` +
-          'The price will move when the scheduler executes it.',
-      )
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
-          : 'Failed to schedule the move.',
-      )
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
   async function handleGap(gapDirection: Direction): Promise<void> {
     setSuccess(null)
     setError(null)
-    if (!market || magnitudePct === null) {
-      setError('Pick a market and a % first, then tap GAP UP or GAP DOWN.')
+    if (!market) {
+      setError('Pick a market first, then tap GAP UP or GAP DOWN.')
       return
     }
     if (!user) {
@@ -338,11 +304,11 @@ export default function CandleControls() {
         marketId: activeMarketId,
         marketSymbol: market.symbol,
         direction: gapDirection,
-        magnitudePct,
+        magnitudePct: gapPct,
         actorUid: user.uid,
       })
       setSuccess(
-        `GAP ${gapDirection} applied: ${market.symbol} moved ${magnitudePct}% immediately for all users.`,
+        `GAP ${gapDirection} applied: ${market.symbol} moved ${gapPct}% immediately for all users.`,
       )
     } catch (err) {
       setError(
@@ -520,9 +486,9 @@ export default function CandleControls() {
         <div>
           <h3 className="text-base font-bold text-white">Candle control</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Auto Mode, running-candle UP / DOWN, scheduled moves and instant
-            GAP UP / GAP DOWN for any market. Every user sees the same move at
-            the same time.
+            Live totals, Auto Mode, running-candle UP / DOWN with the
+            last-10-seconds confirm, and instant GAP UP / GAP DOWN for any
+            market. Every user sees the same move at the same time.
           </p>
         </div>
         {market && currentPrice !== null && (
@@ -656,10 +622,15 @@ export default function CandleControls() {
         <p className="mt-1 text-xs text-slate-400">
           Auto Mode decides every timeframe candle close (5s to 1d): if one
           side&apos;s live total expiring at that close exceeds the threshold,
-          that side loses and the smaller side wins — unless you manually set
-          that candle UP or DOWN, which always wins. Set the threshold to any
-          dollar amount (for example 100 or 1000). An admin must be signed in
-          online near the close for Auto Mode to fire.
+          Auto gaps against that side and closes beyond its trade entries,
+          so that side loses and the smaller side wins — for example a small
+          red candle with more DOWN dollars gaps UP to close above every
+          DOWN entry. The deciding gap % is the margin beyond those entries
+          and the minimum move; the move is capped at 15%, so entries
+          farther than that cannot be fully crossed. Unless you confirm UP
+          or DOWN in the last 10 seconds, which always wins. Set the
+          threshold to any dollar amount (for example 100 or 1000). An admin
+          must be signed in online near the close for Auto Mode to fire.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-3 sm:max-w-md">
           <div>
@@ -892,125 +863,57 @@ export default function CandleControls() {
         )}
       </div>
 
-      {nextEvent && market && (
-        <p className="mt-4 rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm font-semibold text-accent">
-          Next scheduled: {market.symbol} {nextEvent.direction} {nextEvent.magnitudePct}% at{' '}
-          {formatTime(nextEvent.executeAtMs)} (
-          {Math.max(0, Math.ceil((nextEvent.executeAtMs - nowMs) / 1000))}s from now)
+      {/* Gap up / Gap down (NIrob, 2026-12-20): its own clean block.
+          Pick any gap % from the chips (like the margin chips) and
+          tap GAP UP / GAP DOWN to jump the price instantly. If he
+          does not tap, the market never gaps on its own — the only
+          other gap is an Auto Mode decision. */}
+      <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">
+        <h4 className="text-sm font-bold text-white">
+          Gap up / Gap down{market ? ` — ${market.symbol}` : ''}
+        </h4>
+        <p className="mt-1 text-xs text-slate-400">
+          Pick a gap % and tap GAP UP or GAP DOWN — the price jumps that
+          much instantly for every user. If you do not tap GAP, the market
+          will not gap up or down on its own; only an Auto Mode decision
+          can gap it, sized to close beyond the majority side&apos;s trade
+          entries so that side loses.
         </p>
-      )}
-
-      {/* Direction */}
-      <div className="mt-5">
-        <p className="text-xs font-bold tracking-wider text-slate-400 uppercase">
-          1 · Direction
-        </p>
-        <div className="mt-2 grid grid-cols-2 gap-2 sm:max-w-sm">
-          <button
-            type="button"
-            onClick={() => setDirection('UP')}
-            aria-pressed={direction === 'UP'}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-bold transition-colors ${
-              direction === 'UP'
-                ? 'border-up bg-up/15 text-up'
-                : 'border-ink-600 bg-ink-900 text-slate-300 hover:border-slate-500 hover:text-white'
-            }`}
-          >
-            <ArrowUp className="h-4 w-4" /> UP
-          </button>
-          <button
-            type="button"
-            onClick={() => setDirection('DOWN')}
-            aria-pressed={direction === 'DOWN'}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-bold transition-colors ${
-              direction === 'DOWN'
-                ? 'border-down bg-down/15 text-down'
-                : 'border-ink-600 bg-ink-900 text-slate-300 hover:border-slate-500 hover:text-white'
-            }`}
-          >
-            <ArrowDown className="h-4 w-4" /> DOWN
-          </button>
-        </div>
-      </div>
-
-      {/* % */}
-      <div className="mt-5">
-        <p className="text-xs font-bold tracking-wider text-slate-400 uppercase">
-          2 · Move size (%)
+        <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
+          Gap size (%)
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           {MARKET_PERCENT_OPTIONS.map((pct) => (
             <button
               key={pct}
               type="button"
-              onClick={() => setMagnitudePct(pct)}
-              aria-pressed={magnitudePct === pct}
-              className={selectButton(magnitudePct === pct)}
+              onClick={() => setGapPct(pct)}
+              aria-pressed={gapPct === pct}
+              className={selectButton(gapPct === pct)}
             >
               {pct}%
             </button>
           ))}
         </div>
-      </div>
-
-      {/* Delay */}
-      <div className="mt-5">
-        <p className="text-xs font-bold tracking-wider text-slate-400 uppercase">
-          3 · When (delay from now)
-        </p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {MARKET_DELAY_OPTIONS.map((opt) => (
-            <button
-              key={opt.label}
-              type="button"
-              onClick={() => setDelayMs(opt.ms)}
-              aria-pressed={delayMs === opt.ms}
-              className={selectButton(delayMs === opt.ms)}
-            >
-              {opt.label}
-            </button>
-          ))}
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
+          <button
+            type="button"
+            onClick={() => void handleGap('UP')}
+            disabled={submitting || !market}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-up/50 bg-up/15 px-4 py-3 text-sm font-bold text-up transition-opacity hover:opacity-90 disabled:opacity-60"
+          >
+            <Zap className="h-4 w-4" /> GAP UP {gapPct}%
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleGap('DOWN')}
+            disabled={submitting || !market}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-down/50 bg-down/15 px-4 py-3 text-sm font-bold text-down transition-opacity hover:opacity-90 disabled:opacity-60"
+          >
+            <Zap className="h-4 w-4" /> GAP DOWN {gapPct}%
+          </button>
         </div>
-        {delayMs !== null && (
-          <p className="mt-2 text-xs text-slate-500">
-            Executes at {formatTime(nowMs + delayMs)} local time.
-          </p>
-        )}
       </div>
-
-      {/* Schedule + Gap */}
-      <div className="mt-6 flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => void handleSchedule()}
-          disabled={submitting || !direction || magnitudePct === null || delayMs === null}
-          className="rounded-xl bg-accent px-4 py-3 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60 sm:px-6"
-        >
-          {submitting ? 'Updating…' : 'My Own Market Trade Details Update'}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleGap('UP')}
-          disabled={submitting || magnitudePct === null}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-up/50 bg-up/15 px-4 py-3 text-sm font-bold text-up transition-opacity hover:opacity-90 disabled:opacity-60"
-        >
-          <Zap className="h-4 w-4" /> GAP UP
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleGap('DOWN')}
-          disabled={submitting || magnitudePct === null}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-down/50 bg-down/15 px-4 py-3 text-sm font-bold text-down transition-opacity hover:opacity-90 disabled:opacity-60"
-        >
-          <Zap className="h-4 w-4" /> GAP DOWN
-        </button>
-      </div>
-      {(!direction || magnitudePct === null || delayMs === null) && (
-        <p className="mt-2 text-xs text-slate-500">
-          Select a direction, a %, and a time to schedule a move. GAP UP / GAP DOWN only
-          need a % and apply instantly.
-        </p>
-      )}
 
       {success && (
         <p className="mt-4 rounded-xl border border-up/40 bg-up/10 px-4 py-3 text-sm font-semibold text-up">
@@ -1026,11 +929,15 @@ export default function CandleControls() {
       {/* Pending */}
       <div className="mt-8">
         <h4 className="text-sm font-bold text-white">
-          Pending events ({pendingEvents.length})
+          Pending scheduled events ({pendingEvents.length})
         </h4>
+        <p className="mt-1 text-xs text-slate-400">
+          Moves scheduled before the scheduled section was removed still
+          execute at their time. Cancel or delete any you no longer want.
+        </p>
         {pendingEvents.length === 0 ? (
           <p className="mt-2 text-sm text-slate-400">
-            No pending events for {market?.symbol ?? 'this market'}.
+            No pending scheduled events for {market?.symbol ?? 'this market'}.
           </p>
         ) : (
           <ul className="mt-3 space-y-2">
