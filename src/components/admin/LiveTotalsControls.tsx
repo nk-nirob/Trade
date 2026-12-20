@@ -23,13 +23,14 @@ import {
 import { deleteStaleLiveTrades, subscribeAllLiveTrades } from '../../services/liveTrades'
 import { subscribeMarketSettings } from '../../services/marketSettings'
 import { formatUsd } from '../../lib/format'
+import { serverNowMs } from '../../services/serverClock'
 
 export default function LiveTotalsControls() {
   const [markets, setMarkets] = useState<OtcPair[]>([])
   const [marketId, setMarketId] = useState<string>('nkb')
   const [timeframeSeconds, setTimeframeSeconds] = useState<number>(60)
   const [trades, setTrades] = useState<LiveTradeDoc[]>([])
-  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [cleaning, setCleaning] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
 
@@ -40,7 +41,7 @@ export default function LiveTotalsControls() {
   }, [])
   useEffect(() => subscribeAllLiveTrades(setTrades), [])
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 1000)
+    const timer = setInterval(() => setNowMs(serverNowMs()), 1000)
     return () => clearInterval(timer)
   }, [])
 

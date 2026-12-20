@@ -49,6 +49,7 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import { isOnlineFromLastSeen, ONLINE_WINDOW_MS, timestampToMs } from './presence'
+import { serverNowMs } from './serverClock'
 
 export const MAX_ADMIN_BALANCE_USD = 1_000_000
 export const ADMIN_USER_LIST_LIMIT = 100
@@ -190,7 +191,7 @@ export async function getUserStats(adminUid: string): Promise<UserStats> {
   const countSnap = await getCountFromServer(usersRef)
   const totalRegistered = countSnap.data().count
   const snap = await getDocs(query(usersRef, limit(500)))
-  const now = Date.now()
+  const now = serverNowMs()
   let onlineNow = 0
   snap.forEach((d) => {
     const lastSeenMs = timestampToMs(d.data().lastSeen)
@@ -270,7 +271,7 @@ export async function adjustUserBalance(
         : 0
 
   const batch = writeBatch(db)
-  batch.set(stateRef, { balanceUsd: newBalance, updatedAt: Date.now() }, { merge: true })
+  batch.set(stateRef, { balanceUsd: newBalance, updatedAt: serverNowMs() }, { merge: true })
   batch.set(doc(collection(db, 'adminAudit')), {
     type: 'balance_adjust' as const,
     targetUid: uid,

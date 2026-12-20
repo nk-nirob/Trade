@@ -35,6 +35,7 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { AccountPersistence, PersistedAccount } from './persistence'
+import { serverNowMs } from './serverClock'
 
 const STATE_DOC_ID = 'state'
 
@@ -213,7 +214,7 @@ export async function resetTradingAccount(userId: string, balanceUsd: number): P
     positions: [],
     history: [],
     startingBalanceUsd: balanceUsd,
-    updatedAt: Date.now(),
+    updatedAt: serverNowMs(),
   }
   writeMirror(account)
   try {

@@ -58,6 +58,7 @@ import NotificationControls from '../components/admin/NotificationControls'
 import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
+import { serverNowMs } from '../services/serverClock'
 
 const inputClassName =
   'w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none'
@@ -287,7 +288,7 @@ export default function Admin({
       setStats(nextStats)
       setUsers(nextUsers)
       setAudit(nextAudit)
-      setLastRefreshedAt(Date.now())
+      setLastRefreshedAt(serverNowMs())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin data.')
     } finally {
@@ -470,7 +471,7 @@ export default function Admin({
             </h2>
             {lastRefreshedAt && (
               <span className="text-xs text-slate-500">
-                Updated {new Date(lastRefreshedAt).toLocaleTimeString('en-GB', { hour12: false })}
+                Updated {new Date(lastRefreshedAt).toLocaleTimeString('en-GB', { hour12: false, timeZone: 'Asia/Dhaka' })}
               </span>
             )}
           </div>

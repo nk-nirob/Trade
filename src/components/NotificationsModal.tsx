@@ -17,6 +17,7 @@ function formatNotificationDate(ms: number): string {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    timeZone: 'Asia/Dhaka',
   })
 }
 

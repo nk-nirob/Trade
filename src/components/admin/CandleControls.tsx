@@ -50,6 +50,7 @@ import {
   formatDhakaClock,
   formatDhakaDateTime,
 } from '../../services/localTime'
+import { serverNowMs } from '../../services/serverClock'
 
 // All Admin clock labels use the canonical Asia/Dhaka market time —
 // the exact same formatter the Trade chart chip uses, so the closing
@@ -89,7 +90,7 @@ export default function CandleControls() {
   const [magnitudePct, setMagnitudePct] = useState<number | null>(null)
   const [delayMs, setDelayMs] = useState<number | null>(null)
   const [events, setEvents] = useState<MarketEvent[]>([])
-  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [submitting, setSubmitting] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -136,7 +137,7 @@ export default function CandleControls() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
     const tick = () => {
-      setNowMs(Date.now())
+      setNowMs(serverNowMs())
       // Fast tick so the closing time/countdown flip to the next
       // candle promptly at the boundary, even in the final second.
       timer = setTimeout(tick, 200)
@@ -320,7 +321,7 @@ export default function CandleControls() {
     // last 0.2s) targets the candle that is about to close, and the
     // directive event carries this tap timestamp, so settlement can
     // include it even if delivery lands after the close.
-    const tapMs = Date.now()
+    const tapMs = serverNowMs()
     const tapBucket = runningCandleBucket(tapMs, candleTimeframe)
     // Size from the freshest event list (including this client's
     // optimistic previous tap), so a rapid opposite tap flips from

@@ -30,6 +30,7 @@
  */
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
+import { serverNowMs } from './serverClock'
 
 /** How often the heartbeat writes `lastSeen` while the user is active. */
 export const HEARTBEAT_INTERVAL_MS = 30_000
@@ -140,7 +141,7 @@ export function isOnlineFromLastSeen(lastSeenMs: number | null | undefined): boo
   if (typeof lastSeenMs !== 'number' || !Number.isFinite(lastSeenMs) || lastSeenMs <= 0) {
     return false
   }
-  return Date.now() - lastSeenMs <= ONLINE_WINDOW_MS
+  return serverNowMs() - lastSeenMs <= ONLINE_WINDOW_MS
 }
 
 /**

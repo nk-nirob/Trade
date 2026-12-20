@@ -36,6 +36,7 @@ import {
 import { getFirebase } from '../config/firebase'
 import type { Direction, MarketEvent } from '../types'
 import { buildCandleDirectiveEventId } from './marketControl'
+import { serverNowMs } from './serverClock'
 
 /** Firestore collection holding one market's candle-control events. */
 export function marketEventsCollection(marketId: string): string {
@@ -185,7 +186,11 @@ function startChannelListener(marketId: string, channel: MarketEventChannel): vo
         })
         channel.snapshotEvents = next
         for (const event of next) channel.optimisticEvents.delete(event.id)
-        channel.loaded = true
+        // A cache snapshot can be stale (missing recent Admin events
+        // another device already sees). It still renders, but only a
+        // SERVER snapshot counts as loaded, so settlement waits for
+        // the same event set every other device settles with.
+        channel.loaded = !snapshot.metadata.fromCache
         publishChannelEvents(channel)
       },
       () => {
@@ -268,7 +273,7 @@ export interface ScheduleEventInput {
 /** Admin: schedule a candle move (pending until the scheduler fires it). */
 export async function scheduleMarketEvent(input: ScheduleEventInput): Promise<number> {
   const { db } = getFirebase()
-  const executeAtMs = Date.now() + input.delayMs
+  const executeAtMs = serverNowMs() + input.delayMs
   await addDoc(collection(db, marketEventsCollection(input.marketId)), {
     direction: input.direction,
     magnitudePct: input.magnitudePct,
@@ -276,7 +281,7 @@ export async function scheduleMarketEvent(input: ScheduleEventInput): Promise<nu
     source: 'manual',
     actorUid: input.actorUid,
     status: 'pending',
-    createdAtMs: Date.now(),
+    createdAtMs: serverNowMs(),
     marketId: input.marketId,
     marketSymbol: input.marketSymbol,
   })
@@ -292,7 +297,7 @@ export async function gapMarketEvent(input: {
   actorUid: string
 }): Promise<number> {
   const { db } = getFirebase()
-  const now = Date.now()
+  const now = serverNowMs()
   await addDoc(collection(db, marketEventsCollection(input.marketId)), {
     direction: input.direction,
     magnitudePct: input.magnitudePct,
@@ -332,7 +337,7 @@ export async function candleDirectionEvent(input: {
   actorUid: string
 }): Promise<number> {
   const { db } = getFirebase()
-  const now = input.executeAtMs ?? Date.now()
+  const now = input.executeAtMs ?? serverNowMs()
   // Per-client monotonic sequence: rapid UP -> DOWN -> UP taps, even
   // inside one millisecond, stay separate ordered events and the
   // latest tap always wins the hold.
@@ -406,7 +411,7 @@ export async function writeAutoModeEvent(input: {
   candleCloseMs: number
 }): Promise<void> {
   const { db } = getFirebase()
-  const now = Date.now()
+  const now = serverNowMs()
   await setDoc(
     doc(db, marketEventsCollection(input.marketId), `auto-${input.candleCloseMs}`),
     {

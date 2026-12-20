@@ -323,7 +323,7 @@ export function formatMinuteMark(ms: number): string {
 export function formatLocalExpiry(
   ms: number,
   timeframeSeconds: number,
-  nowMs: number = Date.now(),
+  nowMs: number,
 ): string {
   const p = dhakaParts(ms)
   const now = dhakaParts(nowMs)

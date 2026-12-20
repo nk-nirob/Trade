@@ -31,6 +31,7 @@ import { priceAtSecond } from './deterministicPrice'
 import { adjustedPriceAtMs, findLatestMarket, marketIdForSymbol } from './marketControl'
 import { getLatestMarketEvents, subscribeMarketEvents } from './marketEvents'
 import { subscribeMarketSettings } from './marketSettings'
+import { serverNowMs, subscribeServerClock } from './serverClock'
 
 const BASE_ASSETS: Asset[] = [
   { symbol: 'BTC', name: 'Bitcoin', priceUsd: 97432.5, change24h: 2.41, volume24hUsd: 28_400_000_000, decimals: 2 },
@@ -55,6 +56,7 @@ export class DemoPriceProvider implements PriceProvider {
   /** Firestore event subscriptions per subscribed market symbol. */
   private eventUnsubs = new Map<string, () => void>()
   private settingsUnsub: (() => void) | null = null
+  private clockUnsub: (() => void) | null = null
 
   /** Base price anchor for a symbol, or undefined when unknown. */
   private basePriceFor(symbol: string): number | undefined {
@@ -87,7 +89,7 @@ export class DemoPriceProvider implements PriceProvider {
     const base = this.basePriceFor(symbol)
     const set = this.listeners.get(symbol)
     if (base === undefined || set === undefined || set.size === 0) return
-    const now = Date.now()
+    const now = serverNowMs()
     const tick: PriceTick = {
       symbol,
       priceUsd: this.priceForSymbol(symbol, base, now),
@@ -123,6 +125,14 @@ export class DemoPriceProvider implements PriceProvider {
 
   /** Keep the market list fresh (custom markets appear live). */
   private ensureSettings(): void {
+    if (this.clockUnsub === null) {
+      // When the server-clock correction lands, push fresh ticks at
+      // once so every chart jumps to the corrected live candle
+      // instead of waiting for the next 1-second tick.
+      this.clockUnsub = subscribeServerClock(() => {
+        for (const symbol of this.listeners.keys()) this.emitTick(symbol)
+      })
+    }
     if (this.settingsUnsub !== null) return
     this.settingsUnsub = subscribeMarketSettings(() => {
       // A base-price change re-anchors the series; push fresh ticks.
@@ -131,7 +141,7 @@ export class DemoPriceProvider implements PriceProvider {
   }
 
   async getAssets(): Promise<Asset[]> {
-    const nowSec = Math.floor(Date.now() / 1000)
+    const nowSec = Math.floor(serverNowMs() / 1000)
     return BASE_ASSETS.map((a) => ({
       ...a,
       priceUsd: priceAtSecond(a.symbol, a.priceUsd, nowSec),
@@ -142,7 +152,7 @@ export class DemoPriceProvider implements PriceProvider {
     const key = symbol.toUpperCase()
     const base = this.basePriceFor(key) ?? this.basePriceFor(symbol)
     if (base === undefined) throw new Error(`Unknown demo symbol: ${symbol}`)
-    const now = Date.now()
+    const now = serverNowMs()
     return {
       symbol,
       priceUsd: this.priceForSymbol(symbol, base, now),

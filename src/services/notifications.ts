@@ -12,6 +12,7 @@
 import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import { requireAdmin } from './admin'
+import { serverNowMs } from './serverClock'
 
 export const MAX_NOTIFICATIONS = 50
 export const MAX_NOTIFICATION_TITLE_LENGTH = 120
@@ -64,7 +65,7 @@ export function normalizeNotifications(data: unknown): SiteNotification[] {
     const title = cleanString(item.title, MAX_NOTIFICATION_TITLE_LENGTH)
     const message = cleanString(item.message, MAX_NOTIFICATION_MESSAGE_LENGTH)
     if (!title || !message) continue
-    const fallbackTime = Date.now()
+    const fallbackTime = serverNowMs()
     const createdAtMs = cleanTimestamp(item.createdAtMs, fallbackTime)
     const updatedAtMs = cleanTimestamp(item.updatedAtMs, createdAtMs)
     const rawId = cleanString(item.id, 80)
@@ -106,7 +107,7 @@ export function validateNotifications(
     throw new Error(`You can have at most ${MAX_NOTIFICATIONS} notifications.`)
   }
   const seen = new Set<string>()
-  const now = Date.now()
+  const now = serverNowMs()
   const notifications = input.map((notification) => {
     const title = notification.title.trim()
     const message = notification.message.trim()

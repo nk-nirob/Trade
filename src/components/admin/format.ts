@@ -1,9 +1,11 @@
+import { serverNowMs } from '../../services/serverClock'
+
 /** Shared relative-time formatting for the Admin Panel. */
 
 /** e.g. "just now", "45s ago", "2m ago", "3h ago", "5d ago". */
 export function formatRelativeTime(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms) || ms <= 0) return 'Never'
-  const diff = Date.now() - ms
+  const diff = serverNowMs() - ms
   if (diff < 0) return 'just now'
   if (diff < 10_000) return 'just now'
   if (diff < 60_000) return `${Math.floor(diff / 1000)}s ago`
@@ -23,5 +25,6 @@ export function formatExactTime(ms: number | null): string {
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
+    timeZone: 'Asia/Dhaka',
   })
 }

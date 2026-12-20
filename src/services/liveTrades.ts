@@ -25,6 +25,7 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { LiveTradeDoc } from './marketControl'
+import { serverNowMs } from './serverClock'
 
 export const LIVE_TRADES_COLLECTION = 'liveTrades'
 
@@ -130,7 +131,7 @@ export function subscribeAllLiveTrades(
 
 /** Admin: delete stale live-trade docs (expiry already passed). */
 export async function deleteStaleLiveTrades(trades: readonly LiveTradeDoc[]): Promise<number> {
-  const now = Date.now()
+  const now = serverNowMs()
   const stale = trades.filter((t) => t.expiryMs <= now)
   let deleted = 0
   for (const trade of stale) {

@@ -78,6 +78,7 @@ import {
   subscribeMarketEvents,
 } from './marketEvents'
 import { subscribeMarketSettings } from './marketSettings'
+import { serverNowMs, subscribeServerClock } from './serverClock'
 import { subscribeAllLiveTrades } from './liveTrades'
 
 /** Firestore collection holding NKB execution records (legacy export). */
@@ -99,6 +100,7 @@ let started = false
 let sweepTimer: ReturnType<typeof setInterval> | null = null
 let candleHoldTimer: ReturnType<typeof setInterval> | null = null
 let settingsUnsub: (() => void) | null = null
+let clockUnsub: (() => void) | null = null
 /** Pending events per market, from each market's snapshot. */
 const pendingByMarket = new Map<string, MarketEvent[]>()
 const pendingUnsubs = new Map<string, () => void>()
@@ -186,7 +188,7 @@ async function claimAndExecute(marketId: string, event: MarketEvent): Promise<bo
 }
 
 function sweepDueEvents(): void {
-  const now = Date.now()
+  const now = serverNowMs()
   for (const [marketId, events] of pendingByMarket) {
     for (const event of events) {
       if (isEventDue(event, now)) void claimAndExecute(marketId, event)
@@ -269,9 +271,9 @@ async function refreshAdminClient(): Promise<void> {
   // Re-check periodically so a role granted while the page is open
   // (NIrob's bootstrap flow) activates Auto Mode / candle holds
   // without a reload.
-  if (uid === adminCheckUid && Date.now() - lastAdminCheckMs < 30_000) return
+  if (uid === adminCheckUid && serverNowMs() - lastAdminCheckMs < 30_000) return
   adminCheckUid = uid
-  lastAdminCheckMs = Date.now()
+  lastAdminCheckMs = serverNowMs()
   try {
     const { db } = getFirebase()
     const snap = await getDoc(doc(db, 'users', uid))
@@ -314,7 +316,7 @@ async function fireAutoModeEvent(input: {
     marketEventsCollection(input.marketId),
     `auto-${input.candleCloseMs}`,
   )
-  const now = Date.now()
+  const now = serverNowMs()
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref)
     if (snap.exists()) return // another admin client already fired
@@ -354,7 +356,7 @@ async function fireAutoModeEvent(input: {
  */
 function sweepAutoMode(): void {
   if (!isAdminClient || latestSettings === null) return
-  const now = Date.now()
+  const now = serverNowMs()
   const candleCloseMs = nextAutoCloseMs(now)
   if (!isAutoDecisionWindow(now, candleCloseMs)) return
 
@@ -419,7 +421,7 @@ async function fireCandleHoldEvent(input: {
       directive.sequence,
     ),
   )
-  const now = Date.now()
+  const now = serverNowMs()
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref)
     if (snap.exists()) return // another admin client already corrected
@@ -449,7 +451,7 @@ async function fireCandleHoldEvent(input: {
  */
 function sweepCandleHolds(): void {
   if (!isAdminClient) return
-  const now = Date.now()
+  const now = serverNowMs()
   for (const market of latestMarkets) {
     const marketId = marketIdOf(market)
     const events = allEventsByMarket.get(marketId) ?? []
@@ -501,6 +503,13 @@ export function startNkbScheduler(): void {
       syncMarketListeners(markets)
     })
     void refreshAdminClient()
+    // A corrected clock can make events due (or un-due) instantly:
+    // sweep right away instead of waiting for the next interval.
+    clockUnsub = subscribeServerClock(() => {
+      sweepDueEvents()
+      sweepCandleHolds()
+      sweepAutoMode()
+    })
     sweepTimer = setInterval(() => {
       sweepDueEvents()
       void refreshAdminClient()
@@ -529,6 +538,10 @@ export function stopNkbScheduler(): void {
   if (settingsUnsub !== null) {
     settingsUnsub()
     settingsUnsub = null
+  }
+  if (clockUnsub !== null) {
+    clockUnsub()
+    clockUnsub = null
   }
   for (const unsub of pendingUnsubs.values()) unsub()
   pendingUnsubs.clear()

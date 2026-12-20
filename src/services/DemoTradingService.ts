@@ -31,6 +31,7 @@ import {
   type OpenPositionRequest,
   type TradingService,
 } from './TradingService'
+import { serverNowMs } from './serverClock'
 
 /** This pair's trade limits — NKB trades $5–$25,000, the others $0.40–$3,000. */
 function pairLimits(symbol: string): { minTradeUsd: number; maxTradeUsd: number } {
@@ -97,14 +98,14 @@ export class DemoTradingService implements TradingService {
     if (req.entryPriceUsd <= 0) throw new Error('Invalid entry price.')
 
     const position: Position = {
-      id: `pos_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: `pos_${serverNowMs()}_${Math.random().toString(36).slice(2, 8)}`,
       userId: req.userId,
       symbol: req.symbol,
       direction: req.direction,
       entryPriceUsd: req.entryPriceUsd,
       amountUsd: req.amountUsd,
       status: 'OPEN',
-      createdAt: Date.now(),
+      createdAt: serverNowMs(),
       accountMode: mode,
     }
     this.positions.set(position.id, position)
@@ -128,7 +129,7 @@ export class DemoTradingService implements TradingService {
     if (!position) throw new Error('Position not found.')
     if (position.status !== 'OPEN') throw new Error('Position is already closed.')
     const pnl = calculatePnl(position.direction, position.entryPriceUsd, exitPriceUsd, position.amountUsd)
-    const closed: Position = { ...position, status: 'CLOSED', closedAt: Date.now(), exitPriceUsd, pnlUsd: pnl }
+    const closed: Position = { ...position, status: 'CLOSED', closedAt: serverNowMs(), exitPriceUsd, pnlUsd: pnl }
     this.positions.set(positionId, closed)
     const record = this.history.find((h) => h.id === positionId)
     if (record) {
@@ -161,7 +162,7 @@ export class DemoTradingService implements TradingService {
     }
     if (req.payoutPercent <= 0) throw new Error('Invalid payout percent.')
 
-    const now = Date.now()
+    const now = serverNowMs()
     // Local-time trades may carry an explicit entry/expiry: entry is
     // immediate (entryAtMs = now) and expiry is a local-clock boundary
     // chosen by planLocalTrade() for the selected chart timeframe — or
@@ -255,7 +256,7 @@ export class DemoTradingService implements TradingService {
     const closed: Position = {
       ...position,
       status: 'CLOSED',
-      closedAt: Date.now(),
+      closedAt: serverNowMs(),
       exitPriceUsd,
       pnlUsd: pnl,
       outcome,

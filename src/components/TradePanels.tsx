@@ -43,6 +43,7 @@ import PairBadges from './PairBadges'
 import DemoBalanceInlineEditor from './DemoBalanceInlineEditor'
 import type { AccountMode, OtcPair, TradeRecord } from '../types'
 import { formatCountdown, formatDateTime, formatUsd } from '../lib/format'
+import { serverNowMs } from '../services/serverClock'
 
 /** Small pill showing which account a trade was placed in — "Demo" (amber) or "Real" (green). */
 export function AccountModeTag({ mode }: { mode: AccountMode }) {
@@ -410,7 +411,7 @@ export function HistoryModal({
   livePrices?: Map<string, number>
   onClose: () => void
 }) {
-  const clockNow = nowMs ?? Date.now()
+  const clockNow = nowMs ?? serverNowMs()
   return (
     <Modal title="Trade history" onClose={onClose} wide>
       <p className="mb-4 text-sm text-slate-400">
@@ -701,6 +702,7 @@ export function AccountModal({
           day: 'numeric',
           month: 'long',
           year: 'numeric',
+          timeZone: 'Asia/Dhaka',
         })
       : '—'
   const rows: Array<[string, string]> = [

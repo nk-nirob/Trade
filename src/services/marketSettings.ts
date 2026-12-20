@@ -70,7 +70,9 @@ function startSettingsListener(): void {
     firestoreUnsub = onSnapshot(
       doc(db, ...MARKETS_DOC),
       (snap) => {
-        settingsLoaded = true
+        // Only a server snapshot is definitive; a stale cache copy
+        // still renders but does not mark settings as loaded.
+        if (!snap.metadata.fromCache) settingsLoaded = true
         publish(snap.exists() ? normalizeMarketSettings(snap.data()) : EMPTY_MARKET_SETTINGS)
       },
       () => {
@@ -78,7 +80,11 @@ function startSettingsListener(): void {
         // listener started (the app boots as a local guest). Keep the
         // built-ins and retry — a dead listener must never stick.
         firestoreUnsub = null
-        publish(EMPTY_MARKET_SETTINGS)
+        // Keep the last known settings: wiping to built-ins here made
+        // this device render different markets/base prices than a
+        // device whose listener stayed up. Built-ins are only the
+        // pre-first-snapshot fallback (already the cached value).
+        if (!settingsLoaded) publish(EMPTY_MARKET_SETTINGS)
         if (listeners.size > 0 && retryTimer === null) {
           retryTimer = setTimeout(() => {
             retryTimer = null

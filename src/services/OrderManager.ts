@@ -4,6 +4,7 @@
  * `ExchangeAdapter` implementation will replace the fill logic later.
  */
 import type { OrderSide, OrderStatus } from '../types'
+import { serverNowMs } from './serverClock'
 
 export interface Order {
   id: string
@@ -30,9 +31,9 @@ export class InMemoryOrderManager implements OrderManager {
   async createOrder(order: Omit<Order, 'id' | 'status' | 'createdAt'>): Promise<Order> {
     const created: Order = {
       ...order,
-      id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: `ord_${serverNowMs()}_${Math.random().toString(36).slice(2, 8)}`,
       status: 'CLOSED',
-      createdAt: Date.now(),
+      createdAt: serverNowMs(),
     }
     this.orders.set(created.id, created)
     return created

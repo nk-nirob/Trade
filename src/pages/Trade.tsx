@@ -78,6 +78,7 @@ import AccountDropdown from '../components/AccountDropdown'
 import DepositModal from '../components/DepositModal'
 import NotificationsModal from '../components/NotificationsModal'
 import PairBadges from '../components/PairBadges'
+import { serverNowMs, subscribeServerClock } from '../services/serverClock'
 import {
   AccountModal,
   AccountModeTag,
@@ -226,7 +227,7 @@ function settlementPriceForPosition(position: Position): number | undefined {
     findLatestMarket(position.symbol) ??
     OTC_PAIRS.find((p) => p.symbol === position.symbol)
   if (!market) return undefined
-  const events = getMarketEventsForSettlement(marketIdOf(market), Date.now())
+  const events = getMarketEventsForSettlement(marketIdOf(market), serverNowMs())
   if (events === null) return undefined
   return settlementPriceAtExpiryMs(
     position.symbol,
@@ -833,11 +834,11 @@ export default function Trade({
     try {
       const raw = localStorage.getItem('nkTraderAccountCreated')
       if (raw) return Number(raw)
-      const t = Date.now()
+      const t = serverNowMs()
       localStorage.setItem('nkTraderAccountCreated', String(t))
       return t
     } catch {
-      return Date.now()
+      return serverNowMs()
     }
   })
   /**
@@ -932,7 +933,20 @@ export default function Trade({
   const [currentPrice, setCurrentPrice] = useState<number | null>(null)
   const [sessionOpen, setSessionOpen] = useState<number | null>(null)
   const [lastCandle, setLastCandle] = useState<Candle | null>(null)
-  const [now, setNow] = useState(() => Date.now())
+  const [now, setNow] = useState(() => serverNowMs())
+  // Bumped when the server-clock correction first lands (or shifts
+  // materially): the chart rebuilds from corrected time instead of
+  // keeping candles built from a skewed device clock, so phone and
+  // desktop converge on the same live candle.
+  const [clockVersion, setClockVersion] = useState(0)
+  useEffect(
+    () =>
+      subscribeServerClock(() => {
+        setNow(serverNowMs())
+        setClockVersion((v) => v + 1)
+      }),
+    [],
+  )
   /** Deposit modal, mobile market sheet and promo card visibility. */
   const [showDepositModal, setShowDepositModal] = useState(false)
   const [showPromo, setShowPromo] = useState(true)
@@ -1240,7 +1254,7 @@ export default function Trade({
 
   // Live clock (drives countdowns) — updates twice a second.
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 500)
+    const timer = setInterval(() => setNow(serverNowMs()), 500)
     return () => clearInterval(timer)
   }, [])
 
@@ -1248,7 +1262,7 @@ export default function Trade({
   useEffect(() => {
     void (async () => {
       await refresh()
-      await engine.settleDue(Date.now(), settlementPriceForPosition, (symbol) =>
+      await engine.settleDue(serverNowMs(), settlementPriceForPosition, (symbol) =>
         priceMapRef.current.get(symbol),
       )
       await refresh()
@@ -1354,9 +1368,9 @@ export default function Trade({
   // so their entry price becomes the live price at that moment.
   useEffect(() => {
     const settleOnce = () => {
-      void engine.activateDue(Date.now(), (symbol) => priceMapRef.current.get(symbol))
+      void engine.activateDue(serverNowMs(), (symbol) => priceMapRef.current.get(symbol))
       void engine
-        .settleDue(Date.now(), settlementPriceForPosition, (symbol) =>
+        .settleDue(serverNowMs(), settlementPriceForPosition, (symbol) =>
           priceMapRef.current.get(symbol),
         )
         .then((settled) => {
@@ -1391,7 +1405,7 @@ export default function Trade({
   // until its breakpoint becomes active).
   useEffect(() => {
     if (!pair) return
-    const nowMs = Date.now()
+    const nowMs = serverNowMs()
     const lastBucket = Math.floor(localBucketStartMs(nowMs, timeframeSeconds) / 1000)
     // With applied admin events (scheduled move / GAP / Auto Mode)
     // candles come from the adjusted series; otherwise the plain
@@ -1639,7 +1653,7 @@ export default function Trade({
     return () => {
       cleanups.forEach((fn) => fn())
     }
-  }, [pair, timeframeSeconds, chartType, marketEventsForChart])
+  }, [pair, timeframeSeconds, chartType, marketEventsForChart, clockVersion])
 
   // Live simulated prices for ALL markets — built-ins, admin customs
   // and disabled ones (so positions keep settling even when the user
@@ -1762,7 +1776,7 @@ export default function Trade({
           }
         }
         // Settle expired trades against the latest simulated prices.
-        void engine.settleDue(Date.now(), settlementPriceForPosition, (symbol) =>
+        void engine.settleDue(serverNowMs(), settlementPriceForPosition, (symbol) =>
           priceMapRef.current.get(symbol),
         ).then((settled) => {
           recordSettled(settled)
@@ -2182,7 +2196,7 @@ export default function Trade({
     e.preventDefault()
     setSelectedDrawingId(drawing.id)
     // The pointer event's own timestamp (same time origin as the
-    // badge click's) — avoids an impure Date.now() call here.
+    // badge click's) — avoids an impure clock call here.
     lastDrawingSelectAtRef.current = e.timeStamp
     setDeleteBadgeArmed(false)
     drawingEditRef.current = {
@@ -2932,7 +2946,7 @@ export default function Trade({
     // chart timeframe's candle — entry is always immediate, expiry is
     // this candle's close while at least the cutoff remains, otherwise
     // the next candle's close.
-    const nowMs = Date.now()
+    const nowMs = serverNowMs()
     let entryAtMs: number | undefined
     let expiresAtMs: number | undefined
     if (localTimeEnabled) {

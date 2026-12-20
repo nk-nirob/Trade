@@ -60,6 +60,7 @@ import { MIN_TRADE_USD, type BinarySettlement } from './TradingService'
 import { OTC_PAIRS } from './otcPairs'
 import { findLatestMarket } from './marketControl'
 import { formatUsd } from '../lib/format'
+import { serverNowMs } from './serverClock'
 
 /** Bounds for the demo-balance editor ($0–$100,000). */
 export const DEMO_BALANCE_MIN_USD = 0
@@ -240,7 +241,7 @@ export class TradeEngine {
       history,
       activePairSymbols: this.activePairSymbols ?? undefined,
       startingBalanceUsd: this.startingBalanceUsd,
-      updatedAt: Date.now(),
+      updatedAt: serverNowMs(),
     }
     this.persistence.saveAccount(account)
   }
