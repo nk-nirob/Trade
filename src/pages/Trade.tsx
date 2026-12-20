@@ -773,11 +773,12 @@ export default function Trade({
    * Local time switch (below the Time box, like the Investment
    * SWITCH below its amount box). It toggles between
    * two mutually exclusive time pickers — only one is ever visible:
-   * - OFF (default): the Time duration box ("- 00:05 +") and the
+   * - OFF: the Time duration box ("- 00:05 +") and the
    *   upper duration chips row (5s, 10s, 15s, 30s, 1m, 2m, 5m, 10m,
    *   15m, 30m, 1h, 2h, 4h, 12h, 1d) show; trades enter immediately
    *   and expire exactly `durationSeconds` after placement.
-   * - ON: the Time duration box AND the duration chips row hide, and
+   * - ON (default on open, NIrob 2026-12-20): the Time duration box
+   *   AND the duration chips row hide, and
    *   a Quotex-style Time box shows instead — the current local time
    *   as HH:MM (the auto-selected local time) with a dropdown arrow
    *   that opens the full list of future minute marks; the list stays
@@ -794,9 +795,14 @@ export default function Trade({
    */
   const [localTimeEnabled, setLocalTimeEnabled] = useState(() => {
     try {
-      return localStorage.getItem('nkTraderLocalTimeEnabled') === '1'
+      // Local time is selected by default when Trade opens (NIrob,
+      // 2026-12-20) — ON for guests and registered users alike
+      // unless the user explicitly switched it off before ('0' is
+      // the only persisted value that starts in duration mode; a
+      // manual toggle choice is still persisted and respected).
+      return localStorage.getItem('nkTraderLocalTimeEnabled') !== '0'
     } catch {
-      return false
+      return true
     }
   })
   /** Exact local expiry (ms epoch) picked from the minute-mark list. */
