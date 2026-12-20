@@ -27,6 +27,10 @@ function AppContent() {
     typeof window !== 'undefined' && window.location.pathname === ADMIN_PATH ? 'admin' : 'home',
   )
   const [tradePair, setTradePair] = useState<OtcPair | undefined>(undefined)
+  // Set when Sign In was opened from the Admin denied screen, so a
+  // successful sign-in returns to /nkadmin (and re-checks the role)
+  // instead of landing on Trade.
+  const [returnToAdmin, setReturnToAdmin] = useState(false)
 
   /** Go to the Trade page, optionally with a specific OTC pair selected. */
   const goTrade = (pair?: OtcPair) => {
@@ -78,9 +82,19 @@ function AppContent() {
   if (page === 'signin') {
     return (
       <SignIn
-        onSuccess={() => goTrade()}
+        onSuccess={() => {
+          if (returnToAdmin) {
+            setReturnToAdmin(false)
+            setPage('admin')
+          } else {
+            goTrade()
+          }
+        }}
         onGoSignUp={() => setPage('signup')}
-        onGoHome={() => setPage('home')}
+        onGoHome={() => {
+          setReturnToAdmin(false)
+          setPage('home')
+        }}
       />
     )
   }
@@ -88,9 +102,19 @@ function AppContent() {
   if (page === 'signup') {
     return (
       <SignUp
-        onSuccess={() => goTrade()}
+        onSuccess={() => {
+          if (returnToAdmin) {
+            setReturnToAdmin(false)
+            setPage('admin')
+          } else {
+            goTrade()
+          }
+        }}
         onGoSignIn={() => setPage('signin')}
-        onGoHome={() => setPage('home')}
+        onGoHome={() => {
+          setReturnToAdmin(false)
+          setPage('home')
+        }}
       />
     )
   }
@@ -101,7 +125,10 @@ function AppContent() {
       <Admin
         onGoHome={() => setPage('home')}
         onGoTrade={() => goTrade()}
-        onGoSignIn={() => setPage('signin')}
+        onGoSignIn={() => {
+          setReturnToAdmin(true)
+          setPage('signin')
+        }}
       />
     )
   }

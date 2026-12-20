@@ -28,7 +28,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, RefreshCw, Search, ShieldAlert, TrendingUp } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { getUserProfile } from '../services/auth'
+import { getUserProfile, subscribeUserProfile } from '../services/auth'
 import {
   getUserStats,
   listAuditLog,
@@ -79,29 +79,64 @@ export default function Admin({
   const [error, setError] = useState<string | null>(null)
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null)
 
-  // Verify the role ourselves, from a fresh profile read — never trust
-  // a cached/stale value when deciding whether to show admin data.
-  // Waits for `authResolved` so the placeholder local guest is never
-  // judged (see above).
+  // Verify the role ourselves, from the live Firestore profile —
+  // never trust a cached/stale value when deciding whether to show
+  // admin data. Waits for `authResolved` so the placeholder local
+  // guest is never judged (see above).
+  //
+  // The gate SUBSCRIBES to the profile instead of reading it once:
+  // a role granted in the Firebase console while this page is open
+  // (the first-admin bootstrap!) flips the gate to admin without a
+  // reload, and a revoked role flips it back to denied. A read
+  // error (e.g. rules not published yet) shows denied but keeps
+  // retrying, so publishing the rules also unblocks the page live.
   useEffect(() => {
     if (!authResolved) return
-    if (!user) {
+    if (!user || user.uid.startsWith('local-guest-')) {
+      // No Firebase identity (signed out / local-guest fallback):
+      // there is no Firestore profile that could carry an admin role.
       setGate('denied')
       return
     }
+    setGate('checking')
     let cancelled = false
-    void (async () => {
-      try {
-        const profile = await getUserProfile(user.uid)
-        if (!cancelled) setGate(profile?.role === 'admin' ? 'admin' : 'denied')
-      } catch {
-        if (!cancelled) setGate('denied')
-      }
-    })()
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    let unsubscribe: (() => void) | null = null
+    const subscribe = () => {
+      if (cancelled) return
+      unsubscribe = subscribeUserProfile(
+        user.uid,
+        (profile) => {
+          if (!cancelled) setGate(profile?.role === 'admin' ? 'admin' : 'denied')
+        },
+        () => {
+          if (cancelled) return
+          setGate('denied')
+          // Permission errors are often just unpublished rules;
+          // keep retrying so the gate opens once they land.
+          retryTimer = setTimeout(subscribe, 3000)
+        },
+      )
+    }
+    subscribe()
     return () => {
       cancelled = true
+      if (retryTimer) clearTimeout(retryTimer)
+      unsubscribe?.()
     }
   }, [authResolved, user])
+
+  /** Manual re-check from the denied screen (fresh server read). */
+  const checkAgain = useCallback(async () => {
+    if (!user || user.uid.startsWith('local-guest-')) return
+    setGate('checking')
+    try {
+      const profile = await getUserProfile(user.uid)
+      setGate(profile?.role === 'admin' ? 'admin' : 'denied')
+    } catch {
+      setGate('denied')
+    }
+  }, [user])
 
   const refresh = useCallback(async () => {
     if (!user || gate !== 'admin') return
@@ -162,7 +197,19 @@ export default function Admin({
             This panel is only available to administrators. If you believe you should have
             access, ask an existing admin to grant your account the admin role.
           </p>
+          <p className="mt-3 text-xs text-slate-500">
+            {user?.email
+              ? `Signed in as ${user.email}`
+              : 'You are not signed in with an email account (guest session).'}
+          </p>
           <div className="mt-6 flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => void checkAgain()}
+              className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
+            >
+              Check again
+            </button>
             <button
               type="button"
               onClick={onGoSignIn}

@@ -265,6 +265,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (nextUser === null) {
           stopProfileSubscription()
           profileUidRef.current = null
+          // Clear any previous identity at once: until the anonymous
+          // guest lands, the session is the local guest — never the
+          // just-signed-out user (the Admin gate must not judge a
+          // stale identity).
+          setUser(makeLocalGuestUser(guestIdentity))
+          setProfile(makeLocalGuestProfile(guestIdentity))
+          setIsLocalGuest(true)
           // No signed-in user: try Firebase Anonymous Auth so Trade
           // works for visitors. The sign-in triggers a second callback
           // with the guest user.
