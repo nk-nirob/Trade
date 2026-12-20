@@ -28,7 +28,7 @@
  * Presence is best-effort: a failed heartbeat is logged, never thrown
  * into the UI.
  */
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore'
+import { doc, serverTimestamp, updateDoc } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 
 /** How often the heartbeat writes `lastSeen` while the user is active. */
@@ -44,11 +44,17 @@ let listenersAttached = false
 async function writeHeartbeat(uid: string, isOnline: boolean): Promise<void> {
   try {
     const { db } = getFirebase()
-    await setDoc(
-      doc(db, 'users', uid),
-      { lastSeen: serverTimestamp(), isOnline },
-      { merge: true },
-    )
+    // updateDoc, never setDoc-merge: a merge write would CREATE a
+    // partial profile (only lastSeen/isOnline) if the heartbeat won
+    // the race against ensureUserProfile, and that partial doc —
+    // role missing, read as 'user' — could then block the real
+    // profile creation and deny a genuine admin. If the profile
+    // does not exist yet, the heartbeat simply fails (best-effort)
+    // and the next beat lands after the profile is ensured.
+    await updateDoc(doc(db, 'users', uid), {
+      lastSeen: serverTimestamp(),
+      isOnline,
+    })
   } catch (err) {
     console.warn('[nk-trader] Presence heartbeat failed:', err)
   }
@@ -104,7 +110,9 @@ function detachListeners(): void {
  * switching users. Does nothing when `uid` is empty.
  */
 export function startPresence(uid: string): void {
-  if (!uid) return
+  // Local-only guests have no Firestore profile (and no Firebase
+  // identity the rules would accept) — never write presence for them.
+  if (!uid || uid.startsWith('local-guest-')) return
   if (activeUid === uid && heartbeatTimer !== null) return
   stopPresence()
   activeUid = uid

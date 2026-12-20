@@ -10,10 +10,11 @@
  *  - auth still resolving (placeholder local guest)  -> checking
  *  - profile read error (permission/network, e.g. token not ready
  *    on first snapshot)                             -> checking + retry
- *  - profile doc missing (ensure-profile race)      -> checking for a
- *    grace period, denied only if it never appears
+ *  - profile doc missing (ensure-profile race)      -> checking,
+ *    retrying via server reads until it appears (never denied on
+ *    a timeout: a slow network must not deny a signed-in admin)
  *  - stale cached snapshot saying role 'user'       -> checking until
- *    the server snapshot confirms (or grace expires)
+ *    the server snapshot confirms (never denied on a timeout)
  *  - server profile role 'admin'                    -> admin
  *  - server profile role 'user'                     -> denied
  *  - definitive guest / signed-out session          -> denied
@@ -36,9 +37,9 @@ export const initialAdminGateView: AdminGateView = {
   detail: null,
 }
 
-/** How long a missing profile doc stays "checking" before denying. */
+/** @deprecated No grace expiry may deny a signed-in email user (round 2). */
 export const PROFILE_MISSING_GRACE_MS = 12_000
-/** How long a cached non-admin snapshot stays "checking" before denying. */
+/** @deprecated No grace expiry may deny a signed-in email user (round 2). */
 export const CACHE_GRACE_MS = 8_000
 
 /** Resubscribe backoff after a profile read error: 1s, 2s, 4s … capped. */
@@ -55,9 +56,9 @@ export type AdminGateEvent =
   | { type: 'identity-changed' }
   /** Profile snapshot (role null = doc does not exist yet). */
   | { type: 'profile'; role: 'admin' | 'user' | null; fromCache: boolean }
-  /** Profile doc still missing after the grace period. */
+  /** Profile doc still missing after a wait — keep checking/retrying. */
   | { type: 'profile-missing-timeout' }
-  /** Cached non-admin snapshot never confirmed by the server in time. */
+  /** Cached non-admin snapshot not yet confirmed — keep checking/retrying. */
   | { type: 'cache-timeout' }
   /** Profile subscription/read error — transient until proven otherwise. */
   | { type: 'profile-error' }
@@ -97,16 +98,24 @@ export function adminGateReducer(
           }
     }
     case 'profile-missing-timeout':
-      return view.state === 'checking'
-        ? {
-            state: 'denied',
-            detail: 'No profile document found for this account yet.',
-          }
-        : view
     case 'cache-timeout':
-      return view.state === 'checking'
-        ? { state: 'denied', detail: 'Current role: user' }
-        : view
+      // Round 2 (2026-12-20 evening): NIrob still needed 2–3 reloads.
+      // The grace timers were the remaining denial path: on a slow
+      // connection the first snapshot is an empty/stale CACHE snapshot
+      // and the server snapshot can land after the grace period, so
+      // the gate denied a genuine admin and only a reload (warm
+      // connection/cache) opened it. A signed-in email user is now
+      // NEVER denied on a timeout — the gate stays on checking while
+      // the page's server-confirmation loop keeps retrying. Denied
+      // requires a definitive server role 'user' or a guest session.
+      if (view.state !== 'checking') return view
+      return {
+        state: 'checking',
+        detail:
+          event.type === 'cache-timeout'
+            ? 'Confirming your role with the server…'
+            : 'No profile document found yet. Retrying…',
+      }
     case 'profile-error': {
       // Never deny on a read error: first-snapshot permission errors
       // (auth token not attached yet, rules just published, network

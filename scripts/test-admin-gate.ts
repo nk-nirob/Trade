@@ -69,8 +69,9 @@ function run(events: AdminGateEvent[]): AdminGateView {
   assert(view.state === 'checking', 'repeated errors still checking')
 }
 
-// Missing profile doc (ensure-profile race): checking during grace,
-// opens when the doc appears; denied only after grace timeout.
+// Missing profile doc (ensure-profile race): checking while missing,
+// opens when the doc appears; a timeout NEVER denies a signed-in
+// email user (round 2 — slow networks outlasted the grace timers).
 {
   let view = run([
     { type: 'identity-changed' },
@@ -85,16 +86,22 @@ function run(events: AdminGateEvent[]): AdminGateView {
     { type: 'profile', role: null, fromCache: false },
     { type: 'profile-missing-timeout' },
   ])
-  assert(timedOut.state === 'denied', 'missing profile denies only after grace')
+  assert(timedOut.state === 'checking', 'missing profile timeout never denies')
   assert(
     timedOut.detail?.includes('No profile document') === true,
-    'missing-profile denial keeps diagnostic detail',
+    'missing-profile checking keeps diagnostic detail',
   )
+  const recovered = adminGateReducer(timedOut, {
+    type: 'profile',
+    role: 'admin',
+    fromCache: false,
+  })
+  assert(recovered.state === 'admin', 'missing then server admin opens, no reload')
 }
 
 // Stale cached 'user' snapshot (pre-grant cache): checking until the
-// server confirms; server 'admin' opens, server 'user' denies,
-// cache grace expiry denies.
+// server confirms; server 'admin' opens, server 'user' denies, and
+// cache timeout NEVER denies (round 2).
 {
   let view = run([
     { type: 'identity-changed' },
@@ -120,7 +127,7 @@ function run(events: AdminGateEvent[]): AdminGateView {
     { type: 'profile', role: 'user', fromCache: true },
     { type: 'cache-timeout' },
   ])
-  assert(cacheTimedOut.state === 'denied', 'unconfirmed cache denies after grace')
+  assert(cacheTimedOut.state === 'checking', 'unconfirmed cache timeout never denies')
 }
 
 // Definitive guest session denies; a later email sign-in recovers.
@@ -168,6 +175,67 @@ function run(events: AdminGateEvent[]): AdminGateView {
     { type: 'profile', role: 'admin', fromCache: false },
   ])
   assert(view.state === 'admin', 'live role grant flips denied to admin')
+}
+
+// Round 2 failing sequences (NIrob still needed 2–3 reloads): every
+// one must reach admin with no denied and no reload.
+// (a) Cold tab, stale cached 'user', server snapshot slower than the
+//     old 8s grace: cache -> timeout -> timeout -> server admin.
+{
+  let view = run([
+    { type: 'identity-changed' },
+    { type: 'profile', role: 'user', fromCache: true },
+    { type: 'cache-timeout' },
+    { type: 'cache-timeout' },
+  ])
+  assert(view.state === 'checking', 'stale cache + slow server stays checking')
+  view = adminGateReducer(view, { type: 'profile', role: 'admin', fromCache: false })
+  assert(view.state === 'admin', 'slow server admin eventually opens, no reload')
+}
+// (b) Cold tab, empty-cache missing doc, server slower than the old
+//     12s grace: missing -> timeout -> error -> server admin.
+{
+  const view = run([
+    { type: 'identity-changed' },
+    { type: 'profile', role: null, fromCache: true },
+    { type: 'profile-missing-timeout' },
+    { type: 'profile-error' },
+    { type: 'profile', role: 'admin', fromCache: false },
+  ])
+  assert(view.state === 'admin', 'missing doc + slow server opens, no reload')
+}
+// (c) Subscription errors before token attach, server-confirmation
+//     loop recovers: error -> error -> server admin.
+{
+  const view = run([
+    { type: 'identity-changed' },
+    { type: 'profile-error' },
+    { type: 'profile-error' },
+    { type: 'profile', role: 'admin', fromCache: false },
+  ])
+  assert(view.state === 'admin', 'error-then-recover opens, no reload')
+}
+// (d) Any admin account (role-based, no email logic): cached admin
+//     opens fast; a later server 'user' (revocation) still denies.
+{
+  let view = run([
+    { type: 'identity-changed' },
+    { type: 'profile', role: 'admin', fromCache: true },
+  ])
+  assert(view.state === 'admin', 'cached admin opens immediately')
+  view = adminGateReducer(view, { type: 'profile', role: 'user', fromCache: false })
+  assert(view.state === 'denied', 'server revocation after cached admin denies')
+}
+// (e) Non-admin email user: cache user -> timeouts -> server user
+//     denies definitively (denied only on the server answer).
+{
+  const view = run([
+    { type: 'identity-changed' },
+    { type: 'profile', role: 'user', fromCache: true },
+    { type: 'cache-timeout' },
+    { type: 'profile', role: 'user', fromCache: false },
+  ])
+  assert(view.state === 'denied', 'non-admin denied only on server role user')
 }
 
 // Resubscribe backoff grows and caps.

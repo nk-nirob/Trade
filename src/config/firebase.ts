@@ -11,7 +11,13 @@
  * in a trusted backend / Cloud Functions environment when that phase arrives.
  */
 import { initializeApp, type FirebaseApp } from 'firebase/app'
-import { getAuth, type Auth } from 'firebase/auth'
+import {
+  browserLocalPersistence,
+  getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  type Auth,
+} from 'firebase/auth'
 import { getFirestore, type Firestore } from 'firebase/firestore'
 
 export const firebaseConfig = {
@@ -31,7 +37,21 @@ let db: Firestore | null = null
 export function getFirebase(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   if (!app || !auth || !db) {
     app = initializeApp(firebaseConfig)
-    auth = getAuth(app)
+    // Explicit LOCAL persistence (IndexedDB, localStorage fallback):
+    // a signed-in email session must survive tab close/reopen and
+    // browser restart on phone, desktop and tablet alike, so an
+    // admin opening /nkadmin on any of their devices is recognised
+    // without signing in again. getAuth's default is already local
+    // on web, but stating it here guarantees no session-only or
+    // in-memory persistence can ever creep in via config drift.
+    try {
+      auth = initializeAuth(app, {
+        persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+      })
+    } catch {
+      // Auth already initialised (e.g. HMR): reuse the instance.
+      auth = getAuth(app)
+    }
     db = getFirestore(app)
   }
   return { app, auth, db }

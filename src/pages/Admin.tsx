@@ -25,16 +25,18 @@
  * totals (`LiveTotalsControls`) and candle control for every market
  * (`CandleControls`). No withdrawal yet.
  */
-import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ArrowLeft, RefreshCw, Search, ShieldAlert, TrendingUp } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { getUserProfileFromServer, subscribeUserProfile } from '../services/auth'
+import {
+  ensureUserProfile,
+  getUserProfileFromServer,
+  subscribeUserProfile,
+} from '../services/auth'
 import {
   adminGateReducer,
-  CACHE_GRACE_MS,
   gateRetryDelayMs,
   initialAdminGateView,
-  PROFILE_MISSING_GRACE_MS,
 } from '../services/adminGate'
 import {
   getUserStats,
@@ -92,6 +94,13 @@ export default function Admin({
   const gate = gateView.state
   const gateDetail = gateView.detail
   const uid = user?.uid ?? null
+  const isAnonymousUser = user?.isAnonymous === true
+  // Latest Firebase user for the gate effect (profile repair) without
+  // re-running the effect on user-object identity churn.
+  const userRef = useRef(user)
+  useEffect(() => {
+    userRef.current = user
+  }, [user])
   const [stats, setStats] = useState<UserStats | null>(null)
   const [users, setUsers] = useState<AdminUserRow[]>([])
   const [audit, setAudit] = useState<AdminAuditRecord[]>([])
@@ -106,41 +115,52 @@ export default function Admin({
   // admin data. Waits for `authResolved` so the placeholder local
   // guest is never judged (see above).
   //
-  // The gate SUBSCRIBES to the profile instead of reading it once:
-  // a role granted in the Firebase console while this page is open
-  // (the first-admin bootstrap!) flips the gate to admin without a
-  // reload, and a revoked role flips it back to denied.
+  // NIrob's requirement (2026-12-20, round 2): on any phone, desktop
+  // or tab where an admin account (ANY admin — purely role-based, no
+  // email-specific logic) is signed in, /nkadmin must confirm and
+  // open automatically with no reloads; if no email account is
+  // signed in, it shows denied. Round 1 still left him reloading
+  // 2–3 times: the first profile snapshot on a cold tab is an
+  // empty/stale CACHE snapshot, and on a slow connection the server
+  // snapshot landed after the grace timers, which then denied him.
   //
-  // Denied is rendered ONLY on a definitive answer (see
-  // adminGate.ts). A subscription error — common on first load when
-  // the auth token is not attached yet — keeps the gate on
-  // "Checking access…" and resubscribes with backoff; a missing
-  // profile doc and a stale cached snapshot get grace periods
-  // before they may deny. This is the fix for a genuine admin
-  // seeing "Access denied" until repeated reloads.
+  // So now, for a signed-in EMAIL user, two definitive paths run in
+  // parallel and neither can deny on cache/error/timeout:
+  //  1. a live profile subscription (role granted/revoked in the
+  //     console flips the open page; errors resubscribe with
+  //     backoff), and
+  //  2. a server-confirmation loop: getDocFromServer with bounded
+  //     retry until the server answers definitively — role 'admin'
+  //     opens the panel, role 'user' denies, a missing doc is
+  //     repaired via ensureUserProfile (creates role 'user', so a
+  //     non-admin is then denied definitively; an existing admin
+  //     doc is returned untouched), and errors (token not attached
+  //     yet, offline) retry after a token refresh.
+  // Denied is rendered ONLY for a definitive guest/signed-out
+  // session or a server profile role 'user' (see adminGate.ts).
   useEffect(() => {
     if (!authResolved) {
       dispatchGate({ type: 'auth-pending' })
       return
     }
-    if (!uid || uid.startsWith('local-guest-')) {
-      // Definitive guest session (authResolved with no Firebase
-      // identity): there is no Firestore profile that could carry
-      // an admin role.
+    if (!uid || uid.startsWith('local-guest-') || isAnonymousUser) {
+      // No email account signed in (local guest, Firebase anonymous
+      // guest, or signed out): denied promptly, per NIrob's rule.
+      // authResolved + the authStateReady guard in
+      // signInAnonymouslyUser mean an anonymous identity here is
+      // definitive — a still-restoring email session can no longer
+      // be clobbered by, or mistaken for, a guest.
       dispatchGate({ type: 'guest-definitive' })
       return
     }
     dispatchGate({ type: 'identity-changed' })
     let cancelled = false
+    let settled = false
     let attempt = 0
     let retryTimer: ReturnType<typeof setTimeout> | null = null
-    let missingTimer: ReturnType<typeof setTimeout> | null = null
-    let cacheTimer: ReturnType<typeof setTimeout> | null = null
+    let confirmTimer: ReturnType<typeof setTimeout> | null = null
     let unsubscribe: (() => void) | null = null
-    const clearTimer = (timer: ReturnType<typeof setTimeout> | null) => {
-      if (timer) clearTimeout(timer)
-      return null
-    }
+
     const subscribe = () => {
       if (cancelled) return
       unsubscribe?.()
@@ -149,22 +169,7 @@ export default function Admin({
         (profile, meta) => {
           if (cancelled) return
           attempt = 0
-          if (profile) {
-            missingTimer = clearTimer(missingTimer)
-          } else if (!missingTimer) {
-            missingTimer = setTimeout(() => {
-              if (!cancelled) dispatchGate({ type: 'profile-missing-timeout' })
-            }, PROFILE_MISSING_GRACE_MS)
-          }
-          if (profile?.role === 'user' && meta.fromCache) {
-            if (!cacheTimer) {
-              cacheTimer = setTimeout(() => {
-                if (!cancelled) dispatchGate({ type: 'cache-timeout' })
-              }, CACHE_GRACE_MS)
-            }
-          } else {
-            cacheTimer = clearTimer(cacheTimer)
-          }
+          if (profile && !meta.fromCache) settled = true
           dispatchGate({
             type: 'profile',
             role: profile ? (profile.role === 'admin' ? 'admin' : 'user') : null,
@@ -182,14 +187,74 @@ export default function Admin({
       )
     }
     subscribe()
+
+    // Definitive server confirmation, in parallel with the
+    // subscription: whichever answers first settles the gate, so a
+    // signed-in admin is recognised in one server round-trip even
+    // when the subscription's first snapshots are cache-only or
+    // erroring. Retries continue (bounded backoff, capped) until a
+    // definitive answer — never a timeout denial.
+    let confirmAttempt = 0
+    const confirmFromServer = async () => {
+      if (cancelled || settled) return
+      try {
+        const profile = await getUserProfileFromServer(uid)
+        if (cancelled || settled) return
+        if (profile) {
+          settled = true
+          dispatchGate({
+            type: 'profile',
+            role: profile.role === 'admin' ? 'admin' : 'user',
+            fromCache: false,
+          })
+          return
+        }
+        // Server definitively has no profile doc: repair it the
+        // same way sign-in does. An admin doc can never be missing
+        // here (the role lives on it), so the created role-'user'
+        // profile settles a non-admin as denied; if the doc
+        // appeared meanwhile, ensure returns it untouched.
+        const current = userRef.current
+        if (current && current.uid === uid && !current.isAnonymous) {
+          const ensured = await ensureUserProfile(current)
+          if (cancelled || settled) return
+          settled = true
+          dispatchGate({
+            type: 'profile',
+            role: ensured.role === 'admin' ? 'admin' : 'user',
+            fromCache: false,
+          })
+          return
+        }
+        throw new Error('profile-missing')
+      } catch {
+        if (cancelled || settled) return
+        dispatchGate({ type: 'profile-error' })
+        // A permission error here usually means the auth token was
+        // not attached/refreshed yet — force a refresh before the
+        // next attempt so the retry carries a valid token.
+        try {
+          await userRef.current?.getIdToken(true)
+        } catch {
+          // Offline: the retry below still runs when back online.
+        }
+        if (cancelled || settled) return
+        confirmTimer = setTimeout(
+          () => void confirmFromServer(),
+          gateRetryDelayMs(confirmAttempt),
+        )
+        confirmAttempt += 1
+      }
+    }
+    void confirmFromServer()
+
     return () => {
       cancelled = true
-      clearTimer(retryTimer)
-      clearTimer(missingTimer)
-      clearTimer(cacheTimer)
+      if (retryTimer) clearTimeout(retryTimer)
+      if (confirmTimer) clearTimeout(confirmTimer)
       unsubscribe?.()
     }
-  }, [authResolved, uid])
+  }, [authResolved, uid, isAnonymousUser])
 
   /** Manual re-check from the denied screen (fresh SERVER read). */
   const checkAgain = useCallback(async () => {
