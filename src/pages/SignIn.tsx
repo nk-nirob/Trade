@@ -39,6 +39,7 @@ export default function SignIn({
       await signIn(email, password)
       onSuccess()
     } catch (err) {
+      console.error('[nk-trader] sign-in failed:', err)
       setError(friendlyAuthError(err))
     } finally {
       setLoading(false)

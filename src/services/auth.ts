@@ -82,8 +82,16 @@ export function friendlyAuthError(err: unknown): string {
       return 'Network error — check your connection and try again.'
     case 'auth/operation-not-allowed':
       return 'This sign-in method is not enabled yet. Enable it in the Firebase console (Authentication → Sign-in method → Email/Password and Anonymous).'
+    case 'permission-denied':
+    case 'firestore/permission-denied':
+      // Firestore refused the profile write (e.g. security rules not
+      // published yet). The Auth account itself may already exist,
+      // so signing in is the recovery path once rules are fixed.
+      return 'Account setup was blocked by permissions. If you just signed up, try signing in with the same email and password — otherwise please try again in a few minutes.'
     default:
-      return err instanceof Error && err.message ? err.message : 'Something went wrong. Try again.'
+      // Never show a raw Firebase message to the user; the caller
+      // logs the real error to the console for debugging.
+      return 'Something went wrong. Try again.'
   }
 }
 

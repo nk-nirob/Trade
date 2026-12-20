@@ -8,13 +8,16 @@ rules_version = '2';
 //    where an admin is explicitly allowed below.
 //  - The profile's `role` can never be changed by its owner, and an
 //    admin can never change their OWN role (so the last admin cannot
-//    lock everyone out). `demoBalanceUsd` (the starting grant recorded
-//    at signup) can never be changed by any client; live balance
-//    changes go through an admin balance adjustment (see
+//    lock everyone out). `demoBalanceUsd` (the $10,000 demo starting
+//    grant recorded at signup — every account, registered or guest,
+//    starts at $10,000 demo) is pinned to 10000 at creation and can
+//    never be changed by any client afterwards, except the
+//    guest -> registered upgrade rewriting the same 10000; live
+//    balance changes go through an admin balance adjustment (see
 //    `src/services/admin.ts`), which writes the live state in
 //    `demoAccount/state` plus an `adminAudit` record. `realBalanceUsd`
-//    (default $0, never used for trading) can only be changed by an
-//    admin through `adjustRealBalance` — never by the profile owner.
+//    (default $0, credited only by approved deposits) can only be
+//    changed by an admin — never by the profile owner.
 //  - Admin checks are defense in depth: the admin service checks the
 //    caller's role in code, and these rules enforce it server-side.
 //
@@ -26,12 +29,16 @@ rules_version = '2';
 //   3. NIrob signs in with that same email/password and opens the
 //      Admin Panel. From then on, admins grant/revoke roles in-panel.
 //
-// Profile shapes (owner-only create):
+// Profile shapes (owner-only create, exact key sets):
 //   Registered: {uid, displayName, email, createdAt,
-//                demoBalanceUsd: 0, role: 'user'}
+//                demoBalanceUsd: 10000, realBalanceUsd: 0,
+//                role: 'user', isAnonymous: false}
 //   Anonymous:  {uid, displayName, email, createdAt,
-//                demoBalanceUsd: 10000, role: 'user', isAnonymous: true}
-//   (Anonymous profiles are created only by an anonymous Auth user.)
+//                demoBalanceUsd: 10000, realBalanceUsd: 0,
+//                role: 'user', isAnonymous: true}
+//   (Anonymous profiles are created only by an anonymous Auth user.
+//   A guest who links an email/password upgrades the same document
+//   in place — see validGuestUpgradeUpdate.)
 //
 // Collections:
 //  users/{uid}                   — profile (+ lastSeen / isOnline, realBalanceUsd)
@@ -81,38 +88,84 @@ service cloud.firestore {
 
     // ---- Profiles -------------------------------------------------
 
-    // Registered signup shape: the owner's uid, role 'user', and the
-    // $0 starting grant (registered users get no dollars until a
-    // deposit; see the Phase 2 balance rules).
+    // Registered signup shape: the owner's uid, role 'user', the
+    // $10,000 demo starting grant (every account starts at $10,000
+    // demo since 2026-12-13), real balance $0 (approved deposits
+    // only), isAnonymous absent or false. Exact key set — nothing
+    // else may be smuggled into a profile at creation. (This must
+    // match the payload ensureUserProfile writes in
+    // src/services/auth.ts; a mismatch here breaks sign-up with
+    // "Missing or insufficient permissions".)
     function validRegisteredProfile(uid) {
       let d = request.resource.data;
       return d.uid == uid
         && d.role == 'user'
-        && d.demoBalanceUsd == 0
-        && !d.keys().hasAny(['isAnonymous'])
-        && d.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'demoBalanceUsd', 'role']);
+        && d.demoBalanceUsd == 10000
+        && (!d.keys().hasAny(['isAnonymous']) || d.isAnonymous == false)
+        && (!d.keys().hasAny(['realBalanceUsd']) || d.realBalanceUsd == 0)
+        && d.displayName is string
+        && d.displayName.size() <= 80
+        && d.email is string
+        && d.email.size() <= 254
+        && d.createdAt is timestamp
+        && d.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'demoBalanceUsd', 'role'])
+        && d.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt',
+            'demoBalanceUsd', 'realBalanceUsd', 'role', 'isAnonymous']);
     }
 
     // Anonymous (temporary demo) profile shape: $10,000 demo balance,
-    // `isAnonymous: true`, created only by an anonymous Auth user.
+    // real balance $0, `isAnonymous: true`, created only by an
+    // anonymous Auth user. Exact key set, as above.
     function validAnonymousProfile(uid) {
       let d = request.resource.data;
       return d.uid == uid
         && d.role == 'user'
         && d.demoBalanceUsd == 10000
+        && (!d.keys().hasAny(['realBalanceUsd']) || d.realBalanceUsd == 0)
         && d.isAnonymous == true
         && request.auth.token.firebase.sign_in_provider == 'anonymous'
-        && d.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'demoBalanceUsd', 'role', 'isAnonymous']);
+        && d.displayName is string
+        && d.displayName.size() <= 80
+        && d.email is string
+        && d.email.size() <= 254
+        && d.createdAt is timestamp
+        && d.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'demoBalanceUsd', 'role', 'isAnonymous'])
+        && d.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt',
+            'demoBalanceUsd', 'realBalanceUsd', 'role', 'isAnonymous']);
     }
 
     // An owner update may change displayName, email, lastSeen and
     // isOnline only — never uid, role, demoBalanceUsd, createdAt or
-    // isAnonymous. (Presence heartbeats write lastSeen/isOnline.)
+    // isAnonymous. (Presence heartbeats write lastSeen/isOnline.
+    // The one exception is the guest upgrade below.)
     function validOwnerProfileUpdate() {
       let d = request.resource.data;
       return d.diff(resource.data).changedKeys().hasOnly(['displayName', 'email', 'lastSeen', 'isOnline'])
         && (!d.keys().hasAny(['isOnline']) || d.isOnline is bool)
         && (!d.keys().hasAny(['lastSeen']) || d.lastSeen is timestamp);
+    }
+
+    // Guest -> registered upgrade: an anonymous guest who links an
+    // email/password credential keeps the same uid, and
+    // ensureUserProfile converts the profile in place. Only
+    // displayName/email/demoBalanceUsd/isAnonymous may change,
+    // isAnonymous must flip true -> false, and the demo grant stays
+    // pinned at $10,000. Role, realBalanceUsd, uid and createdAt can
+    // never change here (changedKeys restriction). Without this
+    // exception, sign-up from a guest session always fails with
+    // "Missing or insufficient permissions" AFTER the Auth account
+    // has already been linked.
+    function validGuestUpgradeUpdate() {
+      let d = request.resource.data;
+      return resource.data.isAnonymous == true
+        && d.isAnonymous == false
+        && d.demoBalanceUsd == 10000
+        && d.displayName is string
+        && d.displayName.size() <= 80
+        && d.email is string
+        && d.email.size() <= 254
+        && d.diff(resource.data).changedKeys()
+          .hasOnly(['displayName', 'email', 'demoBalanceUsd', 'isAnonymous']);
     }
 
     // An admin role change: only the `role` field may change, to
@@ -458,9 +511,10 @@ service cloud.firestore {
       // Owners read their own profile; admins read all profiles (user list).
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid) && (validRegisteredProfile(uid) || validAnonymousProfile(uid));
-      // Owner edits (incl. presence) OR an admin role change OR an
-      // admin real-balance change — never more than one of these.
-      allow update: if (isOwner(uid) && validOwnerProfileUpdate())
+      // Owner edits (incl. presence), the guest -> registered
+      // upgrade, an admin role change, or an admin real-balance
+      // change — never more than one of these.
+      allow update: if (isOwner(uid) && (validOwnerProfileUpdate() || validGuestUpgradeUpdate()))
         || (isAdmin() && validAdminRoleUpdate(uid))
         || (isAdmin() && validAdminRealBalanceUpdate());
       allow delete: if false;

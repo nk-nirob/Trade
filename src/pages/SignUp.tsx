@@ -54,6 +54,7 @@ export default function SignUp({
       await signUp(email, password, displayName)
       onSuccess()
     } catch (err) {
+      console.error('[nk-trader] sign-up failed:', err)
       setError(friendlyAuthError(err))
     } finally {
       setLoading(false)
