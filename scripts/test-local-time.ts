@@ -4,19 +4,18 @@
  *   TZ=Asia/Dhaka npm run test:local-time
  *   (or: TZ=Asia/Dhaka node scripts/test-local-time.ts)
  *
- * Proves the literal 30-second expiry rule against the 1-minute local
- * candle (the Local-time trade plan) at its three boundary cases, and
- * that the chart axis tick formatter shows LOCAL (Dhaka) time, not UTC.
+ * Proves local-time expiry on every chart timeframe: the cutoff is
+ * min(30 seconds, half the candle), preserving the 1m boundary cases
+ * exactly while generalising to 5s, 30s, 5m, 1h and 1d candles. Also
+ * proves the chart axis tick formatter shows LOCAL (Dhaka) time.
  *
  * Boundary cases (Asia/Dhaka, 1m candle):
  *   placed at 14:25:20 (40s left) → ends 14:26:00 (current close)
  *   placed at 14:25:30 (exactly 30s left) → ends 14:26:00
  *   placed at 14:25:31 (29s left) → ends 14:27:00 (next close)
  *
- * Plus the call-site regression: the Trade page must plan with the
- * 60s candle bucket, NOT with the user's arbitrary trade duration
- * (e.g. 19s) — with 19s all three cases above land on wrong,
- * non-boundary expiries (14:25:46 / 14:26:05 / 14:26:05).
+ * The Trade page plans with the selected chart timeframe, never the
+ * user's separate duration-mode duration.
  *
  * No test runner dependency — plain node (type stripping) + process.exitCode.
  * Times are built from UTC so the file is exact, but the assertions only
@@ -24,10 +23,14 @@
  */
 import { TickMarkType, type UTCTimestamp } from 'lightweight-charts'
 import {
+  formatLocalExpiry,
   formatLocalTickMark,
   formatMinuteMark,
+  localTradeCutoffMs,
+  nextCandleCloseMarks,
   planLocalTrade,
   plannedExpiryMinuteMs,
+  plannedExpiryMs,
 } from '../src/services/localTime.ts'
 
 let failures = 0
@@ -92,24 +95,91 @@ const expiryLabel = (ms: number): string => {
   )
 }
 
-// ------------------------------------------- call-site regression (19s duration)
+// -------------------------------------- all-timeframe cutoff generalisation
 {
-  // The old call site passed the user's trade duration (default 19s) as
-  // the bucket. All three cases land on wrong, non-boundary expiries —
-  // this is the bug the fix removes by planning with 60s instead.
-  const wrong = [20, 30, 31].map((s) => expiryLabel(planLocalTrade(at(s), 19).expiresAtMs))
+  // Dhaka wall-clock helper (UTC+6): atDhaka(14, 25, 20, 500).
+  const atDhaka = (h: number, m: number, sec: number, ms = 0): number =>
+    Date.UTC(2026, 11, 13, h - 6, m, sec, ms)
+  const label = (ms: number): string => {
+    const d = new Date(ms)
+    return `${String(d.getDate()).padStart(2, '0')} ${expiryLabel(ms)}`
+  }
+
+  assert(localTradeCutoffMs(5) === 2_500, '5s candle cutoff is 2.5s')
+  assert(localTradeCutoffMs(30) === 15_000, '30s candle cutoff is 15s')
+  assert(localTradeCutoffMs(60) === 30_000, '1m candle cutoff is literal 30s')
+  assert(localTradeCutoffMs(300) === 30_000, '5m candle cutoff is capped at 30s')
+  assert(localTradeCutoffMs(86400) === 30_000, '1d candle cutoff is capped at 30s')
+
+  const cases: Array<{
+    timeframe: number
+    placed: number
+    expected: string
+    note: string
+  }> = [
+    // 5s: cutoff 2.5s.
+    { timeframe: 5, placed: atDhaka(14, 25, 20), expected: '13 14:25:25', note: '5s full candle left' },
+    { timeframe: 5, placed: atDhaka(14, 25, 22, 500), expected: '13 14:25:25', note: '5s exactly 2.5s left' },
+    { timeframe: 5, placed: atDhaka(14, 25, 22, 501), expected: '13 14:25:30', note: '5s inside 2.5s cutoff' },
+    // 30s: cutoff 15s.
+    { timeframe: 30, placed: atDhaka(14, 25, 10), expected: '13 14:25:30', note: '30s 20s left' },
+    { timeframe: 30, placed: atDhaka(14, 25, 15), expected: '13 14:25:30', note: '30s exactly 15s left' },
+    { timeframe: 30, placed: atDhaka(14, 25, 15, 1), expected: '13 14:26:00', note: '30s inside 15s cutoff' },
+    // 5m: cutoff capped at 30s.
+    { timeframe: 300, placed: atDhaka(14, 24, 20), expected: '13 14:25:00', note: '5m 40s left' },
+    { timeframe: 300, placed: atDhaka(14, 24, 30), expected: '13 14:25:00', note: '5m exactly 30s left' },
+    { timeframe: 300, placed: atDhaka(14, 24, 30, 1), expected: '13 14:30:00', note: '5m inside 30s cutoff' },
+    // 1h: cutoff capped at 30s.
+    { timeframe: 3600, placed: atDhaka(14, 59, 20), expected: '13 15:00:00', note: '1h 40s left' },
+    { timeframe: 3600, placed: atDhaka(14, 59, 30), expected: '13 15:00:00', note: '1h exactly 30s left' },
+    { timeframe: 3600, placed: atDhaka(14, 59, 30, 1), expected: '13 16:00:00', note: '1h inside 30s cutoff' },
+    // 1d: local-midnight close, cutoff capped at 30s.
+    { timeframe: 86400, placed: atDhaka(23, 59, 20), expected: '14 00:00:00', note: '1d 40s left' },
+    { timeframe: 86400, placed: atDhaka(23, 59, 30), expected: '14 00:00:00', note: '1d exactly 30s left' },
+    { timeframe: 86400, placed: atDhaka(23, 59, 30, 1), expected: '15 00:00:00', note: '1d inside 30s cutoff' },
+  ]
+  for (const c of cases) {
+    const plan = planLocalTrade(c.placed, c.timeframe)
+    assert(
+      label(plan.expiresAtMs) === c.expected,
+      `${c.note}: expires ${c.expected} (got ${label(plan.expiresAtMs)})`,
+    )
+    assert(
+      plannedExpiryMs(c.placed, c.timeframe) === plan.expiresAtMs,
+      `${c.note}: plannedExpiryMs matches the trade plan`,
+    )
+    assert(plan.entryAtMs === c.placed && plan.deferred === false, `${c.note}: entry immediate`)
+  }
+
+  // Arrow-list marks are upcoming closes of the selected timeframe.
   assert(
-    wrong.join(',') === '14:25:46,14:26:05,14:26:05',
-    `19s bucket gives wrong expiries 14:25:46 / 14:26:05 / 14:26:05 (got ${wrong.join(' / ')})`,
+    nextCandleCloseMarks(atDhaka(14, 25, 22), 5, 3).map(label).join(',') ===
+      '13 14:25:25,13 14:25:30,13 14:25:35',
+    '5s arrow list shows upcoming 5s closes',
   )
-  const fixed = [20, 30, 31].map((s) => expiryLabel(planLocalTrade(at(s), 60).expiresAtMs))
   assert(
-    fixed.join(',') === '14:26:00,14:26:00,14:27:00',
-    `60s bucket gives correct expiries 14:26:00 / 14:26:00 / 14:27:00 (got ${fixed.join(' / ')})`,
+    nextCandleCloseMarks(atDhaka(14, 24, 20), 300, 3).map(label).join(',') ===
+      '13 14:25:00,13 14:30:00,13 14:35:00',
+    '5m arrow list shows upcoming 5m closes',
   )
   assert(
-    plannedExpiryMinuteMs(at(31), 19) !== minuteMark(8, 27),
-    '19s bucket would highlight the wrong grid minute at 14:25:31',
+    nextCandleCloseMarks(atDhaka(14, 25, 20), 86400, 2).map(label).join(',') ===
+      '14 00:00:00,15 00:00:00',
+    '1d arrow list shows upcoming local midnights',
+  )
+
+  // Display precision follows the timeframe; long closes name the date.
+  assert(
+    formatLocalExpiry(atDhaka(14, 25, 25), 5, atDhaka(14, 25, 20)) === '14:25:25',
+    'sub-minute expiry shows seconds',
+  )
+  assert(
+    formatLocalExpiry(atDhaka(14, 30, 0), 300, atDhaka(14, 24, 20)) === '14:30',
+    'intraday expiry shows HH:MM',
+  )
+  assert(
+    formatLocalExpiry(atDhaka(24, 0, 0), 86400, atDhaka(14, 25, 20)) === '14 Dec 00:00',
+    '1d expiry shows date and midnight',
   )
 }
 

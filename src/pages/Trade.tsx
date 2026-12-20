@@ -17,11 +17,11 @@
  *   (1m starts/ends on the local minute, 5m on the 5-minute mark, 1h
  *   on the hour, 1d at local midnight) and the chart time axis shows
  *   local clock times while panning. A "Local time" switch under the
- *   Time selector opens a picker of upcoming local minute marks
- *   (HH:MM) — tapping one makes the trade end exactly at that local
- *   time. Otherwise expiry follows the literal 30-second rule:
- *   30 seconds or more left in the current candle → the trade ends
- *   at that candle's close; 29 seconds or less left → it ends at the
+ *   Time selector opens a picker of upcoming candle closes for the
+ *   selected chart timeframe — tapping one makes the trade end
+ *   exactly at that local time. Otherwise expiry follows the cutoff
+ *   rule (min(30s, half the candle)): cutoff or more left in the
+ *   running candle → that candle's close; inside the cutoff → the
  *   NEXT candle's close. Entry is always immediate, never deferred.
  *   With the switch off, trades enter immediately and expire exactly
  *   `durationSeconds` after placement, as before.
@@ -145,12 +145,12 @@ import {
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
 import {
   formatLocalChartTime,
+  formatLocalExpiry,
   formatLocalTickMark,
-  formatMinuteMark,
   localBucketStartMs,
-  nextMinuteMarks,
+  nextCandleCloseMarks,
   planLocalTrade,
-  plannedExpiryMinuteMs,
+  plannedExpiryMs,
   secondsToCandleCloseMs,
 } from '../services/localTime'
 import {
@@ -183,7 +183,7 @@ import {
   REGISTERED_STARTING_BALANCE_USD,
 } from '../services/WalletService'
 import type { AccountMode, BinaryOutcome, Direction, MarketEvent, OtcPair } from '../types'
-import { formatClock, formatUsd } from '../lib/format'
+import { formatClock, formatCountdown, formatDateTime, formatUsd } from '../lib/format'
 
 /**
  * Candles kept per timeframe (seeded + live ticks). 2000 gives a long
@@ -215,14 +215,11 @@ function readAccountMode(userId: string): AccountMode {
 }
 
 /**
- * Local-time trades always plan against the 1-minute local candle
- * (60s bucket), never against the user's arbitrary trade duration:
- * the literal 30-second rule is defined on the candle that is
- * closing, so planLocalTrade()/plannedExpiryMinuteMs() must be called
- * with 60 here. `durationSeconds` still drives non-local-mode expiry
- * and the stored trade duration.
+ * Local-time trades plan against the selected chart timeframe's
+ * local-clock candle (5s … 1d), never against the user's arbitrary
+ * duration-mode duration. `durationSeconds` still drives expiry only
+ * when Local time is OFF.
  */
-const LOCAL_CANDLE_SECONDS = 60
 
 /** Stable empty event list — the chart effect's dep when no pair is selected. */
 const EMPTY_MARKET_EVENTS: MarketEvent[] = []
@@ -288,17 +285,11 @@ function pushCandle(
   }
 }
 
-function formatCountdown(ms: number): string {
-  const total = Math.max(0, Math.ceil(ms / 1000))
-  const m = Math.floor(total / 60)
-  const s = total % 60
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
 /**
- * Candle-close chip width in px ("Candle closes 00:59" + clock icon),
- * used to clamp the chip inside the chart so it never slides under
- * the price axis or out of the container.
+ * Minimum candle-close chip width in px ("Candle closes 00:59" + clock
+ * icon), used to clamp the chip inside the chart so it never slides
+ * under the price axis or out of the container. Longer countdowns
+ * (12h/1d candles) pass a wider estimate to the position helper.
  */
 const CANDLE_CLOSE_CHIP_WIDTH_PX = 152
 
@@ -333,6 +324,7 @@ function candleCloseChipPosition(
   containerWidth: number | null,
   containerHeight: number | null,
   lastKnown: { current: { x: number; y: number } | null },
+  chipWidthPx: number = CANDLE_CLOSE_CHIP_WIDTH_PX,
 ): { left: number; top: number } | null {
   let x: number | null = null
   let y: number | null = null
@@ -360,7 +352,7 @@ function candleCloseChipPosition(
   const width = containerWidth ?? 0
   const height = containerHeight ?? 0
   // Live candle panned off-screen (x null): right edge, same price line.
-  const rightEdgeLeft = Math.max(2, width - CANDLE_CLOSE_CHIP_WIDTH_PX - 6)
+  const rightEdgeLeft = Math.max(2, width - chipWidthPx - 6)
   const left = x === null ? rightEdgeLeft : Math.max(2, Math.min(x + 10, rightEdgeLeft))
   // Half the chip height (~13px) from the top/bottom so the price line
   // can never clip it when it sits near the chart edge.
@@ -851,19 +843,18 @@ export default function Trade({
    *   and expire exactly `durationSeconds` after placement.
    * - ON (default on open, NIrob 2026-12-20): the Time duration box
    *   AND the duration chips row hide, and
-   *   a Quotex-style Time box shows instead — the current local time
-   *   as HH:MM (the auto-selected local time) with a dropdown arrow
-   *   that opens the full list of future minute marks; the list stays
+   *   a Quotex-style Time box shows instead — the auto-selected
+   *   local expiry for the selected chart timeframe, with a dropdown
+   *   arrow that opens the list of upcoming candle closes; the list stays
    *   hidden until the arrow is tapped. Tapping a time in the list
    *   makes the trade end exactly at that local time, for the next
-   *   trade only. When ON and no minute mark is picked, expiry follows
-   *   the literal 30-second rule (see planLocalTrade): entry is always
-   *   immediate, expiry is the current candle's close when 30 seconds
-   *   or more remain in it, otherwise the next candle's close. The
-   *   Time box follows the clock by itself (autoHighlightMs,
-   *   recomputed on the 500ms tick), so the user taps once and the
-   *   shown time keeps moving — 14:25 → 14:26 → 14:27 … — without
-   *   tapping again.
+   *   trade only. When ON and no close is picked, expiry follows the
+   *   selected timeframe candle (see planLocalTrade): entry is always
+   *   immediate, expiry is the current candle's close while at least
+   *   the cutoff remains, otherwise the next candle's close. The
+   *   Time box follows the clock and timeframe by itself
+   *   (autoHighlightMs, recomputed on the 500ms tick), so the shown
+   *   expiry keeps advancing without tapping again.
    */
   const [localTimeEnabled, setLocalTimeEnabled] = useState(() => {
     try {
@@ -877,9 +868,9 @@ export default function Trade({
       return true
     }
   })
-  /** Exact local expiry (ms epoch) picked from the minute-mark list. */
+  /** Exact local expiry (ms epoch) picked from the candle-close list. */
   const [selectedExpiryMs, setSelectedExpiryMs] = useState<number | null>(null)
-  /** Whether the Local time list (future minute marks) is open — it only
+  /** Whether the Local time list (future candle closes) is open — it only
       opens when the arrow on the Local time box is tapped, never on its own. */
   const [localTimesOpen, setLocalTimesOpen] = useState(false)
   /** Whether the duration chips row is open — the arrow on the Time
@@ -1176,8 +1167,8 @@ export default function Trade({
   }
 
   const expiryClock = (createdAt: number, expiresAt?: number, durationSeconds?: number): string => {
-    if (expiresAt !== undefined) return formatClock(expiresAt)
-    if (durationSeconds !== undefined) return formatClock(createdAt + durationSeconds * 1000)
+    if (expiresAt !== undefined) return formatDateTime(expiresAt)
+    if (durationSeconds !== undefined) return formatDateTime(createdAt + durationSeconds * 1000)
     return '—'
   }
 
@@ -2883,13 +2874,12 @@ export default function Trade({
       return
     }
     // Local time ON: plan the trade against the local clock now (at
-    // execution time). A minute mark tapped in the Local time picker
+    // execution time). A candle close tapped in the Local time picker
     // wins: the trade ends exactly at that local time. Otherwise
-    // planLocalTrade() applies the literal 30-second rule against the
-    // 1-minute local candle (LOCAL_CANDLE_SECONDS, not the user's
-    // trade duration) — entry is always immediate, expiry is this
-    // candle's close when 30s or more remain in it, otherwise the
-    // next candle's close.
+    // planLocalTrade() applies the cutoff rule against the selected
+    // chart timeframe's candle — entry is always immediate, expiry is
+    // this candle's close while at least the cutoff remains, otherwise
+    // the next candle's close.
     const nowMs = Date.now()
     let entryAtMs: number | undefined
     let expiresAtMs: number | undefined
@@ -2898,7 +2888,7 @@ export default function Trade({
         entryAtMs = nowMs
         expiresAtMs = selectedExpiryMs
       } else {
-        const localPlan = planLocalTrade(nowMs, LOCAL_CANDLE_SECONDS)
+        const localPlan = planLocalTrade(nowMs, timeframeRef.current)
         entryAtMs = localPlan.entryAtMs
         expiresAtMs = localPlan.expiresAtMs
       }
@@ -2915,7 +2905,7 @@ export default function Trade({
         expiresAtMs,
         accountMode,
       })
-      // The picked minute mark was for this one trade — clear it so
+      // The picked candle close was for this one trade — clear it so
       // the next trade plans from the clock again, and close the
       // Local time list so the Time box goes back to showing the
       // auto-selected local time by itself. Local time is still ON.
@@ -2952,7 +2942,7 @@ export default function Trade({
     await executeTrade(direction)
   }
 
-  // A picked minute mark is for one trade only: drop it once its time
+  // A picked candle close is for one trade only: drop it once its time
   // has passed so the picker always shows (and the preview uses)
   // future local times.
   useEffect(() => {
@@ -3005,23 +2995,33 @@ export default function Trade({
   const openPositions = snapshot?.openPositions ?? []
   const history = snapshot?.history ?? []
   /**
-   * The Local time grid minute that is highlighted right now — the
-   * minute a trade placed right now would end at, recomputed from
-   * the 500ms clock. The user taps a minute ONCE — after that they
-   * never need to tap again: while a picked minute is still in the
-   * future it stays highlighted; otherwise the highlight follows
-   * the clock by itself via plannedExpiryMinuteMs (30 seconds or more
-   * left in the candle → current candle's close, 29 seconds or less
-   * left → next candle's close), so it moves on its own — e.g.
-   * 14:25 → 14:26 → 14:27 — and never stays stuck on a minute that
-   * already passed. The "Ends at HH:MM" lines show this same minute.
+   * The Local time grid close that is highlighted right now — the
+   * exact expiry a trade placed right now would get, recomputed from
+   * the 500ms clock. The user never needs to tap: while a picked
+   * close is still in the future it stays highlighted; otherwise the
+   * highlight follows the clock and selected timeframe by itself via
+   * plannedExpiryMs, so it moves on its own and never stays stuck on
+   * a close that already passed. The "Ends at" lines show this same
+   * exact expiry.
    */
   const autoHighlightMs =
     localTimeEnabled && selectedExpiryMs !== null && selectedExpiryMs > now
       ? selectedExpiryMs
       : localTimeEnabled
-        ? plannedExpiryMinuteMs(now, LOCAL_CANDLE_SECONDS)
+        ? plannedExpiryMs(now, timeframeSeconds)
         : null
+
+  /**
+   * Change chart timeframe. In Local time mode this immediately
+   * re-plans the auto-selected expiry against the new timeframe's
+   * candle (autoHighlightMs derives from timeframeSeconds); any
+   * manually picked close from the old timeframe is cleared so the
+   * Time box, arrow list and actual expiry all follow the new candle.
+   */
+  const applyTimeframe = (seconds: number) => {
+    setTimeframeSeconds(seconds)
+    setSelectedExpiryMs(null)
+  }
 
   /**
    * Set Local time mode and remember it in localStorage. There is no
@@ -3054,17 +3054,17 @@ export default function Trade({
   }
 
   /**
-   * Step the picked local time by one minute — the − / + buttons on
+   * Step the picked local time by one selected-timeframe candle — the − / + buttons on
    * the Local time box. Steps from the currently effective expiry
    * (the tapped pick, or the auto-selected time) and ignores a step
-   * that would land in the past, so the box can never show a minute
+   * that would land in the past, so the box can never show a close
    * that already passed.
    */
   const stepLocalTime = (dir: 1 | -1) => {
     const base =
       selectedExpiryMs !== null && selectedExpiryMs > now ? selectedExpiryMs : autoHighlightMs
     if (base === null) return
-    const next = base + dir * 60_000
+    const next = base + dir * timeframeSeconds * 1000
     if (next <= now) return
     setSelectedExpiryMs(next)
   }
@@ -3295,8 +3295,8 @@ export default function Trade({
   }
 
   /**
-   * Upcoming local minute marks (HH:MM) to pick an exact expiry time
-   * from — always the next 12 marks from the live clock, so the list
+   * Upcoming local candle closes for the selected timeframe, to pick
+   * an exact expiry from — always the next 12 closes, so the list
    * refreshes as local time passes. Shown only when Local time is ON
    * AND the arrow on the Local time box has opened it — the list is
    * hidden until the arrow is tapped, and tapping the arrow again
@@ -3305,32 +3305,30 @@ export default function Trade({
    * and the Time box shows the tapped time; after that trade the
    * highlight goes back to following the clock by itself.
    *
-   * The highlighted minute is NOT only the tapped one: when nothing
+   * The highlighted close is NOT only the tapped one: when nothing
    * is picked, the highlight is autoHighlightMs — the planned expiry
-   * minute from the live clock — so it moves on its own (14:25 →
-   * 14:26 → 14:27 …) without any tap. The list always includes the
-   * highlighted minute so it stays visible: the current minute is
-   * prepended when a short duration expires inside it, and the list
-   * extends (up to 60 marks) when a long duration expires beyond
-   * the next 12 minutes. The X turns Local time off, which hides
+   * from the live clock — so it moves on its own without any tap. The
+   * list always includes the highlighted close so it stays visible,
+   * extending (up to 60 marks) for a manually stepped far-future pick.
+   * The X turns Local time off, which hides
    * this grid and brings the duration chips back.
    */
   const renderLocalTimes = () => {
     if (!localTimeEnabled || !localTimesOpen) return null
-    const marks = nextMinuteMarks(now, 12)
-    // Keep the highlighted minute visible in the grid.
+    const marks = nextCandleCloseMarks(now, timeframeSeconds, 12)
+    // Keep the highlighted close visible in the grid.
     if (
       autoHighlightMs !== null &&
-      autoHighlightMs >= localBucketStartMs(now, 60) &&
+      autoHighlightMs >= localBucketStartMs(now, timeframeSeconds) &&
       !marks.includes(autoHighlightMs)
     ) {
       if (autoHighlightMs < marks[0]) {
         marks.unshift(autoHighlightMs)
       } else {
-        let next = marks[marks.length - 1] + 60_000
+        let next = marks[marks.length - 1] + timeframeSeconds * 1000
         while (marks.length < 60 && next <= autoHighlightMs) {
           marks.push(next)
-          next += 60_000
+          next += timeframeSeconds * 1000
         }
       }
     }
@@ -3347,7 +3345,11 @@ export default function Trade({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="mt-2 grid grid-cols-4 gap-1.5" role="group" aria-label="Future local times">
+        <div
+          className={`mt-2 grid gap-1.5 ${timeframeSeconds >= 43200 ? 'grid-cols-3' : 'grid-cols-4'}`}
+          role="group"
+          aria-label="Future local times"
+        >
           {marks.map((mark) => (
             <button
               key={mark}
@@ -3363,7 +3365,7 @@ export default function Trade({
                   : 'bg-white/5 text-slate-200 hover:bg-white/10'
               }`}
             >
-              {formatMinuteMark(mark)}
+              {formatLocalExpiry(mark, timeframeSeconds, now)}
             </button>
           ))}
         </div>
@@ -3642,6 +3644,10 @@ export default function Trade({
    * Recomputed on every render (the live clock re-renders twice a
    * second, so the countdown ticks and the chip follows the candle).
    */
+  const candleCloseChipWidthPx = Math.max(
+    CANDLE_CLOSE_CHIP_WIDTH_PX,
+    `Candle closes ${formatCountdown(candleCloseMs)}`.length * 7 + 34,
+  )
   const mobileChipPos = candleCloseChipPosition(
     mobileChart,
     mobileSeriesRef.current,
@@ -3650,6 +3656,7 @@ export default function Trade({
     mobileChartContainerRef.current?.clientWidth ?? null,
     mobileChartContainerRef.current?.clientHeight ?? null,
     mobileChipPosRef,
+    candleCloseChipWidthPx,
   )
   const desktopChipPos = candleCloseChipPosition(
     chartRef.current,
@@ -3659,6 +3666,7 @@ export default function Trade({
     chartContainerRef.current?.clientWidth ?? null,
     chartContainerRef.current?.clientHeight ?? null,
     desktopChipPosRef,
+    candleCloseChipWidthPx,
   )
 
   /** Drawing shapes in screen coordinates, recomputed on every render like the trade marks. */
@@ -4050,7 +4058,7 @@ export default function Trade({
                     <button
                       key={t.seconds}
                       type="button"
-                      onClick={() => setTimeframeSeconds(t.seconds)}
+                      onClick={() => applyTimeframe(t.seconds)}
                       aria-pressed={timeframeSeconds === t.seconds}
                       className={`min-h-8 rounded-md px-1 py-1.5 text-xs font-bold ${
                         timeframeSeconds === t.seconds
@@ -4128,7 +4136,7 @@ export default function Trade({
                 label: localTimeEnabled ? 'Time' : 'Timer',
                 value: localTimeEnabled
                   ? autoHighlightMs !== null
-                    ? formatMinuteMark(autoHighlightMs)
+                    ? formatLocalExpiry(autoHighlightMs, timeframeSeconds, now)
                     : '—'
                   : formatDurationHms(durationSeconds),
                 onValueClick: localTimeEnabled
@@ -4165,12 +4173,12 @@ export default function Trade({
                 belowLeft:
                   selectedExpiryMs !== null && selectedExpiryMs > now ? (
                     <span className="min-w-0 flex-1 font-mono text-[11px] font-bold text-accent">
-                      Ends at {formatMinuteMark(selectedExpiryMs)}
+                      Ends at {formatLocalExpiry(selectedExpiryMs, timeframeSeconds, now)}
                     </span>
                   ) : (
                     autoHighlightMs !== null && (
                       <span className="min-w-0 flex-1 font-mono text-[11px] text-slate-400">
-                        Ends at {formatMinuteMark(autoHighlightMs)} local time
+                        Ends at {formatLocalExpiry(autoHighlightMs, timeframeSeconds, now)} local time
                       </span>
                     )
                   ),
@@ -4480,7 +4488,7 @@ export default function Trade({
                   <button
                     key={t.seconds}
                     type="button"
-                    onClick={() => setTimeframeSeconds(t.seconds)}
+                    onClick={() => applyTimeframe(t.seconds)}
                     aria-pressed={timeframeSeconds === t.seconds}
                     className={`min-h-8 rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors ${
                       timeframeSeconds === t.seconds
@@ -4733,10 +4741,10 @@ export default function Trade({
                                 {pos.entryPriceUsd.toFixed(pair?.decimals ?? 5)}
                               </span>{' '}
                               · Live <span className="font-mono text-slate-200">{live.toFixed(pair?.decimals ?? 5)}</span>{' '}
-                              · {formatUsd(pos.amountUsd)} · {pos.durationSeconds}s
+                              · {formatUsd(pos.amountUsd)} · {formatDurationHms(pos.durationSeconds ?? 0)}
                             </p>
                             <p className="mt-0.5 font-mono text-xs break-words text-slate-500">
-                              Placed {formatClock(pos.createdAt)} · Expires{' '}
+                              Placed {formatDateTime(pos.createdAt)} · Expires{' '}
                               {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
                             </p>
                           </div>
@@ -4798,8 +4806,9 @@ export default function Trade({
             {/* Time box — same shared twin control box as Investment:
                 label on top, value box in the middle with − / + on the
                 sides, SWITCH below the box. While Local time is ON the
-                duration box is replaced by the Local time box (current
-                local time as HH:MM with a dropdown arrow); the duration
+                duration box is replaced by the Local time box (the
+                selected timeframe's auto expiry, with a dropdown arrow);
+                the duration
                 box and chips row return when Local time is OFF. */}
             <div className="mt-4">
               {renderControlBox({
@@ -4807,7 +4816,7 @@ export default function Trade({
                 label: 'Time',
                 value: localTimeEnabled
                   ? autoHighlightMs !== null
-                    ? formatMinuteMark(autoHighlightMs)
+                    ? formatLocalExpiry(autoHighlightMs, timeframeSeconds, now)
                     : '—'
                   : formatDurationMmSs(durationSeconds),
                 onValueClick: localTimeEnabled
@@ -4853,7 +4862,7 @@ export default function Trade({
                 <p className="mt-2 text-xs text-slate-500">
                   Ends at{' '}
                   <span className="font-mono font-bold text-accent">
-                    {formatMinuteMark(selectedExpiryMs)}
+                    {formatLocalExpiry(selectedExpiryMs, timeframeSeconds, now)}
                   </span>{' '}
                   local time.
                 </p>
@@ -4865,7 +4874,7 @@ export default function Trade({
                   <p className="mt-1 text-xs text-slate-500">
                     Ends at{' '}
                     <span className="font-mono font-bold text-white">
-                      {formatMinuteMark(autoHighlightMs)}
+                      {formatLocalExpiry(autoHighlightMs, timeframeSeconds, now)}
                     </span>{' '}
                     local time.
                   </p>

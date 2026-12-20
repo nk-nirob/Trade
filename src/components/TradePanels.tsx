@@ -42,7 +42,7 @@ import {
 import PairBadges from './PairBadges'
 import DemoBalanceInlineEditor from './DemoBalanceInlineEditor'
 import type { AccountMode, OtcPair, TradeRecord } from '../types'
-import { formatClock, formatUsd } from '../lib/format'
+import { formatCountdown, formatDateTime, formatUsd } from '../lib/format'
 
 /** Small pill showing which account a trade was placed in — "Demo" (amber) or "Real" (green). */
 export function AccountModeTag({ mode }: { mode: AccountMode }) {
@@ -371,13 +371,6 @@ export function MobileMarketSheet({
 /* countdown/P&L must live here or that information would be lost.    */
 /* ------------------------------------------------------------------ */
 
-function formatCountdownMs(ms: number): string {
-  const total = Math.max(0, Math.ceil(ms / 1000))
-  const m = Math.floor(total / 60)
-  const s = total % 60
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
 /** Live countdown + projected P&L for an OPEN trade, or null when settled. */
 function openTradeLive(
   t: TradeRecord,
@@ -493,18 +486,18 @@ export function HistoryModal({
               </p>
               {live && (
                 <p className="mt-1 font-mono text-[11px] font-bold text-white">
-                  {formatCountdownMs(live.countdownMs)} left ·{' '}
+                  {formatCountdown(live.countdownMs)} left ·{' '}
                   <span className={live.tied ? 'text-slate-300' : live.winning ? 'text-up' : 'text-down'}>
                     {live.tied ? 'TIE' : live.winning ? 'WINNING' : 'LOSING'}
                   </span>
                 </p>
               )}
               <p className="mt-1 font-mono text-[11px] text-slate-500">
-                Placed {formatClock(t.createdAt)} · Expires{' '}
+                Placed {formatDateTime(t.createdAt)} · Expires{' '}
                 {t.expiresAt !== undefined
-                  ? formatClock(t.expiresAt)
+                  ? formatDateTime(t.expiresAt)
                   : t.durationSeconds !== undefined
-                    ? formatClock(t.createdAt + t.durationSeconds * 1000)
+                    ? formatDateTime(t.createdAt + t.durationSeconds * 1000)
                     : '—'}
               </p>
               <p className="mt-0.5 font-mono text-[11px] text-slate-500">
@@ -537,12 +530,12 @@ export function HistoryModal({
                 const live = openTradeLive(t, clockNow, livePrices)
                 return (
                 <tr key={t.id} className="border-b border-white/5 text-slate-300">
-                  <td className="py-2.5 pr-3 font-mono text-xs">{formatClock(t.createdAt)}</td>
+                  <td className="py-2.5 pr-3 font-mono text-xs">{formatDateTime(t.createdAt)}</td>
                   <td className="py-2.5 pr-3 font-mono text-xs">
                     {t.expiresAt !== undefined
-                      ? formatClock(t.expiresAt)
+                      ? formatDateTime(t.expiresAt)
                       : t.durationSeconds !== undefined
-                        ? formatClock(t.createdAt + t.durationSeconds * 1000)
+                        ? formatDateTime(t.createdAt + t.durationSeconds * 1000)
                         : '—'}
                   </td>
                   <td className="py-2.5 pr-3 font-semibold text-white">{t.symbol}</td>
@@ -574,7 +567,7 @@ export function HistoryModal({
                         </span>
                         {live && (
                           <span className="mt-1 block font-mono text-xs font-bold text-white">
-                            {formatCountdownMs(live.countdownMs)}
+                            {formatCountdown(live.countdownMs)}
                           </span>
                         )}
                       </>

@@ -43,6 +43,10 @@ export function localBucketStartMs(nowMs: number, bucketSeconds: number): number
 
 /** Start of the NEXT local-clock bucket after `nowMs`. */
 export function nextLocalBoundaryMs(nowMs: number, bucketSeconds: number): number {
+  if (bucketSeconds >= SECONDS_PER_DAY) {
+    const d = new Date(nowMs)
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime()
+  }
   return localBucketStartMs(nowMs, bucketSeconds) + bucketSeconds * MS_PER_SECOND
 }
 
@@ -52,12 +56,18 @@ export function secondsToCandleCloseMs(nowMs: number, timeframeSeconds: number):
 }
 
 /**
- * True when fewer than 30 seconds remain in the current local-clock
- * bucket — i.e. when a trade placed now would end at the NEXT candle's
- * close under the literal 30-second expiry rule (see planLocalTrade).
+ * Cutoff before a candle close for local-time expiry. Long candles use
+ * NIrob's literal 30-second cutoff; candles shorter than 1m use half
+ * their duration, so a 30s candle has a 15s cutoff and a 5s candle a
+ * 2.5s cutoff.
  */
-export function isLast30Seconds(nowMs: number, bucketSeconds: number): boolean {
-  return nextLocalBoundaryMs(nowMs, bucketSeconds) - nowMs < 30_000
+export function localTradeCutoffMs(durationSeconds: number): number {
+  return Math.min(30_000, Math.max(0, durationSeconds) * 500)
+}
+
+/** True when a trade placed now would roll to the next candle's close. */
+export function isWithinLocalTradeCutoff(nowMs: number, durationSeconds: number): boolean {
+  return nextLocalBoundaryMs(nowMs, durationSeconds) - nowMs < localTradeCutoffMs(durationSeconds)
 }
 
 export interface LocalTradePlan {
@@ -68,78 +78,121 @@ export interface LocalTradePlan {
   /**
    * True when entry is deferred to the next candle. Always false now:
    * entry is immediate; only the expiry moves to the next candle's
-   * close when 29 seconds or less remain in the current candle
-   * (see planLocalTrade). Kept in the shape so older callers keep
-   * compiling.
+   * close inside the cutoff (see planLocalTrade). Kept in the shape so
+   * older callers keep compiling.
    */
   deferred: boolean
   /** Milliseconds left in the current local-clock bucket. */
   remainingMs: number
+  /** Cutoff applied for this candle duration. */
+  cutoffMs: number
 }
 
 /**
- * Plan a fixed-time trade against the local clock.
+ * Plan a fixed-time trade against the selected chart timeframe's
+ * local-clock candle.
  *
- * Entry is ALWAYS immediate — the trade opens the moment it is placed,
- * never deferred. Only the expiry is aligned to the local clock, using
- * a literal 30-second rule on the time LEFT in the current candle:
- * - 30 seconds or MORE remain before the current candle closes →
- *   the trade ends at the CURRENT candle's close.
- * - 29 seconds or LESS remain → the trade ends at the NEXT candle's
- *   close.
+ * Entry is ALWAYS immediate. Expiry is the running candle's close
+ * while at least the cutoff remains, otherwise the NEXT candle's
+ * close. The cutoff is min(30 seconds, half the candle duration),
+ * preserving the established 1m rule exactly:
+ * - 14:25:20 (40s left) → 14:26:00
+ * - 14:25:30 (exactly 30s left) → 14:26:00
+ * - 14:25:31 (29s left) → 14:27:00
  *
- * Examples — 1m trade: placed at 14:25:20 (40s left) → ends 14:26:00;
- * placed at 14:25:30 (exactly 30s left) → ends 14:26:00; placed at
- * 14:25:31 (29s left) → ends 14:27:00.
- *
- * Note: for very short durations (5s/10s/15s) the remaining time is
- * always under 30s, so those trades always end at the next candle's
- * close — that is the intended behaviour of this rule, not a bug.
+ * The same rule therefore gives 5m/1h/1d trades a last-30-seconds
+ * rollover, a 30s candle a last-15-seconds rollover, and a 5s candle
+ * a last-2.5-seconds rollover.
  */
 export function planLocalTrade(nowMs: number, durationSeconds: number): LocalTradePlan {
-  const bucketStart = localBucketStartMs(nowMs, durationSeconds)
-  const bucketEnd = bucketStart + durationSeconds * MS_PER_SECOND
+  const bucketEnd = nextLocalBoundaryMs(nowMs, durationSeconds)
   const remainingMs = bucketEnd - nowMs
+  const cutoffMs = localTradeCutoffMs(durationSeconds)
   const expiresAtMs =
-    remainingMs >= 30_000
+    remainingMs >= cutoffMs
       ? bucketEnd
-      : bucketEnd + durationSeconds * MS_PER_SECOND
-  return { entryAtMs: nowMs, expiresAtMs, deferred: false, remainingMs }
+      : nextLocalBoundaryMs(bucketEnd, durationSeconds)
+  return { entryAtMs: nowMs, expiresAtMs, deferred: false, remainingMs, cutoffMs }
 }
 
 /**
- * Minute mark (HH:MM:00 epoch ms) of the expiry a trade placed at
- * `nowMs` would get under the literal 30-second rule — i.e. the grid
- * minute that the Local time picker should highlight when the user
- * has not tapped a minute themselves. Recomputed from the live clock,
- * so the highlight moves by itself as local time passes (1m trade:
- * at 14:25:20 → 14:26, at 14:25:30 → 14:26, at 14:25:31 → 14:27)
- * and never stays stuck on a minute that already passed.
+ * Exact expiry a trade placed at `nowMs` would get on the selected
+ * timeframe. Trade uses this same value for the Time box, highlight,
+ * "Ends at" line and actual placement, so they cannot drift apart.
+ */
+export function plannedExpiryMs(nowMs: number, durationSeconds: number): number {
+  return planLocalTrade(nowMs, durationSeconds).expiresAtMs
+}
+
+/**
+ * Backwards-compatible name for the planned local expiry. It returns
+ * the exact candle close (not a minute floor), which is identical for
+ * the historical 1m behaviour and correct for sub-minute timeframes.
  */
 export function plannedExpiryMinuteMs(nowMs: number, durationSeconds: number): number {
-  return localBucketStartMs(planLocalTrade(nowMs, durationSeconds).expiresAtMs, 60)
+  return plannedExpiryMs(nowMs, durationSeconds)
 }
 
 /**
- * The next `count` local-clock minute marks strictly after `nowMs`
- * (HH:MM boundaries), e.g. at 15:31 → 15:32, 15:33, … Used by the
- * "Local time" picker so the user can tap a future local time and
- * have the trade end exactly then.
+ * The next `count` candle-close marks strictly after `nowMs` for the
+ * selected timeframe. Used by the Local time picker; tapping one ends
+ * that one trade exactly at that close.
  */
-export function nextMinuteMarks(nowMs: number, count = 12): number[] {
+export function nextCandleCloseMarks(
+  nowMs: number,
+  durationSeconds: number,
+  count = 12,
+): number[] {
   const marks: number[] = []
-  let next = localBucketStartMs(nowMs, 60) + 60 * MS_PER_SECOND
+  let next = nextLocalBoundaryMs(nowMs, durationSeconds)
   while (marks.length < count) {
     marks.push(next)
-    next += 60 * MS_PER_SECOND
+    next = nextLocalBoundaryMs(next, durationSeconds)
   }
   return marks
+}
+
+/**
+ * The next `count` local-clock minute marks strictly after `nowMs`.
+ * Retained for callers that specifically need minute marks.
+ */
+export function nextMinuteMarks(nowMs: number, count = 12): number[] {
+  return nextCandleCloseMarks(nowMs, 60, count)
 }
 
 /** Format an epoch-ms time as a local HH:MM minute mark. */
 export function formatMinuteMark(ms: number): string {
   const d = new Date(ms)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/**
+ * Format a local-time expiry at the precision its timeframe needs:
+ * sub-minute candles show seconds, intraday candles show HH:MM, and a
+ * different local date is named explicitly (important for 12h/1d and
+ * manually picked future closes).
+ */
+export function formatLocalExpiry(
+  ms: number,
+  timeframeSeconds: number,
+  nowMs: number = Date.now(),
+): string {
+  const d = new Date(ms)
+  const now = new Date(nowMs)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const clock =
+    timeframeSeconds < 60
+      ? `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+      : `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  const differentDate =
+    d.getFullYear() !== now.getFullYear() ||
+    d.getMonth() !== now.getMonth() ||
+    d.getDate() !== now.getDate()
+  if (timeframeSeconds >= SECONDS_PER_DAY || differentDate) {
+    const date = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+    return `${date} ${clock}`
+  }
+  return clock
 }
 
 /**

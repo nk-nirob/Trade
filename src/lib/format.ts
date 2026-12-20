@@ -5,6 +5,34 @@ export function formatClock(ms: number): string {
   return new Date(ms).toLocaleTimeString('en-GB', { hour12: false })
 }
 
+/**
+ * Format an epoch-ms timestamp with its local date, e.g.
+ * "21 Dec 00:00:00". Used for placed/expiry times so long local-time
+ * trades (12h/1d or a manually picked future close) are unambiguous.
+ */
+export function formatDateTime(ms: number): string {
+  const d = new Date(ms)
+  const date = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  return `${date} ${formatClock(ms)}`
+}
+
+/**
+ * Format a countdown without letting minutes grow without bound:
+ * under an hour "MM:SS", under a day "H:MM:SS", otherwise
+ * "11d 23:59:59" for manually picked far-future local closes.
+ */
+export function formatCountdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000))
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  if (days > 0) return `${days}d ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
+  if (hours > 0) return `${hours}:${pad(minutes)}:${pad(seconds)}`
+  return `${pad(minutes)}:${pad(seconds)}`
+}
+
 export function formatUsd(value: number, decimals = 2): string {
   return value.toLocaleString('en-US', {
     style: 'currency',

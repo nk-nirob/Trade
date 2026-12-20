@@ -145,10 +145,15 @@ export class DemoTradingService implements TradingService {
     const error = validateTradeAmount(req.amountUsd, available, minTradeUsd, maxTradeUsd, mode)
     if (error) throw new Error(error)
     if (req.entryPriceUsd <= 0) throw new Error('Invalid entry price.')
+    // Duration mode is bounded by the duration picker. Local-time
+    // trades carry an explicit candle-close expiry instead, which may
+    // legitimately be shorter than 5s (5s candle) or longer than 12h
+    // (1d candle / manually picked future close).
     if (
-      !Number.isInteger(req.durationSeconds) ||
-      req.durationSeconds < MIN_TRADE_DURATION_SECONDS ||
-      req.durationSeconds > MAX_TRADE_DURATION_SECONDS
+      req.expiresAtMs === undefined &&
+      (!Number.isInteger(req.durationSeconds) ||
+        req.durationSeconds < MIN_TRADE_DURATION_SECONDS ||
+        req.durationSeconds > MAX_TRADE_DURATION_SECONDS)
     ) {
       throw new Error(
         `Invalid trade duration. Choose between ${formatDurationMmSs(MIN_TRADE_DURATION_SECONDS)} and ${formatDurationMmSs(MAX_TRADE_DURATION_SECONDS)}.`,
@@ -159,8 +164,9 @@ export class DemoTradingService implements TradingService {
     const now = Date.now()
     // Local-time trades may carry an explicit entry/expiry: entry is
     // immediate (entryAtMs = now) and expiry is a local-clock boundary
-    // chosen by planLocalTrade() — or an exact minute mark the user
-    // tapped in the Local time picker. `pendingEntry` only survives
+    // chosen by planLocalTrade() for the selected chart timeframe — or
+    // an exact candle close the user tapped in the Local time picker.
+    // `pendingEntry` only survives
     // for positions persisted by an older version that deferred entry;
     // activatePosition() still activates those when their entry candle
     // opens, replacing the placeholder `entryPriceUsd` with the live
@@ -169,6 +175,10 @@ export class DemoTradingService implements TradingService {
     const expiresAt = req.expiresAtMs ?? now + req.durationSeconds * 1000
     if (expiresAt <= now) throw new Error('Invalid trade expiry.')
     if (expiresAt <= entryAt) throw new Error('Invalid trade expiry.')
+    const actualDurationSeconds =
+      req.expiresAtMs === undefined
+        ? req.durationSeconds
+        : Math.max(1, Math.round((expiresAt - entryAt) / 1000))
     const pendingEntry = entryAt > now
     const position: Position = {
       id: `pos_${now}_${Math.random().toString(36).slice(2, 8)}`,
@@ -179,7 +189,7 @@ export class DemoTradingService implements TradingService {
       amountUsd: req.amountUsd,
       status: 'OPEN',
       createdAt: now,
-      durationSeconds: req.durationSeconds,
+      durationSeconds: actualDurationSeconds,
       expiresAt,
       payoutPercent: req.payoutPercent,
       entryAt,
@@ -198,7 +208,7 @@ export class DemoTradingService implements TradingService {
       status: 'OPEN',
       createdAt: position.createdAt,
       payoutPercent: req.payoutPercent,
-      durationSeconds: req.durationSeconds,
+      durationSeconds: actualDurationSeconds,
       expiresAt: position.expiresAt,
       entryAt,
       pendingEntry: pendingEntry || undefined,
