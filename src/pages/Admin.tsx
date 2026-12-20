@@ -420,7 +420,7 @@ export default function Admin({
       </section>
 
       <section className="mt-8">
-        <h2 className="text-lg font-bold text-white">Markets</h2>
+        <h2 className="text-lg font-bold text-white">Markets &amp; Auto Mode</h2>
         <p className="mt-1 text-sm text-slate-400">
           Add markets, edit payout and limits, enable/disable, and set Auto Mode.
         </p>
@@ -454,7 +454,8 @@ export default function Admin({
       <section className="mt-8">
         <h2 className="text-lg font-bold text-white">Candle control</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Schedule UP / DOWN moves or force a GAP for any market.
+          Auto Mode, running-candle UP / DOWN, scheduled moves and GAP for
+          any market.
         </p>
         <div className="mt-3">
           <CandleControls />

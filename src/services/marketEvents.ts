@@ -35,6 +35,7 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { Direction, MarketEvent } from '../types'
+import { buildCandleDirectiveEventId } from './marketControl'
 
 /** Firestore collection holding one market's candle-control events. */
 export function marketEventsCollection(marketId: string): string {
@@ -231,6 +232,48 @@ export async function gapMarketEvent(input: {
     executedAtMs: now,
     marketId: input.marketId,
     marketSymbol: input.marketSymbol,
+  })
+  return now
+}
+
+/**
+ * Admin: running-candle direction tap (UP candle / DOWN candle).
+ * Writes the instant move as an executed 'gap' event with a
+ * deterministic directive id encoding timeframe / candle close /
+ * margin (see marketControl), so the admin-client scheduler can arm
+ * the hold-until-close correction from history alone. No
+ * firestore.rules change: 'gap' + candleCloseMs are already allowed.
+ */
+export async function candleDirectionEvent(input: {
+  marketId: string
+  marketSymbol: string
+  direction: Direction
+  magnitudePct: number
+  timeframeSeconds: number
+  marginPct: number
+  candleCloseMs: number
+  actorUid: string
+}): Promise<number> {
+  const { db } = getFirebase()
+  const now = Date.now()
+  const eventId = buildCandleDirectiveEventId(
+    input.timeframeSeconds,
+    input.candleCloseMs,
+    input.marginPct,
+    now,
+  )
+  await setDoc(doc(db, marketEventsCollection(input.marketId), eventId), {
+    direction: input.direction,
+    magnitudePct: input.magnitudePct,
+    executeAtMs: now,
+    source: 'gap',
+    actorUid: input.actorUid,
+    status: 'executed',
+    createdAtMs: now,
+    executedAtMs: now,
+    marketId: input.marketId,
+    marketSymbol: input.marketSymbol,
+    candleCloseMs: input.candleCloseMs,
   })
   return now
 }

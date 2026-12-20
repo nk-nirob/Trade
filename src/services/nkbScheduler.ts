@@ -27,6 +27,11 @@
  * signed in anywhere) is enough. Scheduled-event claiming still runs
  * on every client as before.
  *
+ * RUNNING-CANDLE HOLD: admin taps UP candle / DOWN candle in the
+ * panel; the instant move is an executed event whose id encodes the
+ * directive, and this scheduler re-checks shortly before that
+ * candle closes, correcting drift back across the open.
+ *
  * LIMITATION (unchanged): this runs in the browser, not on a server.
  * True server-side execution needs Cloud Functions + the Blaze plan.
  * If no client is online, scheduled events fire late on the next
@@ -49,13 +54,23 @@ import { getFirebase } from '../config/firebase'
 import type { MarketEvent, OtcPair } from '../types'
 import { localBucketStartMs } from './localTime'
 import {
+  adjustedPriceAtMs,
+  buildCandleHoldEventId,
+  candleHoldWindowMs,
   decideAutoMode,
+  decideCandleHold,
+  latestCandleDirectives,
   marketIdOf,
   totalsExpiringAtClose,
+  type CandleDirective,
   type LiveTradeDoc,
   type MarketSettings,
 } from './marketControl'
-import { marketEventsCollection, parseMarketEvent } from './marketEvents'
+import {
+  marketEventsCollection,
+  parseMarketEvent,
+  subscribeMarketEvents,
+} from './marketEvents'
 import { subscribeMarketSettings } from './marketSettings'
 import { subscribeAllLiveTrades } from './liveTrades'
 
@@ -84,16 +99,24 @@ export function isEventDue(
 
 let started = false
 let sweepTimer: ReturnType<typeof setInterval> | null = null
+let candleHoldTimer: ReturnType<typeof setInterval> | null = null
 let settingsUnsub: (() => void) | null = null
 /** Pending events per market, from each market's snapshot. */
 const pendingByMarket = new Map<string, MarketEvent[]>()
 const pendingUnsubs = new Map<string, () => void>()
+/** ALL events per market (running-candle directives live in history). */
+const allEventsByMarket = new Map<string, MarketEvent[]>()
+const allEventUnsubs = new Map<string, () => void>()
+/** Directive event ids whose hold check already ran on this client. */
+const candleHoldHandled = new Set<string>()
+const candleHoldAttempts = new Map<string, number>()
 /** Event ids (marketId:eventId) with a claim in flight on this client. */
 const inFlight = new Set<string>()
 
 /* Auto Mode state (admin clients only). */
 let isAdminClient = false
 let adminCheckUid = ''
+let lastAdminCheckMs = 0
 let liveTradesCache: LiveTradeDoc[] = []
 let liveTradesUnsub: (() => void) | null = null
 let latestSettings: MarketSettings | null = null
@@ -185,6 +208,23 @@ function syncMarketListeners(markets: OtcPair[]): void {
       pendingByMarket.delete(marketId)
     }
   }
+  for (const [marketId, unsub] of [...allEventUnsubs]) {
+    if (!wanted.has(marketId)) {
+      unsub()
+      allEventUnsubs.delete(marketId)
+      allEventsByMarket.delete(marketId)
+    }
+  }
+  for (const marketId of wanted) {
+    if (!allEventUnsubs.has(marketId)) {
+      allEventUnsubs.set(
+        marketId,
+        subscribeMarketEvents(marketId, (events) => {
+          allEventsByMarket.set(marketId, events)
+        }),
+      )
+    }
+  }
   for (const marketId of wanted) {
     if (pendingUnsubs.has(marketId)) continue
     try {
@@ -227,8 +267,13 @@ function syncMarketListeners(markets: OtcPair[]): void {
  */
 async function refreshAdminClient(): Promise<void> {
   const uid = clientUid()
-  if (!uid || uid === adminCheckUid) return
+  if (!uid) return
+  // Re-check periodically so a role granted while the page is open
+  // (NIrob's bootstrap flow) activates Auto Mode / candle holds
+  // without a reload.
+  if (uid === adminCheckUid && Date.now() - lastAdminCheckMs < 30_000) return
   adminCheckUid = uid
+  lastAdminCheckMs = Date.now()
   try {
     const { db } = getFirebase()
     const snap = await getDoc(doc(db, 'users', uid))
@@ -337,6 +382,92 @@ function sweepAutoMode(): void {
   }
 }
 
+
+/** Write one running-candle hold correction (deterministic id). */
+async function fireCandleHoldEvent(input: {
+  market: OtcPair
+  directive: CandleDirective
+  magnitudePct: number
+}): Promise<void> {
+  const db = getFirestore()
+  const { directive } = input
+  const ref = doc(
+    db,
+    marketEventsCollection(directive.marketId),
+    buildCandleHoldEventId(
+      directive.timeframeSeconds,
+      directive.candleCloseMs,
+      directive.createdAtMs,
+    ),
+  )
+  const now = Date.now()
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref)
+    if (snap.exists()) return // another admin client already corrected
+    tx.set(ref, {
+      direction: directive.direction,
+      magnitudePct: input.magnitudePct,
+      executeAtMs: now,
+      source: 'gap',
+      actorUid: clientUid(),
+      status: 'executed',
+      createdAtMs: now,
+      executedAtMs: now,
+      marketId: directive.marketId,
+      marketSymbol: input.market.symbol,
+      candleCloseMs: directive.candleCloseMs,
+    })
+  })
+}
+
+/**
+ * Running-candle hold check (admin clients only, fast sweep): inside
+ * the pre-close window of a candle NIrob directed UP/DOWN, if price
+ * drifted back across that candle's open (or inside the margin),
+ * fire a corrective move so the candle still closes the chosen
+ * colour. Needs an admin client online near the close — only admins
+ * may create candle events.
+ */
+function sweepCandleHolds(): void {
+  if (!isAdminClient) return
+  const now = Date.now()
+  for (const market of latestMarkets) {
+    const marketId = marketIdOf(market)
+    const events = allEventsByMarket.get(marketId) ?? []
+    if (events.length === 0) continue
+    for (const directive of latestCandleDirectives(events, marketId, now)) {
+      if (candleHoldHandled.has(directive.eventId)) continue
+      const msToClose = directive.candleCloseMs - now
+      const window = candleHoldWindowMs(directive.timeframeSeconds)
+      if (msToClose > window.startMs || msToClose < window.endMs) continue
+      candleHoldHandled.add(directive.eventId)
+      const bucketStartMs =
+        directive.candleCloseMs - directive.timeframeSeconds * 1000
+      const openPrice = adjustedPriceAtMs(market.symbol, market.basePrice, events, bucketStartMs)
+      const currentPrice = adjustedPriceAtMs(market.symbol, market.basePrice, events, now)
+      const move = decideCandleHold(
+        directive.direction,
+        openPrice,
+        currentPrice,
+        directive.marginPct,
+      )
+      if (move === null) continue // direction already holds at the margin
+      void fireCandleHoldEvent({ market, directive, magnitudePct: move.magnitudePct }).catch(
+        () => {
+          // Transient failure: allow a few retries inside the window.
+          const attempts = (candleHoldAttempts.get(directive.eventId) ?? 0) + 1
+          candleHoldAttempts.set(directive.eventId, attempts)
+          if (attempts < 5) candleHoldHandled.delete(directive.eventId)
+        },
+      )
+    }
+  }
+  if (candleHoldHandled.size > 200) {
+    candleHoldHandled.clear()
+    candleHoldAttempts.clear()
+  }
+}
+
 /**
  * Start the in-app scheduler. Safe to call repeatedly — the second
  * call is a no-op until `stopNkbScheduler()` runs. Never throws.
@@ -356,6 +487,8 @@ export function startNkbScheduler(): void {
       void refreshAdminClient()
       sweepAutoMode()
     }, NKB_SCHEDULER_SWEEP_MS)
+    // Fast sweep so short-candle (5s/10s) hold windows are never missed.
+    candleHoldTimer = setInterval(sweepCandleHolds, 200)
   } catch {
     // Scheduler failures must never break the app.
   }
@@ -367,6 +500,10 @@ export function stopNkbScheduler(): void {
     clearInterval(sweepTimer)
     sweepTimer = null
   }
+  if (candleHoldTimer !== null) {
+    clearInterval(candleHoldTimer)
+    candleHoldTimer = null
+  }
   if (settingsUnsub !== null) {
     settingsUnsub()
     settingsUnsub = null
@@ -374,6 +511,11 @@ export function stopNkbScheduler(): void {
   for (const unsub of pendingUnsubs.values()) unsub()
   pendingUnsubs.clear()
   pendingByMarket.clear()
+  for (const unsub of allEventUnsubs.values()) unsub()
+  allEventUnsubs.clear()
+  allEventsByMarket.clear()
+  candleHoldHandled.clear()
+  candleHoldAttempts.clear()
   if (liveTradesUnsub !== null) {
     liveTradesUnsub()
     liveTradesUnsub = null

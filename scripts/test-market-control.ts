@@ -26,8 +26,14 @@ import {
   adjustedClosedCandle,
   adjustedFiveSecondCandle,
   adjustedPriceAtMs,
+  buildCandleDirectiveEventId,
+  candleDirectionMove,
+  candleHoldWindowMs,
   computeEventMultiplier,
   decideAutoMode,
+  decideCandleHold,
+  latestCandleDirectives,
+  parseCandleDirectiveEventId,
   decimalsForBasePrice,
   enabledMarkets,
   marketIdForSymbol,
@@ -258,6 +264,44 @@ check(
 const priceBefore = adjustedPriceAtMs('GBP/USD', 1.2725, events, T + 29_000)
 const priceAfter = adjustedPriceAtMs('GBP/USD', 1.2725, events, T + 31_000)
 check('gap jumps price up ~2%', priceAfter > priceBefore * 1.015, `${priceBefore} -> ${priceAfter}`)
+
+console.log('running-candle direction + hold')
+// Open 100, price 99 (red). UP candle with 0.1% margin -> target 100.10.
+const upMove = candleDirectionMove('UP', 100, 99, 0.1)
+check('UP candle crosses open by margin', upMove !== null && approx(upMove.targetPrice, 100.1) && approx(99 * (1 + upMove.magnitudePct / 100), 100.1), JSON.stringify(upMove))
+check('UP candle not already beyond', upMove?.alreadyBeyondMargin === false)
+// Open 100, price 101 (green). DOWN candle 0.1% -> target 99.90.
+const downMove = candleDirectionMove('DOWN', 100, 101, 0.1)
+check('DOWN candle crosses open by margin', downMove !== null && approx(downMove.targetPrice, 99.9) && approx(101 * (1 - downMove.magnitudePct / 100), 99.9), JSON.stringify(downMove))
+// Already beyond margin: tiny arm marker, hold still armed.
+const armed = candleDirectionMove('UP', 100, 100.5, 0.1)
+check('already green beyond margin -> 0.01 arm marker', armed?.alreadyBeyondMargin === true && armed.magnitudePct === 0.01)
+// Inside margin still needs a (small) move.
+const inside = candleDirectionMove('UP', 100, 100.05, 0.1)
+check('green but inside margin -> small move to target', inside !== null && !inside.alreadyBeyondMargin && approx(100.05 * (1 + inside.magnitudePct / 100), 100.1))
+// Hold decision: drifted back -> correction; still beyond -> null.
+check('hold corrects drift back across open', decideCandleHold('UP', 100, 99.95, 0.1) !== null)
+check('hold does nothing while direction holds', decideCandleHold('UP', 100, 100.5, 0.1) === null)
+check('hold DOWN corrects drift up', decideCandleHold('DOWN', 100, 100.05, 0.1) !== null)
+check('bad inputs -> null', candleDirectionMove('UP', 0, 99, 0.1) === null && candleDirectionMove('UP', 100, 99, 0) === null)
+// Directive id round-trip + latest-wins + expiry.
+const dirId = buildCandleDirectiveEventId(60, T + 60_000, 0.25, T + 30_000)
+const parsedDir = parseCandleDirectiveEventId(dirId)
+check('directive id round-trips', parsedDir?.timeframeSeconds === 60 && parsedDir?.candleCloseMs === T + 60_000 && parsedDir?.marginPct === 0.25 && parsedDir?.createdAtMs === T + 30_000, dirId)
+check('hold id is not a directive', parseCandleDirectiveEventId(`candle-hold-60-${T + 60_000}-${T + 30_000}`) === null)
+const directiveEvents = [
+  ev({ id: buildCandleDirectiveEventId(60, T + 60_000, 0.1, T + 10_000), direction: 'UP', marketId: 'nkb' }),
+  ev({ id: buildCandleDirectiveEventId(60, T + 60_000, 0.1, T + 20_000), direction: 'DOWN', marketId: 'nkb' }),
+  ev({ id: buildCandleDirectiveEventId(300, T + 300_000, 0.5, T + 15_000), direction: 'UP', marketId: 'nkb' }),
+  ev({ id: buildCandleDirectiveEventId(60, T, 0.1, T - 30_000), direction: 'UP', marketId: 'nkb' }),
+]
+const directives = latestCandleDirectives(directiveEvents, 'nkb', T + 25_000)
+check('latest tap wins per candle, closed candle dropped', directives.length === 2 && directives[0].direction === 'DOWN' && directives[1].timeframeSeconds === 300, JSON.stringify(directives))
+// Hold windows: short candles proportional, long candles capped.
+check('5s hold window inside candle', candleHoldWindowMs(5).startMs === 1250 && candleHoldWindowMs(5).endMs === 400)
+check('1m hold window capped 3.5s/1.2s', candleHoldWindowMs(60).startMs === 3500 && candleHoldWindowMs(60).endMs === 1200)
+check('1d hold window capped', candleHoldWindowMs(86400).startMs === 3500)
+
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

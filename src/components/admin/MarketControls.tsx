@@ -419,10 +419,10 @@ export default function MarketControls() {
               </div>
 
               {/* Auto Mode */}
-              <div className="mt-3 rounded-xl border border-ink-700 bg-ink-900 p-3">
+              <div className="mt-3 rounded-xl border border-accent/40 bg-ink-900 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-bold tracking-wider text-slate-300 uppercase">
-                    Auto Mode
+                  <p className="text-sm font-bold text-white">
+                    Auto Mode — {market.symbol}
                   </p>
                   <button
                     type="button"

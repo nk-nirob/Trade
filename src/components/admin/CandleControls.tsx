@@ -13,25 +13,32 @@
  * Pending events can be cancelled/deleted; executed (including GAP
  * and Auto Mode) and cancelled history is shown per market.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Trash2, X, Zap } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
+  DEFAULT_AUTO_GAP_PCT,
   adjustedPriceAtMs,
+  candleDirectionMove,
   computeEventMultiplier,
   marketIdOf,
+  parseCandleDirectiveEventId,
+  type MarketSettings,
 } from '../../services/marketControl'
 import {
   MARKET_DELAY_OPTIONS,
   MARKET_PERCENT_OPTIONS,
   cancelMarketEvent,
+  candleDirectionEvent,
   deleteMarketEvent,
   gapMarketEvent,
   scheduleMarketEvent,
   subscribeMarketEvents,
 } from '../../services/marketEvents'
-import { subscribeMarketSettings } from '../../services/marketSettings'
+import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
+import { CHART_TIMEFRAMES } from '../../services/otcPairs'
+import { localBucketStartMs } from '../../services/localTime'
 
 function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString('en-GB', { hour12: false })
@@ -53,9 +60,15 @@ function directionPill(direction: Direction): string {
 }
 
 function sourceLabel(event: MarketEvent): string {
+  if (event.id.startsWith('candle-hold-')) return 'CANDLE HOLD'
+  if (parseCandleDirectiveEventId(event.id) !== null) return `CANDLE ${event.direction}`
   if (event.source === 'gap') return 'GAP'
   if (event.source === 'auto') return 'AUTO'
   return 'scheduled'
+}
+
+function timeframeLabel(seconds: number): string {
+  return CHART_TIMEFRAMES.find((t) => t.seconds === seconds)?.label ?? `${seconds}s`
 }
 
 export default function CandleControls() {
@@ -71,9 +84,18 @@ export default function CandleControls() {
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busyEventId, setBusyEventId] = useState<string | null>(null)
+  const [settings, setSettings] = useState<MarketSettings | null>(null)
+  const [autoEnabled, setAutoEnabled] = useState(false)
+  const [autoThreshold, setAutoThreshold] = useState('100')
+  const [autoGap, setAutoGap] = useState(String(DEFAULT_AUTO_GAP_PCT))
+  const [autoSaving, setAutoSaving] = useState(false)
+  const autoDirtyRef = useRef(false)
+  const [candleTimeframe, setCandleTimeframe] = useState(60)
+  const [candleMargin, setCandleMargin] = useState(0.1)
 
   useEffect(() => {
-    return subscribeMarketSettings((_settings, nextMarkets) => {
+    return subscribeMarketSettings((nextSettings, nextMarkets) => {
+      setSettings(nextSettings)
       setMarkets(nextMarkets)
     })
   }, [])
@@ -85,6 +107,16 @@ export default function CandleControls() {
   const activeMarketId = market ? marketIdOf(market) : marketId
 
   useEffect(() => subscribeMarketEvents(activeMarketId, setEvents), [activeMarketId])
+
+  // Auto Mode fields follow the selected market's saved setting
+  // (until the admin starts typing, so snapshots never wipe input).
+  useEffect(() => {
+    if (autoDirtyRef.current || settings === null) return
+    const setting = settings.autoMode[activeMarketId]
+    setAutoEnabled(setting?.enabled === true)
+    setAutoThreshold(String(setting?.thresholdUsd ?? 100))
+    setAutoGap(String(setting?.gapPct ?? DEFAULT_AUTO_GAP_PCT))
+  }, [settings, activeMarketId])
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(timer)
@@ -122,6 +154,18 @@ export default function CandleControls() {
     ? adjustedPriceAtMs(market.symbol, market.basePrice, events, nowMs)
     : null
   const activeMultiplier = computeEventMultiplier(events, nowMs)
+
+  // The running candle of the selected timeframe (local-clock bucket).
+  const candleBucketStartMs = localBucketStartMs(nowMs, candleTimeframe)
+  const candleCloseMs = candleBucketStartMs + candleTimeframe * 1000
+  const candleOpenPrice = market
+    ? adjustedPriceAtMs(market.symbol, market.basePrice, events, candleBucketStartMs)
+    : null
+  const candleIsUp =
+    candleOpenPrice !== null && currentPrice !== null
+      ? currentPrice >= candleOpenPrice
+      : null
+  const candleSecondsLeft = Math.max(0, Math.ceil((candleCloseMs - nowMs) / 1000))
 
   async function handleSchedule(): Promise<void> {
     setSuccess(null)
@@ -193,6 +237,103 @@ export default function CandleControls() {
     }
   }
 
+  async function handleSaveAutoMode(): Promise<void> {
+    setSuccess(null)
+    setError(null)
+    if (!market || !user || settings === null) {
+      setError('You must be signed in as admin to save Auto Mode.')
+      return
+    }
+    const thresholdUsd = Number.parseFloat(autoThreshold)
+    const gapPct = Number.parseFloat(autoGap)
+    if (!Number.isFinite(thresholdUsd) || thresholdUsd <= 0) {
+      setError('Auto Mode threshold must be above $0.')
+      return
+    }
+    if (!Number.isFinite(gapPct) || gapPct <= 0 || gapPct > 15) {
+      setError('Auto Mode gap must be between 0.01% and 15%.')
+      return
+    }
+    setAutoSaving(true)
+    try {
+      await saveMarketSettings(user.uid, {
+        ...settings,
+        autoMode: {
+          ...settings.autoMode,
+          [activeMarketId]: { enabled: autoEnabled, thresholdUsd, gapPct },
+        },
+      })
+      autoDirtyRef.current = false
+      setSuccess(
+        `Auto Mode ${autoEnabled ? 'ON' : 'OFF'} for ${market.symbol} ` +
+          `(threshold $${thresholdUsd.toLocaleString('en-US')}, gap ${gapPct}%). ` +
+          'Keep an admin signed in near candle closes for it to fire.',
+      )
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
+          : 'Failed to save Auto Mode.',
+      )
+    } finally {
+      setAutoSaving(false)
+    }
+  }
+
+  async function handleCandleDirection(candleDirection: Direction): Promise<void> {
+    setSuccess(null)
+    setError(null)
+    if (!market || candleOpenPrice === null || currentPrice === null) {
+      setError('Pick a market first.')
+      return
+    }
+    if (!user) {
+      setError('You must be signed in to control candles.')
+      return
+    }
+    const move = candleDirectionMove(
+      candleDirection,
+      candleOpenPrice,
+      currentPrice,
+      candleMargin,
+    )
+    if (move === null) {
+      setError('Could not size the candle move. Pick a margin % and try again.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      await candleDirectionEvent({
+        marketId: activeMarketId,
+        marketSymbol: market.symbol,
+        direction: candleDirection,
+        magnitudePct: move.magnitudePct,
+        timeframeSeconds: candleTimeframe,
+        marginPct: candleMargin,
+        candleCloseMs,
+        actorUid: user.uid,
+      })
+      const colour = candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
+      setSuccess(
+        `${market.symbol} ${timeframeLabel(candleTimeframe)} running candle is now ${colour}` +
+          (move.alreadyBeyondMargin
+            ? ' (it already was — hold armed).'
+            : ` — moved ${move.magnitudePct.toFixed(3)}% across its open.`) +
+          ` It will be held ${candleDirection} until it closes at ${formatTime(candleCloseMs)}; ` +
+          'keep an admin signed in online near the close.' +
+          (move.capped ? ' Warning: the move hit the 15% cap and may not fully cross.' : ''),
+      )
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
+          : 'Failed to set the running candle.',
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   async function handleCancel(event: MarketEvent): Promise<void> {
     setError(null)
     setBusyEventId(event.id)
@@ -230,8 +371,9 @@ export default function CandleControls() {
         <div>
           <h3 className="text-base font-bold text-white">Candle control</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Control the candles of any market: schedule an UP / DOWN move, or force an
-            instant GAP UP / GAP DOWN. Every user sees the same move at the same time.
+            Auto Mode, running-candle UP / DOWN, scheduled moves and instant
+            GAP UP / GAP DOWN for any market. Every user sees the same move at
+            the same time.
           </p>
         </div>
         {market && currentPrice !== null && (
@@ -259,7 +401,7 @@ export default function CandleControls() {
               <button
                 key={id}
                 type="button"
-                onClick={() => setMarketId(id)}
+                onClick={() => { autoDirtyRef.current = false; setMarketId(id) }}
                 aria-pressed={activeMarketId === id}
                 className={selectButton(activeMarketId === id)}
               >
@@ -268,6 +410,142 @@ export default function CandleControls() {
               </button>
             )
           })}
+        </div>
+      </div>
+
+      {/* Auto Mode (selected market) */}
+      <div className="mt-5 rounded-xl border border-accent/40 bg-ink-950 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-sm font-bold text-white">
+            Auto Mode{market ? ` — ${market.symbol}` : ''}
+          </h4>
+          <button
+            type="button"
+            onClick={() => { autoDirtyRef.current = true; setAutoEnabled(!autoEnabled) }}
+            aria-pressed={autoEnabled}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${
+              autoEnabled
+                ? 'border-accent bg-accent/15 text-accent'
+                : 'border-ink-600 text-slate-400 hover:text-white'
+            }`}
+          >
+            {autoEnabled ? 'Auto ON' : 'Auto OFF'}
+          </button>
+        </div>
+        <p className="mt-1 text-xs text-slate-400">
+          At each 1-minute candle close, if one side&apos;s live total exceeds the
+          threshold, that side loses and the smaller side wins. Set the threshold
+          to any dollar amount (for example 100 or 1000). An admin must be signed
+          in online near the close for Auto Mode to fire.
+        </p>
+        <div className="mt-3 grid grid-cols-2 gap-3 sm:max-w-md">
+          <div>
+            <label className="mb-1.5 block text-xs font-bold tracking-wider text-slate-400 uppercase" htmlFor="candle-auto-threshold">
+              Threshold $
+            </label>
+            <input
+              id="candle-auto-threshold"
+              className="w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none"
+              inputMode="decimal"
+              placeholder="100"
+              value={autoThreshold}
+              onChange={(e) => { autoDirtyRef.current = true; setAutoThreshold(e.target.value) }}
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-xs font-bold tracking-wider text-slate-400 uppercase" htmlFor="candle-auto-gap">
+              Deciding gap %
+            </label>
+            <input
+              id="candle-auto-gap"
+              className="w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none"
+              inputMode="decimal"
+              placeholder="0.2"
+              value={autoGap}
+              onChange={(e) => { autoDirtyRef.current = true; setAutoGap(e.target.value) }}
+            />
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleSaveAutoMode()}
+          disabled={autoSaving || !market}
+          className="mt-3 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
+        >
+          {autoSaving ? 'Saving…' : 'Save Auto Mode'}
+        </button>
+      </div>
+
+      {/* Running candle direction */}
+      <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">
+        <h4 className="text-sm font-bold text-white">
+          Running candle{market ? ` — ${market.symbol}` : ''}
+        </h4>
+        <p className="mt-1 text-xs text-slate-400">
+          Pick a candle time, then tap UP candle or DOWN candle: the running
+          candle of that timeframe becomes green or red immediately for every
+          user, and is held that colour until it closes.
+        </p>
+        <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
+          Candle time
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {CHART_TIMEFRAMES.map((tf) => (
+            <button
+              key={tf.label}
+              type="button"
+              onClick={() => setCandleTimeframe(tf.seconds)}
+              aria-pressed={candleTimeframe === tf.seconds}
+              className={selectButton(candleTimeframe === tf.seconds)}
+            >
+              {tf.label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
+          Margin beyond open (%)
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {MARKET_PERCENT_OPTIONS.map((pct) => (
+            <button
+              key={pct}
+              type="button"
+              onClick={() => setCandleMargin(pct)}
+              aria-pressed={candleMargin === pct}
+              className={selectButton(candleMargin === pct)}
+            >
+              {pct}%
+            </button>
+          ))}
+        </div>
+        {market && candleOpenPrice !== null && currentPrice !== null && (
+          <p className="mt-3 text-sm text-slate-300">
+            {timeframeLabel(candleTimeframe)} candle now:{' '}
+            <span className={`font-bold ${candleIsUp ? 'text-up' : 'text-down'}`}>
+              {candleIsUp ? 'UP (green)' : 'DOWN (red)'}
+            </span>{' '}
+            · open {candleOpenPrice.toFixed(market.decimals)} · price{' '}
+            {currentPrice.toFixed(market.decimals)} · closes in {candleSecondsLeft}s (
+            {formatTime(candleCloseMs)})
+          </p>
+        )}
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
+          <button
+            type="button"
+            onClick={() => void handleCandleDirection('UP')}
+            disabled={submitting || !market}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-up/50 bg-up/15 px-4 py-3 text-sm font-bold text-up transition-opacity hover:opacity-90 disabled:opacity-60"
+          >
+            <ArrowUp className="h-4 w-4" /> UP candle
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCandleDirection('DOWN')}
+            disabled={submitting || !market}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-down/50 bg-down/15 px-4 py-3 text-sm font-bold text-down transition-opacity hover:opacity-90 disabled:opacity-60"
+          >
+            <ArrowDown className="h-4 w-4" /> DOWN candle
+          </button>
         </div>
       </div>
 
@@ -484,6 +762,13 @@ export default function CandleControls() {
                   <span className="text-slate-300">
                     executed at {formatDateTime(event.executeAtMs)}
                   </span>
+                  {parseCandleDirectiveEventId(event.id) !== null && (
+                    <span className="text-xs text-slate-400">
+                      {timeframeLabel(parseCandleDirectiveEventId(event.id)!.timeframeSeconds)}{' '}
+                      candle, closes{' '}
+                      {formatTime(parseCandleDirectiveEventId(event.id)!.candleCloseMs)}
+                    </span>
+                  )}
                   {event.source === 'auto' &&
                     event.upTotalUsd !== undefined &&
                     event.downTotalUsd !== undefined && (
