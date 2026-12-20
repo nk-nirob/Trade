@@ -19,6 +19,7 @@ import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
   DEFAULT_AUTO_GAP_PCT,
+  DEFAULT_CANDLE_MARGIN_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
   adjustedPriceAtMs,
   candleDirectionMove,
@@ -37,6 +38,7 @@ import {
   candleDirectionEvent,
   deleteMarketEvent,
   gapMarketEvent,
+  getLatestMarketEvents,
   scheduleMarketEvent,
   subscribeMarketEvents,
 } from '../../services/marketEvents'
@@ -101,7 +103,11 @@ export default function CandleControls() {
   // Default target is the local-time candle (1m): NIrob can tap
   // UP candle / DOWN candle immediately, no selection needed first.
   const [candleTimeframe, setCandleTimeframe] = useState(LOCAL_TIME_CANDLE_SECONDS)
-  const [candleMargin, setCandleMargin] = useState(0.1)
+  // 0.5% default: the tap must visibly move/flip the candle.
+  const [candleMargin, setCandleMargin] = useState(DEFAULT_CANDLE_MARGIN_PCT)
+  // Only the latest tap may set the status message, so rapid
+  // UP -> DOWN -> UP taps never show a stale direction.
+  const candleTapRef = useRef(0)
 
   useEffect(() => {
     return subscribeMarketSettings((nextSettings, nextMarkets) => {
@@ -316,16 +322,21 @@ export default function CandleControls() {
     // include it even if delivery lands after the close.
     const tapMs = Date.now()
     const tapBucket = runningCandleBucket(tapMs, candleTimeframe)
+    // Size from the freshest event list (including this client's
+    // optimistic previous tap), so a rapid opposite tap flips from
+    // the price the last tap just created — never from stale state.
+    const tapEvents = getLatestMarketEvents(activeMarketId)
+    const sizingEvents = tapEvents.length > 0 ? tapEvents : events
     const tapOpenPrice = runningCandleOpenPrice(
       market.symbol,
       market.basePrice,
-      events,
+      sizingEvents,
       tapBucket.bucketStartMs,
     )
     const tapCurrentPrice = adjustedPriceAtMs(
       market.symbol,
       market.basePrice,
-      events,
+      sizingEvents,
       tapMs,
     )
     const move = candleDirectionMove(
@@ -338,7 +349,12 @@ export default function CandleControls() {
       setError('Could not size the candle move. Pick a margin % and try again.')
       return
     }
-    setSubmitting(true)
+    // Buttons stay enabled while the write is in flight: NIrob can
+    // tap UP, then immediately DOWN, then UP again — every tap flips
+    // the candle at once (optimistic local publish) and the latest
+    // tap wins the hold. Only the latest tap sets the status message.
+    candleTapRef.current += 1
+    const tapSequence = candleTapRef.current
     try {
       await candleDirectionEvent({
         marketId: activeMarketId,
@@ -351,27 +367,25 @@ export default function CandleControls() {
         executeAtMs: tapMs,
         actorUid: user.uid,
       })
+      if (candleTapRef.current !== tapSequence) return
       const colour = candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
       const candleName = isLocalTimeCandle
         ? 'local time candle (1m)'
         : `${timeframeLabel(candleTimeframe)} running candle`
       setSuccess(
-        `${market.symbol} ${candleName} is now ${colour}` +
-          (move.alreadyBeyondMargin
-            ? ' (it already was — hold armed).'
-            : ` — moved ${move.magnitudePct.toFixed(3)}% across its open.`) +
-          ` It will be held ${candleDirection} until it closes at ${formatTime(tapBucket.closeMs)}; ` +
+        `${market.symbol} ${candleName} moved ${candleDirection} ` +
+          `${move.magnitudePct.toFixed(3)}% and is now ${colour}. ` +
+          `It will be held ${candleDirection} until it closes at ${formatTime(tapBucket.closeMs)}; ` +
           'keep an admin signed in online near the close.' +
           (move.capped ? ' Warning: the move hit the 15% cap and may not fully cross.' : ''),
       )
     } catch (err) {
+      if (candleTapRef.current !== tapSequence) return
       setError(
         err instanceof Error
           ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
           : 'Failed to set the running candle.',
       )
-    } finally {
-      setSubmitting(false)
     }
   }
 
@@ -525,10 +539,11 @@ export default function CandleControls() {
           Running candle{market ? ` — ${market.symbol}` : ''}
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          The local time candle (1m) is selected by default — just tap UP
-          candle or DOWN candle and the local time candle becomes green or
-          red immediately for every user, held that colour until it closes.
-          Pick another candle time to control that timeframe instead.
+          The local time candle (1m) is selected by default — tap UP candle
+          and it moves up and turns green immediately; tap DOWN candle and
+          it moves down and turns red immediately. Tap as many times as you
+          like: the last tap wins and the candle closes that colour. Pick
+          another candle time to control that timeframe instead.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time
@@ -605,7 +620,7 @@ export default function CandleControls() {
           <button
             type="button"
             onClick={() => void handleCandleDirection('UP')}
-            disabled={submitting || !market}
+            disabled={!market}
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-up/50 bg-up/15 px-4 py-3 text-sm font-bold text-up transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             <ArrowUp className="h-4 w-4" /> UP candle
@@ -613,7 +628,7 @@ export default function CandleControls() {
           <button
             type="button"
             onClick={() => void handleCandleDirection('DOWN')}
-            disabled={submitting || !market}
+            disabled={!market}
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-down/50 bg-down/15 px-4 py-3 text-sm font-bold text-down transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             <ArrowDown className="h-4 w-4" /> DOWN candle

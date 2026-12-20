@@ -24,6 +24,7 @@
  */
 import {
   AUTO_TIMEFRAME_SECONDS,
+  DEFAULT_CANDLE_MARGIN_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
   buildAutoEventId,
   decideAutoForClose,
@@ -293,12 +294,27 @@ check('UP candle not already beyond', upMove?.alreadyBeyondMargin === false)
 // Open 100, price 101 (green). DOWN candle 0.1% -> target 99.90.
 const downMove = candleDirectionMove('DOWN', 100, 101, 0.1)
 check('DOWN candle crosses open by margin', downMove !== null && approx(downMove.targetPrice, 99.9) && approx(101 * (1 - downMove.magnitudePct / 100), 99.9), JSON.stringify(downMove))
-// Already beyond margin: tiny arm marker, hold still armed.
+// Already beyond margin: the tap still visibly moves in the chosen
+// direction by the full margin (NIrob: tap UP -> candle moves UP).
 const armed = candleDirectionMove('UP', 100, 100.5, 0.1)
-check('already green beyond margin -> 0.01 arm marker', armed?.alreadyBeyondMargin === true && armed.magnitudePct === 0.01)
-// Inside margin still needs a (small) move.
+check(
+  'already green beyond margin -> still moves up by margin',
+  armed?.alreadyBeyondMargin === true &&
+    approx(armed.magnitudePct, 0.1) &&
+    approx(armed.targetPrice, 100.5 * 1.001),
+  JSON.stringify(armed),
+)
+// Inside margin: move is at least the margin, landing beyond open+margin.
 const inside = candleDirectionMove('UP', 100, 100.05, 0.1)
-check('green but inside margin -> small move to target', inside !== null && !inside.alreadyBeyondMargin && approx(100.05 * (1 + inside.magnitudePct / 100), 100.1))
+check(
+  'green but inside margin -> visible move beyond open+margin',
+  inside !== null &&
+    !inside.alreadyBeyondMargin &&
+    approx(inside.magnitudePct, 0.1) &&
+    inside.targetPrice > 100.1,
+  JSON.stringify(inside),
+)
+check('default candle margin is a visible 0.5%', DEFAULT_CANDLE_MARGIN_PCT === 0.5)
 // Hold decision: drifted back -> correction; still beyond -> null.
 check('hold corrects drift back across open', decideCandleHold('UP', 100, 99.95, 0.1) !== null)
 check('hold does nothing while direction holds', decideCandleHold('UP', 100, 100.5, 0.1) === null)
@@ -317,6 +333,67 @@ const directiveEvents = [
 ]
 const directives = latestCandleDirectives(directiveEvents, 'nkb', T + 25_000)
 check('latest tap wins per candle, closed candle dropped', directives.length === 2 && directives[0].direction === 'DOWN' && directives[1].timeframeSeconds === 300, JSON.stringify(directives))
+// NIrob's exact sequence on ONE candle: UP -> green, then DOWN -> red,
+// then UP -> green again; every tap visibly moves (>= default margin)
+// and the candle closes in the LAST pressed direction. Same-ms taps
+// stay separate ordered events via the sequence suffix.
+{
+  const bucket = runningCandleBucket(T + 10_000, 60)
+  const open = runningCandleOpenPrice('NKB', 100, [], bucket.bucketStartMs)
+  const seqEvents: MarketEvent[] = []
+  const taps = [
+    { direction: 'UP' as const, atMs: bucket.bucketStartMs + 10_000 },
+    { direction: 'DOWN' as const, atMs: bucket.bucketStartMs + 20_000 },
+    { direction: 'UP' as const, atMs: bucket.bucketStartMs + 30_000 },
+  ]
+  taps.forEach((tap, i) => {
+    const pre = adjustedPriceAtMs('NKB', 100, seqEvents, tap.atMs)
+    const move = candleDirectionMove(tap.direction, open, pre, DEFAULT_CANDLE_MARGIN_PCT)
+    check(
+      `sequence tap ${i + 1} ${tap.direction} moves visibly (>= ${DEFAULT_CANDLE_MARGIN_PCT}%)`,
+      move !== null && move.magnitudePct >= DEFAULT_CANDLE_MARGIN_PCT - 1e-9,
+      JSON.stringify(move),
+    )
+    seqEvents.push(
+      ev({
+        id: buildCandleDirectiveEventId(60, bucket.closeMs, DEFAULT_CANDLE_MARGIN_PCT, tap.atMs, i + 1),
+        direction: tap.direction,
+        magnitudePct: move?.magnitudePct ?? 0,
+        executeAtMs: tap.atMs,
+        createdAtMs: tap.atMs,
+        marketId: 'nkb',
+        candleCloseMs: bucket.closeMs,
+      }),
+    )
+    const live = adjustedLiveCandle('NKB', 100, seqEvents, bucket.bucketStartMs / 1000, 60, tap.atMs + 100)
+    const wantGreen = tap.direction === 'UP'
+    check(
+      `sequence tap ${i + 1} ${tap.direction} -> candle ${wantGreen ? 'green' : 'red'} immediately`,
+      (live.close > live.open) === wantGreen,
+      `open=${live.open} close=${live.close}`,
+    )
+  })
+  const closed = adjustedClosedCandle('NKB', 100, seqEvents, bucket.bucketStartMs / 1000, 60)
+  const settle = settlementPriceAtExpiryMs('NKB', 100, seqEvents, bucket.closeMs)
+  check(
+    'sequence final close = last tap (UP green), settlement agrees',
+    closed.close > closed.open && settle > open && approx(settle, closed.close),
+    `open=${open} close=${closed.close} settle=${settle}`,
+  )
+  const latest = latestCandleDirectives(seqEvents, 'nkb', bucket.bucketStartMs + 31_000)
+  check('sequence latest directive is final UP tap', latest.length === 1 && latest[0].direction === 'UP' && latest[0].sequence === 3)
+  // Same-millisecond opposite taps: sequence suffix keeps both events
+  // and orders them, so the later tap still wins the hold.
+  const sameMs = [
+    ev({ id: buildCandleDirectiveEventId(60, bucket.closeMs, 0.5, bucket.bucketStartMs + 40_000, 4), direction: 'DOWN', marketId: 'nkb' }),
+    ev({ id: buildCandleDirectiveEventId(60, bucket.closeMs, 0.5, bucket.bucketStartMs + 40_000, 5), direction: 'UP', marketId: 'nkb' }),
+  ]
+  const sameLatest = latestCandleDirectives(sameMs, 'nkb', bucket.bucketStartMs + 41_000)
+  check(
+    'same-ms taps stay separate, later sequence wins',
+    sameMs[0].id !== sameMs[1].id && sameLatest.length === 1 && sameLatest[0].direction === 'UP',
+  )
+}
 // Hold windows: short candles proportional, long candles capped.
 check('5s hold window inside candle', candleHoldWindowMs(5).startMs === 1250 && candleHoldWindowMs(5).endMs === 400)
 check('1m hold window capped 3.5s/1.2s', candleHoldWindowMs(60).startMs === 3500 && candleHoldWindowMs(60).endMs === 1200)

@@ -103,7 +103,19 @@ export function parseMarketEvent(
 }
 
 interface MarketEventChannel {
+  /** Snapshot events merged with this client's optimistic taps. */
   events: MarketEvent[]
+  /** Last Firestore snapshot, before optimistic merging. */
+  snapshotEvents: MarketEvent[]
+  /**
+   * Running-candle taps written by THIS client but not yet seen in a
+   * snapshot. Published to listeners immediately so the Admin status
+   * and any Trade chart in this browser flip on tap, without waiting
+   * for the Firestore write acknowledgement / snapshot round-trip.
+   * Removed when the snapshot contains the event, or if the write
+   * fails (the candle then honestly reverts and the panel errors).
+   */
+  optimisticEvents: Map<string, MarketEvent>
   listeners: Set<(events: MarketEvent[]) => void>
   unsub: (() => void) | null
   /** True once a Firestore snapshot has landed for this channel. */
@@ -119,6 +131,8 @@ function channelFor(marketId: string): MarketEventChannel {
   if (!channel) {
     channel = {
       events: [],
+      snapshotEvents: [],
+      optimisticEvents: new Map(),
       listeners: new Set(),
       unsub: null,
       loaded: false,
@@ -127,6 +141,19 @@ function channelFor(marketId: string): MarketEventChannel {
     channels.set(marketId, channel)
   }
   return channel
+}
+
+function publishChannelEvents(channel: MarketEventChannel): void {
+  const merged = [...channel.snapshotEvents]
+  const seen = new Set(merged.map((event) => event.id))
+  for (const event of channel.optimisticEvents.values()) {
+    if (!seen.has(event.id)) merged.push(event)
+  }
+  merged.sort(
+    (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
+  )
+  channel.events = merged
+  channel.listeners.forEach((cb) => cb(merged))
 }
 
 /** Latest known events for one market (empty until first snapshot). */
@@ -156,9 +183,10 @@ function startChannelListener(marketId: string, channel: MarketEventChannel): vo
           const parsed = parseMarketEvent(d.id, marketId, d.data())
           if (parsed !== null) next.push(parsed)
         })
-        channel.events = next
+        channel.snapshotEvents = next
+        for (const event of next) channel.optimisticEvents.delete(event.id)
         channel.loaded = true
-        channel.listeners.forEach((cb) => cb(next))
+        publishChannelEvents(channel)
       },
       () => {
         // Rules not published yet, or auth had not landed when the
@@ -288,6 +316,8 @@ export async function gapMarketEvent(input: {
  * the hold-until-close correction from history alone. No
  * firestore.rules change: 'gap' + candleCloseMs are already allowed.
  */
+let candleTapSequence = 0
+
 export async function candleDirectionEvent(input: {
   marketId: string
   marketSymbol: string
@@ -303,13 +333,19 @@ export async function candleDirectionEvent(input: {
 }): Promise<number> {
   const { db } = getFirebase()
   const now = input.executeAtMs ?? Date.now()
+  // Per-client monotonic sequence: rapid UP -> DOWN -> UP taps, even
+  // inside one millisecond, stay separate ordered events and the
+  // latest tap always wins the hold.
+  candleTapSequence += 1
   const eventId = buildCandleDirectiveEventId(
     input.timeframeSeconds,
     input.candleCloseMs,
     input.marginPct,
     now,
+    candleTapSequence,
   )
-  await setDoc(doc(db, marketEventsCollection(input.marketId), eventId), {
+  const event: MarketEvent = {
+    id: eventId,
     direction: input.direction,
     magnitudePct: input.magnitudePct,
     executeAtMs: now,
@@ -321,7 +357,34 @@ export async function candleDirectionEvent(input: {
     marketId: input.marketId,
     marketSymbol: input.marketSymbol,
     candleCloseMs: input.candleCloseMs,
-  })
+  }
+  // Optimistic local publish: this browser's Admin status and Trade
+  // chart flip the instant NIrob taps, before the Firestore write is
+  // acknowledged. Other clients flip on snapshot delivery (settlement
+  // grace covers last-moment taps). Removed if the write fails.
+  const channel = channelFor(input.marketId)
+  channel.optimisticEvents.set(eventId, event)
+  startChannelListener(input.marketId, channel)
+  publishChannelEvents(channel)
+  try {
+    await setDoc(doc(db, marketEventsCollection(input.marketId), eventId), {
+      direction: input.direction,
+      magnitudePct: input.magnitudePct,
+      executeAtMs: now,
+      source: 'gap',
+      actorUid: input.actorUid,
+      status: 'executed',
+      createdAtMs: now,
+      executedAtMs: now,
+      marketId: input.marketId,
+      marketSymbol: input.marketSymbol,
+      candleCloseMs: input.candleCloseMs,
+    })
+  } catch (err) {
+    channel.optimisticEvents.delete(eventId)
+    publishChannelEvents(channel)
+    throw err
+  }
   return now
 }
 

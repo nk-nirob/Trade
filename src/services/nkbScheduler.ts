@@ -416,6 +416,7 @@ async function fireCandleHoldEvent(input: {
       directive.timeframeSeconds,
       directive.candleCloseMs,
       directive.createdAtMs,
+      directive.sequence,
     ),
   )
   const now = Date.now()

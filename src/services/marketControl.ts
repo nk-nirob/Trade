@@ -812,11 +812,16 @@ export function decideAutoMode(
  */
 
 export interface CandleDirectionMove {
-  /** Price the candle must be beyond: open x (1 ± margin%). */
+  /**
+   * Price after the tap: beyond the open by at least margin%, and at
+   * least margin% away from the pre-tap price in the chosen direction,
+   * so every tap visibly moves the candle — even when it already had
+   * the chosen colour.
+   */
   targetPrice: number
-  /** Event magnitude (%) to apply now (0.01 marker when already beyond). */
+  /** Event magnitude (%) to apply now; at least the selected margin. */
   magnitudePct: number
-  /** True when price is already beyond the open by the full margin. */
+  /** True when price was already beyond the open by the full margin. */
   alreadyBeyondMargin: boolean
   /** True when crossing needs more than the 15% event cap. */
   capped: boolean
@@ -846,43 +851,52 @@ export function runningCandleBucket(
   return { bucketStartMs, closeMs: bucketStartMs + timeframeSeconds * 1000 }
 }
 
-/** Smallest confirming move written to arm a hold (percent). */
+/**
+ * Default running-candle margin. 0.5% (raised from 0.1% on
+ * 2026-12-20): NIrob taps UP/DOWN and expects to SEE the candle move
+ * and flip colour immediately; 0.1% was barely visible against the
+ * natural candle range. Still selectable in the panel (0.1–15%).
+ */
+export const DEFAULT_CANDLE_MARGIN_PCT = 0.5
+/** Smallest event magnitude the price engine writes (percent). */
 export const CANDLE_ARM_MARKER_PCT = 0.01
 /** Event magnitude cap enforced by firestore.rules. */
 export const MAX_EVENT_MAGNITUDE_PCT = 15
 
-/**
- * Size the instant move that puts the running candle on the chosen
- * side of its open by `marginPct`. When price is already beyond the
- * margin, a tiny 0.01% confirming move in the chosen direction is
- * returned instead — it arms the hold directive in history without
- * visibly moving the chart. Null on unusable inputs.
- */
-export function candleDirectionMove(
+function sizeCandleMove(
   direction: Direction,
   openPrice: number,
   currentPrice: number,
   marginPct: number,
+  requireVisibleMove: boolean,
 ): CandleDirectionMove | null {
   if (!Number.isFinite(openPrice) || openPrice <= 0) return null
   if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null
   if (!Number.isFinite(marginPct) || marginPct <= 0 || marginPct > MAX_EVENT_MAGNITUDE_PCT) {
     return null
   }
-  const targetPrice =
+  const marginTargetPrice =
     direction === 'UP'
       ? openPrice * (1 + marginPct / 100)
       : openPrice * (1 - marginPct / 100)
   const alreadyBeyondMargin =
-    direction === 'UP' ? currentPrice >= targetPrice : currentPrice <= targetPrice
-  if (alreadyBeyondMargin) {
-    return {
-      targetPrice,
-      magnitudePct: CANDLE_ARM_MARKER_PCT,
-      alreadyBeyondMargin: true,
-      capped: false,
-    }
-  }
+    direction === 'UP'
+      ? currentPrice >= marginTargetPrice
+      : currentPrice <= marginTargetPrice
+  // A manual tap must MOVE the candle in the chosen direction by at
+  // least the selected margin — never a near-invisible marker — while
+  // also landing beyond the open by that margin. Tapping UP then DOWN
+  // then UP therefore flips the colour visibly on every tap, and the
+  // last tap's target is the colour the hold defends to the close.
+  const visibleTargetPrice =
+    direction === 'UP'
+      ? currentPrice * (1 + marginPct / 100)
+      : currentPrice * (1 - marginPct / 100)
+  const targetPrice = requireVisibleMove
+    ? direction === 'UP'
+      ? Math.max(marginTargetPrice, visibleTargetPrice)
+      : Math.min(marginTargetPrice, visibleTargetPrice)
+    : marginTargetPrice
   const rawPct =
     direction === 'UP'
       ? (targetPrice / currentPrice - 1) * 100
@@ -890,10 +904,28 @@ export function candleDirectionMove(
   const capped = rawPct > MAX_EVENT_MAGNITUDE_PCT
   return {
     targetPrice,
-    magnitudePct: Math.min(Math.max(rawPct, CANDLE_ARM_MARKER_PCT), MAX_EVENT_MAGNITUDE_PCT),
-    alreadyBeyondMargin: false,
+    magnitudePct: Math.min(
+      Math.max(rawPct, CANDLE_ARM_MARKER_PCT),
+      MAX_EVENT_MAGNITUDE_PCT,
+    ),
+    alreadyBeyondMargin,
     capped,
   }
+}
+
+/**
+ * Size a manual UP candle / DOWN candle tap: lands beyond the open
+ * by at least `marginPct` AND moves at least `marginPct` from the
+ * pre-tap price in the chosen direction, so the flip is unmistakable
+ * on the Trade chart. Null on unusable inputs.
+ */
+export function candleDirectionMove(
+  direction: Direction,
+  openPrice: number,
+  currentPrice: number,
+  marginPct: number,
+): CandleDirectionMove | null {
+  return sizeCandleMove(direction, openPrice, currentPrice, marginPct, true)
 }
 
 /**
@@ -907,7 +939,9 @@ export function decideCandleHold(
   currentPrice: number,
   marginPct: number,
 ): CandleDirectionMove | null {
-  const move = candleDirectionMove(direction, openPrice, currentPrice, marginPct)
+  // Hold corrections only restore the margin beyond the open; they do
+  // not add another visible step when the colour already holds.
+  const move = sizeCandleMove(direction, openPrice, currentPrice, marginPct, false)
   if (move === null || move.alreadyBeyondMargin) return null
   return move
 }
@@ -927,15 +961,22 @@ export function candleHoldWindowMs(timeframeSeconds: number): {
   return { startMs, endMs: Math.min(endMs, startMs - 300) }
 }
 
-/** Deterministic id for a running-candle directive event. */
+/**
+ * Deterministic id for a running-candle directive event. The optional
+ * per-client sequence suffix keeps rapid UP -> DOWN -> UP taps in the
+ * same millisecond as separate events (never one overwriting another),
+ * while preserving their order for latest-tap-wins.
+ */
 export function buildCandleDirectiveEventId(
   timeframeSeconds: number,
   candleCloseMs: number,
   marginPct: number,
   createdAtMs: number,
+  sequence = 0,
 ): string {
   const marginBp = Math.round(marginPct * 100)
-  return `candle-${timeframeSeconds}-${candleCloseMs}-${marginBp}-${createdAtMs}`
+  const base = `candle-${timeframeSeconds}-${candleCloseMs}-${marginBp}-${createdAtMs}`
+  return sequence > 0 ? `${base}-${sequence}` : base
 }
 
 /** Deterministic id for the pre-close hold correction of a directive. */
@@ -943,8 +984,10 @@ export function buildCandleHoldEventId(
   timeframeSeconds: number,
   candleCloseMs: number,
   directiveCreatedAtMs: number,
+  directiveSequence = 0,
 ): string {
-  return `candle-hold-${timeframeSeconds}-${candleCloseMs}-${directiveCreatedAtMs}`
+  const base = `candle-hold-${timeframeSeconds}-${candleCloseMs}-${directiveCreatedAtMs}`
+  return directiveSequence > 0 ? `${base}-${directiveSequence}` : base
 }
 
 export interface CandleDirective {
@@ -955,22 +998,31 @@ export interface CandleDirective {
   marginPct: number
   candleCloseMs: number
   createdAtMs: number
+  /** Same-millisecond tap order from the directive id (0 = legacy). */
+  sequence: number
 }
 
-const CANDLE_DIRECTIVE_ID_RE = /^candle-(\d+)-(\d+)-(\d+)-(\d+)$/
+const CANDLE_DIRECTIVE_ID_RE = /^candle-(\d+)-(\d+)-(\d+)-(\d+)(?:-(\d+))?$/
 
 /** Parse a directive event id; null when it is not a candle directive. */
 export function parseCandleDirectiveEventId(
   eventId: string,
-): { timeframeSeconds: number; candleCloseMs: number; marginPct: number; createdAtMs: number } | null {
+): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  marginPct: number
+  createdAtMs: number
+  sequence: number
+} | null {
   const match = CANDLE_DIRECTIVE_ID_RE.exec(eventId)
   if (!match) return null
   const timeframeSeconds = Number(match[1])
   const candleCloseMs = Number(match[2])
   const marginPct = Number(match[3]) / 100
   const createdAtMs = Number(match[4])
+  const sequence = match[5] === undefined ? 0 : Number(match[5])
   if (timeframeSeconds <= 0 || candleCloseMs <= 0 || marginPct <= 0) return null
-  return { timeframeSeconds, candleCloseMs, marginPct, createdAtMs }
+  return { timeframeSeconds, candleCloseMs, marginPct, createdAtMs, sequence }
 }
 
 /**
@@ -998,10 +1050,16 @@ export function latestCandleDirectives(
       marginPct: parsed.marginPct,
       candleCloseMs: parsed.candleCloseMs,
       createdAtMs: parsed.createdAtMs,
+      sequence: parsed.sequence,
     }
     const key = `${directive.timeframeSeconds}:${directive.candleCloseMs}`
     const existing = byKey.get(key)
-    if (!existing || directive.createdAtMs > existing.createdAtMs) {
+    if (
+      !existing ||
+      directive.createdAtMs > existing.createdAtMs ||
+      (directive.createdAtMs === existing.createdAtMs &&
+        directive.sequence > existing.sequence)
+    ) {
       byKey.set(key, directive)
     }
   }
