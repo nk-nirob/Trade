@@ -14,7 +14,7 @@
  * and Auto Mode) and cancelled history is shown per market.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Trash2, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, Clock, Trash2, X, Zap } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
@@ -41,6 +41,7 @@ import {
 } from '../../services/marketEvents'
 import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
+import { formatCountdown } from '../../lib/format'
 
 function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString('en-GB', { hour12: false })
@@ -55,6 +56,36 @@ function formatDateTime(ms: number): string {
     second: '2-digit',
     hour12: false,
   })
+}
+
+/**
+ * The selected running candle's close in Dhaka time. Today's close is
+ * just HH:MM:SS; a close on another Dhaka date (including every 1d
+ * candle) names that date so the target cannot be mistaken.
+ */
+function formatDhakaCandleClose(closeMs: number, nowMs: number): string {
+  const dateKey = (ms: number) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(ms)
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Dhaka',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(closeMs)
+  if (dateKey(closeMs) === dateKey(nowMs)) return clock
+  const date = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Dhaka',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(closeMs)
+  return `${date}, ${clock}`
 }
 
 function directionPill(direction: Direction): string {
@@ -125,8 +156,15 @@ export default function CandleControls() {
     setAutoGap(String(setting?.gapPct ?? DEFAULT_AUTO_GAP_PCT))
   }, [settings, activeMarketId])
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 1000)
-    return () => clearInterval(timer)
+    let timer: ReturnType<typeof setTimeout>
+    const tick = () => {
+      setNowMs(Date.now())
+      // Wake just after each wall-clock second so the closing time and
+      // countdown flip to the next candle promptly at the boundary.
+      timer = setTimeout(tick, 1020 - (Date.now() % 1000))
+    }
+    timer = setTimeout(tick, 1020 - (Date.now() % 1000))
+    return () => clearTimeout(timer)
   }, [])
 
   const pendingEvents = useMemo(
@@ -174,7 +212,6 @@ export default function CandleControls() {
     candleOpenPrice !== null && currentPrice !== null
       ? currentPrice >= candleOpenPrice
       : null
-  const candleSecondsLeft = Math.max(0, Math.ceil((candleCloseMs - nowMs) / 1000))
 
   async function handleSchedule(): Promise<void> {
     setSuccess(null)
@@ -519,6 +556,31 @@ export default function CandleControls() {
             </button>
           ))}
         </div>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/50 bg-accent/10 px-4 py-3">
+          <div className="flex items-center gap-3">
+            <Clock className="h-6 w-6 shrink-0 text-accent" aria-hidden="true" />
+            <div>
+              <p className="text-xs font-bold tracking-wider text-slate-400 uppercase">
+                {timeframeLabel(candleTimeframe)} candle closing time
+              </p>
+              <p className="text-2xl leading-tight font-extrabold text-white tabular-nums sm:text-3xl">
+                Candle closes at{' '}
+                <time dateTime={new Date(candleCloseMs).toISOString()}>
+                  {formatDhakaCandleClose(candleCloseMs, nowMs)}
+                </time>
+              </p>
+              <p className="text-xs font-semibold text-slate-400">Dhaka time</p>
+            </div>
+          </div>
+          <div className="rounded-lg border border-accent/40 bg-ink-950 px-3 py-2 text-right">
+            <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+              Closes in
+            </p>
+            <p className="text-xl leading-tight font-extrabold text-accent tabular-nums">
+              {formatCountdown(candleCloseMs - nowMs)}
+            </p>
+          </div>
+        </div>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Margin beyond open (%)
         </p>
@@ -544,8 +606,7 @@ export default function CandleControls() {
               {candleIsUp ? 'UP (green)' : 'DOWN (red)'}
             </span>{' '}
             · open {candleOpenPrice.toFixed(market.decimals)} · price{' '}
-            {currentPrice.toFixed(market.decimals)} · closes in {candleSecondsLeft}s (
-            {formatTime(candleCloseMs)})
+            {currentPrice.toFixed(market.decimals)}
           </p>
         )}
         <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
