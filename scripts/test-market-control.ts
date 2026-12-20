@@ -23,6 +23,7 @@
  * No test runner dependency — plain node (type stripping).
  */
 import {
+  LOCAL_TIME_CANDLE_SECONDS,
   adjustedClosedCandle,
   adjustedFiveSecondCandle,
   adjustedPriceAtMs,
@@ -39,12 +40,14 @@ import {
   marketIdForSymbol,
   mergeMarkets,
   normalizeMarketSettings,
+  runningCandleBucket,
   totalsExpiringAtClose,
   totalsForCandle,
   validateMarketSettings,
   type LiveTradeDoc,
   type MarketSettings,
 } from '../src/services/marketControl.ts'
+import { planLocalTrade } from '../src/services/localTime.ts'
 import { aggregateCandles } from '../src/services/deterministicPrice.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
@@ -301,6 +304,33 @@ check('latest tap wins per candle, closed candle dropped', directives.length ===
 check('5s hold window inside candle', candleHoldWindowMs(5).startMs === 1250 && candleHoldWindowMs(5).endMs === 400)
 check('1m hold window capped 3.5s/1.2s', candleHoldWindowMs(60).startMs === 3500 && candleHoldWindowMs(60).endMs === 1200)
 check('1d hold window capped', candleHoldWindowMs(86400).startMs === 3500)
+// Local-time candle alignment: the running-candle control defaults to
+// the 1m local-time candle, and its bucket close is exactly the
+// minute mark local-time trades expire on (planLocalTrade, 60s).
+check('local-time candle default is 1m', LOCAL_TIME_CANDLE_SECONDS === 60)
+const at = (h: number, m: number, s: number) => new Date(2026, 11, 20, h, m, s).getTime()
+for (const now of [at(14, 25, 5), at(14, 25, 20), at(14, 25, 30)]) {
+  const bucket = runningCandleBucket(now, LOCAL_TIME_CANDLE_SECONDS)
+  check(
+    `targeted close == local-time expiry close at ${new Date(now).toLocaleTimeString('en-GB')}`,
+    bucket.closeMs === planLocalTrade(now, 60).expiresAtMs &&
+      bucket.closeMs === at(14, 26, 0) &&
+      bucket.bucketStartMs === at(14, 25, 0),
+    `close=${new Date(bucket.closeMs).toISOString()}`,
+  )
+}
+// In the last 29s the control still targets the running candle
+// closing at the imminent minute mark (the cohort expiring there);
+// trades placed then expire on the NEXT candle per the 30s rule.
+const lateBucket = runningCandleBucket(at(14, 25, 45), LOCAL_TIME_CANDLE_SECONDS)
+check(
+  'last-29s tap targets running candle closing 14:26:00',
+  lateBucket.bucketStartMs === at(14, 25, 0) && lateBucket.closeMs === at(14, 26, 0),
+)
+check(
+  '30s rule: trade placed at 14:25:45 expires 14:27:00',
+  planLocalTrade(at(14, 25, 45), 60).expiresAtMs === at(14, 27, 0),
+)
 
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

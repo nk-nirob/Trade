@@ -25,6 +25,7 @@ import {
   priceAtSecond,
   type DeterministicCandle,
 } from './deterministicPrice'
+import { localBucketStartMs } from './localTime'
 
 /* ------------------------------------------------------------------ */
 /* Market identity                                                     */
@@ -776,6 +777,30 @@ export interface CandleDirectionMove {
   alreadyBeyondMargin: boolean
   /** True when crossing needs more than the 15% event cap. */
   capped: boolean
+}
+
+/**
+ * The local-time candle is the 1-minute candle: local-time trades
+ * expire on Dhaka clock minute boundaries (see planLocalTrade in
+ * localTime.ts, 60s candle). The Admin running-candle control
+ * defaults to this timeframe so UP/DOWN taps target the local-time
+ * candle with no selection needed first.
+ */
+export const LOCAL_TIME_CANDLE_SECONDS = 60
+
+/**
+ * Bucket (start + close) of the running candle of `timeframeSeconds`
+ * containing `nowMs`, on local-clock boundaries — the same bucket
+ * math the chart and local-time trade expiry use, so for the 1m
+ * local-time candle the close is exactly the minute mark local-time
+ * trades expire on.
+ */
+export function runningCandleBucket(
+  nowMs: number,
+  timeframeSeconds: number,
+): { bucketStartMs: number; closeMs: number } {
+  const bucketStartMs = localBucketStartMs(nowMs, timeframeSeconds)
+  return { bucketStartMs, closeMs: bucketStartMs + timeframeSeconds * 1000 }
 }
 
 /** Smallest confirming move written to arm a hold (percent). */

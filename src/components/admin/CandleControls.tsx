@@ -19,11 +19,13 @@ import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
   DEFAULT_AUTO_GAP_PCT,
+  LOCAL_TIME_CANDLE_SECONDS,
   adjustedPriceAtMs,
   candleDirectionMove,
   computeEventMultiplier,
   marketIdOf,
   parseCandleDirectiveEventId,
+  runningCandleBucket,
   type MarketSettings,
 } from '../../services/marketControl'
 import {
@@ -38,7 +40,6 @@ import {
 } from '../../services/marketEvents'
 import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
-import { localBucketStartMs } from '../../services/localTime'
 
 function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString('en-GB', { hour12: false })
@@ -90,7 +91,9 @@ export default function CandleControls() {
   const [autoGap, setAutoGap] = useState(String(DEFAULT_AUTO_GAP_PCT))
   const [autoSaving, setAutoSaving] = useState(false)
   const autoDirtyRef = useRef(false)
-  const [candleTimeframe, setCandleTimeframe] = useState(60)
+  // Default target is the local-time candle (1m): NIrob can tap
+  // UP candle / DOWN candle immediately, no selection needed first.
+  const [candleTimeframe, setCandleTimeframe] = useState(LOCAL_TIME_CANDLE_SECONDS)
   const [candleMargin, setCandleMargin] = useState(0.1)
 
   useEffect(() => {
@@ -155,9 +158,11 @@ export default function CandleControls() {
     : null
   const activeMultiplier = computeEventMultiplier(events, nowMs)
 
-  // The running candle of the selected timeframe (local-clock bucket).
-  const candleBucketStartMs = localBucketStartMs(nowMs, candleTimeframe)
-  const candleCloseMs = candleBucketStartMs + candleTimeframe * 1000
+  // The running candle of the selected timeframe (local-clock bucket,
+  // same boundaries local-time trades expire on).
+  const { bucketStartMs: candleBucketStartMs, closeMs: candleCloseMs } =
+    runningCandleBucket(nowMs, candleTimeframe)
+  const isLocalTimeCandle = candleTimeframe === LOCAL_TIME_CANDLE_SECONDS
   const candleOpenPrice = market
     ? adjustedPriceAtMs(market.symbol, market.basePrice, events, candleBucketStartMs)
     : null
@@ -314,8 +319,11 @@ export default function CandleControls() {
         actorUid: user.uid,
       })
       const colour = candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
+      const candleName = isLocalTimeCandle
+        ? 'local time candle (1m)'
+        : `${timeframeLabel(candleTimeframe)} running candle`
       setSuccess(
-        `${market.symbol} ${timeframeLabel(candleTimeframe)} running candle is now ${colour}` +
+        `${market.symbol} ${candleName} is now ${colour}` +
           (move.alreadyBeyondMargin
             ? ' (it already was — hold armed).'
             : ` — moved ${move.magnitudePct.toFixed(3)}% across its open.`) +
@@ -482,9 +490,10 @@ export default function CandleControls() {
           Running candle{market ? ` — ${market.symbol}` : ''}
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Pick a candle time, then tap UP candle or DOWN candle: the running
-          candle of that timeframe becomes green or red immediately for every
-          user, and is held that colour until it closes.
+          The local time candle (1m) is selected by default — just tap UP
+          candle or DOWN candle and the local time candle becomes green or
+          red immediately for every user, held that colour until it closes.
+          Pick another candle time to control that timeframe instead.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time
@@ -498,7 +507,9 @@ export default function CandleControls() {
               aria-pressed={candleTimeframe === tf.seconds}
               className={selectButton(candleTimeframe === tf.seconds)}
             >
-              {tf.label}
+              {tf.seconds === LOCAL_TIME_CANDLE_SECONDS
+                ? `${tf.label} · Local time`
+                : tf.label}
             </button>
           ))}
         </div>
@@ -520,7 +531,9 @@ export default function CandleControls() {
         </div>
         {market && candleOpenPrice !== null && currentPrice !== null && (
           <p className="mt-3 text-sm text-slate-300">
-            {timeframeLabel(candleTimeframe)} candle now:{' '}
+            {isLocalTimeCandle
+              ? 'Local time candle (1m) now:'
+              : `${timeframeLabel(candleTimeframe)} candle now:`}{' '}
             <span className={`font-bold ${candleIsUp ? 'text-up' : 'text-down'}`}>
               {candleIsUp ? 'UP (green)' : 'DOWN (red)'}
             </span>{' '}
