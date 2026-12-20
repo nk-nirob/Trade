@@ -42,6 +42,7 @@ import {
 import {
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   runTransaction,
   serverTimestamp,
@@ -133,6 +134,20 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
 }
 
 /**
+ * Read a user's profile from the SERVER only (never the local
+ * cache). The Admin gate's manual "Check again" uses this so a stale
+ * cached role can never produce a wrong definitive answer.
+ */
+export async function getUserProfileFromServer(
+  uid: string,
+): Promise<UserProfile | null> {
+  const { db } = getFirebase()
+  const snap = await getDocFromServer(doc(db, PROFILE_COLLECTION, uid))
+  if (!snap.exists()) return null
+  return toUserProfile(uid, snap.data())
+}
+
+/**
  * Live-subscribe the signed-in user's OWN profile doc. This is what
  * makes an approved deposit (or any admin real-balance change) show
  * up in the running session without a manual reload: AuthContext
@@ -142,13 +157,19 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
  */
 export function subscribeUserProfile(
   uid: string,
-  onProfile: (profile: UserProfile | null) => void,
+  onProfile: (
+    profile: UserProfile | null,
+    meta: { fromCache: boolean },
+  ) => void,
   onError?: () => void,
 ): () => void {
   const { db } = getFirebase()
   return onSnapshot(
     doc(db, PROFILE_COLLECTION, uid),
-    (snap) => onProfile(snap.exists() ? toUserProfile(uid, snap.data()) : null),
+    (snap) =>
+      onProfile(snap.exists() ? toUserProfile(uid, snap.data()) : null, {
+        fromCache: snap.metadata.fromCache,
+      }),
     () => onError?.(),
   )
 }
@@ -257,6 +278,16 @@ export async function ensureAnonymousProfile(user: User): Promise<UserProfile> {
  */
 export async function signInAnonymouslyUser(): Promise<User> {
   const { auth } = getFirebase()
+  // NEVER race a restoring persisted session: on reload the first
+  // auth callback can report null before the saved email session has
+  // been restored from IndexedDB. Signing in anonymously at that
+  // moment clobbers the email session with a guest session — the
+  // Admin gate then judges the guest uid and denies a genuine admin
+  // until a lucky reload restores the email user first. Wait until
+  // the initial auth state is definitive, and only go anonymous if
+  // there is still nobody signed in.
+  await auth.authStateReady()
+  if (auth.currentUser) return auth.currentUser
   const cred = await signInAnonymously(auth)
   return cred.user
 }

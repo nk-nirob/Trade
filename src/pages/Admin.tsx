@@ -25,10 +25,17 @@
  * totals (`LiveTotalsControls`) and candle control for every market
  * (`CandleControls`). No withdrawal yet.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
 import { ArrowLeft, RefreshCw, Search, ShieldAlert, TrendingUp } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { getUserProfile, subscribeUserProfile } from '../services/auth'
+import { getUserProfileFromServer, subscribeUserProfile } from '../services/auth'
+import {
+  adminGateReducer,
+  CACHE_GRACE_MS,
+  gateRetryDelayMs,
+  initialAdminGateView,
+  PROFILE_MISSING_GRACE_MS,
+} from '../services/adminGate'
 import {
   getUserStats,
   listAuditLog,
@@ -69,13 +76,22 @@ export default function Admin({
   // Firebase lands. While auth is unresolved the panel stays on
   // "Checking access…".
   const { user, authResolved } = useAuth()
-  const [gate, setGate] = useState<'checking' | 'admin' | 'denied'>('checking')
-  // Why the gate denied, shown on the denied screen so the account
-  // owner can self-diagnose the first-admin bootstrap: the role the
-  // server actually returned for THIS uid, a missing profile doc, or
-  // a read error (usually unpublished rules). Only the signed-in
-  // user's own role/uid are ever shown, to themselves.
-  const [gateDetail, setGateDetail] = useState<string | null>(null)
+  // Gate state machine (src/services/adminGate.ts): denied ONLY on a
+  // definitive answer — server profile role 'user', or a definitive
+  // guest session. Auth still resolving, profile read errors, a
+  // missing profile doc and stale cached snapshots all stay on
+  // "Checking access…" with retries, so a genuine admin never sees
+  // a denied flash and never needs reloads. The diagnostic detail
+  // (own role / retry reason) shows on checking and denied alike;
+  // only the signed-in user's own role/uid are ever shown, to
+  // themselves.
+  const [gateView, dispatchGate] = useReducer(
+    adminGateReducer,
+    initialAdminGateView,
+  )
+  const gate = gateView.state
+  const gateDetail = gateView.detail
+  const uid = user?.uid ?? null
   const [stats, setStats] = useState<UserStats | null>(null)
   const [users, setUsers] = useState<AdminUserRow[]>([])
   const [audit, setAudit] = useState<AdminAuditRecord[]>([])
@@ -93,75 +109,105 @@ export default function Admin({
   // The gate SUBSCRIBES to the profile instead of reading it once:
   // a role granted in the Firebase console while this page is open
   // (the first-admin bootstrap!) flips the gate to admin without a
-  // reload, and a revoked role flips it back to denied. A read
-  // error (e.g. rules not published yet) shows denied but keeps
-  // retrying, so publishing the rules also unblocks the page live.
+  // reload, and a revoked role flips it back to denied.
+  //
+  // Denied is rendered ONLY on a definitive answer (see
+  // adminGate.ts). A subscription error — common on first load when
+  // the auth token is not attached yet — keeps the gate on
+  // "Checking access…" and resubscribes with backoff; a missing
+  // profile doc and a stale cached snapshot get grace periods
+  // before they may deny. This is the fix for a genuine admin
+  // seeing "Access denied" until repeated reloads.
   useEffect(() => {
-    if (!authResolved) return
-    if (!user || user.uid.startsWith('local-guest-')) {
-      // No Firebase identity (signed out / local-guest fallback):
-      // there is no Firestore profile that could carry an admin role.
-      setGateDetail('Guest session — sign in with your email account.')
-      setGate('denied')
+    if (!authResolved) {
+      dispatchGate({ type: 'auth-pending' })
       return
     }
-    setGateDetail(null)
-    setGate('checking')
+    if (!uid || uid.startsWith('local-guest-')) {
+      // Definitive guest session (authResolved with no Firebase
+      // identity): there is no Firestore profile that could carry
+      // an admin role.
+      dispatchGate({ type: 'guest-definitive' })
+      return
+    }
+    dispatchGate({ type: 'identity-changed' })
     let cancelled = false
+    let attempt = 0
     let retryTimer: ReturnType<typeof setTimeout> | null = null
+    let missingTimer: ReturnType<typeof setTimeout> | null = null
+    let cacheTimer: ReturnType<typeof setTimeout> | null = null
     let unsubscribe: (() => void) | null = null
+    const clearTimer = (timer: ReturnType<typeof setTimeout> | null) => {
+      if (timer) clearTimeout(timer)
+      return null
+    }
     const subscribe = () => {
       if (cancelled) return
+      unsubscribe?.()
       unsubscribe = subscribeUserProfile(
-        user.uid,
-        (profile) => {
+        uid,
+        (profile, meta) => {
           if (cancelled) return
-          setGateDetail(
-            !profile
-              ? 'No profile document found for this account yet.'
-              : profile.role === 'admin'
-                ? null
-                : `Current role: ${profile.role}`,
-          )
-          setGate(profile?.role === 'admin' ? 'admin' : 'denied')
+          attempt = 0
+          if (profile) {
+            missingTimer = clearTimer(missingTimer)
+          } else if (!missingTimer) {
+            missingTimer = setTimeout(() => {
+              if (!cancelled) dispatchGate({ type: 'profile-missing-timeout' })
+            }, PROFILE_MISSING_GRACE_MS)
+          }
+          if (profile?.role === 'user' && meta.fromCache) {
+            if (!cacheTimer) {
+              cacheTimer = setTimeout(() => {
+                if (!cancelled) dispatchGate({ type: 'cache-timeout' })
+              }, CACHE_GRACE_MS)
+            }
+          } else {
+            cacheTimer = clearTimer(cacheTimer)
+          }
+          dispatchGate({
+            type: 'profile',
+            role: profile ? (profile.role === 'admin' ? 'admin' : 'user') : null,
+            fromCache: meta.fromCache,
+          })
         },
         () => {
           if (cancelled) return
-          setGateDetail('Could not read your profile (permission error). Retrying…')
-          setGate('denied')
-          // Permission errors are often just unpublished rules;
-          // keep retrying so the gate opens once they land.
-          retryTimer = setTimeout(subscribe, 3000)
+          dispatchGate({ type: 'profile-error' })
+          // Actually resubscribe (the errored listener is dead),
+          // with backoff, until the profile resolves definitively.
+          retryTimer = setTimeout(subscribe, gateRetryDelayMs(attempt))
+          attempt += 1
         },
       )
     }
     subscribe()
     return () => {
       cancelled = true
-      if (retryTimer) clearTimeout(retryTimer)
+      clearTimer(retryTimer)
+      clearTimer(missingTimer)
+      clearTimer(cacheTimer)
       unsubscribe?.()
     }
-  }, [authResolved, user])
+  }, [authResolved, uid])
 
-  /** Manual re-check from the denied screen (fresh server read). */
+  /** Manual re-check from the denied screen (fresh SERVER read). */
   const checkAgain = useCallback(async () => {
-    if (!user || user.uid.startsWith('local-guest-')) return
-    setGate('checking')
+    if (!uid || uid.startsWith('local-guest-')) return
+    dispatchGate({ type: 'identity-changed' })
     try {
-      const profile = await getUserProfile(user.uid)
-      setGateDetail(
-        !profile
-          ? 'No profile document found for this account yet.'
-          : profile.role === 'admin'
-            ? null
-            : `Current role: ${profile.role}`,
-      )
-      setGate(profile?.role === 'admin' ? 'admin' : 'denied')
+      const profile = await getUserProfileFromServer(uid)
+      dispatchGate({
+        type: 'profile',
+        role: profile ? (profile.role === 'admin' ? 'admin' : 'user') : null,
+        fromCache: false,
+      })
     } catch {
-      setGateDetail('Could not read your profile (permission error). Retrying…')
-      setGate('denied')
+      // Still not definitive: stay on checking; the live
+      // subscription above keeps retrying with backoff.
+      dispatchGate({ type: 'profile-error' })
     }
-  }, [user])
+  }, [uid])
 
   const refresh = useCallback(async () => {
     if (!user || gate !== 'admin') return
@@ -204,10 +250,34 @@ export default function Admin({
 
   const selectedUser = users.find((u) => u.uid === selectedUid) ?? null
 
+  // If checking drags on (very slow network), say so instead of
+  // leaving a bare spinner line — still never a denied flash.
+  const [checkingSlow, setCheckingSlow] = useState(false)
+  useEffect(() => {
+    if (gate !== 'checking') {
+      setCheckingSlow(false)
+      return
+    }
+    const timer = setTimeout(() => setCheckingSlow(true), 15_000)
+    return () => clearTimeout(timer)
+  }, [gate])
+
   if (!authResolved || gate === 'checking') {
     return (
       <div className="mx-auto flex min-h-[60vh] w-full max-w-6xl items-center justify-center px-4 py-10">
-        <p className="text-sm text-slate-400">Checking access…</p>
+        <div className="text-center">
+          <p className="text-sm text-slate-400">Checking access…</p>
+          {gateDetail ? (
+            <p className="mt-2 text-xs font-semibold text-amber-300">{gateDetail}</p>
+          ) : checkingSlow ? (
+            <p className="mt-2 text-xs text-slate-500">
+              Still checking — this can take a while on a slow connection.
+            </p>
+          ) : null}
+          {user?.email ? (
+            <p className="mt-2 text-xs text-slate-500">Signed in as {user.email}</p>
+          ) : null}
+        </div>
       </div>
     )
   }

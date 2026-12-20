@@ -12,7 +12,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test:market-control": "node_modules/.bin/tsc --ignoreConfig scripts/test-market-control.ts --outDir /tmp/nk-trader-test-market-control --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-market-control/scripts/test-market-control.js",
-    "test:profile-rules": "node_modules/.bin/tsc --ignoreConfig scripts/test-profile-rules.ts --outDir /tmp/nk-trader-test-profile-rules --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-profile-rules/scripts/test-profile-rules.js"
+    "test:profile-rules": "node_modules/.bin/tsc --ignoreConfig scripts/test-profile-rules.ts --outDir /tmp/nk-trader-test-profile-rules --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-profile-rules/scripts/test-profile-rules.js",
+    "test:admin-gate": "node_modules/.bin/tsc --ignoreConfig scripts/test-admin-gate.ts --outDir /tmp/nk-trader-test-admin-gate --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-admin-gate/scripts/test-admin-gate.js"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
