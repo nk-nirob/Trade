@@ -75,6 +75,7 @@ import {
 import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, Eye, EyeOff, History, LifeBuoy, LogOut, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
 import SiteLogo from '../components/SiteLogo'
 import AccountDropdown from '../components/AccountDropdown'
+import DepositModal from '../components/DepositModal'
 import PairBadges from '../components/PairBadges'
 import {
   AccountModal,
@@ -614,13 +615,19 @@ interface TradeMark {
 
 export default function Trade({
   onGoHome,
+  onGoSignIn,
+  onGoSignUp,
   initialPair,
 }: {
   onGoHome: () => void
+  /** Open Sign In (deposit guest prompt). */
+  onGoSignIn: () => void
+  /** Open Sign Up (deposit guest prompt). */
+  onGoSignUp: () => void
   /** OTC pair to open pre-selected (e.g. from the Home page OTC list). */
   initialPair?: OtcPair
 }) {
-  const { user, profile, isLocalGuest, signOut } = useAuth()
+  const { user, profile, isAnonymous, isLocalGuest, authResolved, signOut } = useAuth()
   /**
    * The engine runs under the signed-in user's uid with
    * Firestore-backed persistence. AuthContext provides an immediate
@@ -820,8 +827,8 @@ export default function Trade({
   const [sessionOpen, setSessionOpen] = useState<number | null>(null)
   const [lastCandle, setLastCandle] = useState<Candle | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  /** Mobile portrait only: deposit notice, market sheet, promo card. */
-  const [showDepositNotice, setShowDepositNotice] = useState(false)
+  /** Deposit modal, mobile market sheet and promo card visibility. */
+  const [showDepositModal, setShowDepositModal] = useState(false)
   const [showPromo, setShowPromo] = useState(true)
   const [mobileMarketOpen, setMobileMarketOpen] = useState(false)
   /** Mobile only: small chart-settings menu (timeframe + chart type) opened by the 3-dot button over the chart. */
@@ -3564,8 +3571,8 @@ export default function Trade({
       {/* ---------- Desktop/tablet top bar (md+) — Quotex-style ----------
           Hamburger, NK logo + wordmark, bell, balance, Deposit.
           (No bonus banner: the 50% deposit bonus is turned off.) There is no Withdrawal control anywhere
-          in the app, so none is added here — Deposit stays a notice
-          only, as before. The old Navbar (Home/Trade links, Sign out,
+          in the app, so none is added here. Deposit opens the manual
+          deposit flow (admin-managed methods). The old Navbar (Home/Trade links, Sign out,
           Back to home) is replaced by this bar: Home is the logo button,
           Sign out sits beside Deposit. (Admin lives at /nkadmin only —
           no Admin button in the user UI.) */}
@@ -3618,7 +3625,7 @@ export default function Trade({
             accountId={user?.uid ?? ''}
             align="right"
             onSelectMode={applyAccountMode}
-            onDeposit={() => setShowDepositNotice(true)}
+            onDeposit={() => setShowDepositModal(true)}
             onOpenPanel={(p) => setPanel(p)}
             onSignOut={() => void signOut()}
           />
@@ -3633,7 +3640,7 @@ export default function Trade({
           </button>
           <button
             type="button"
-            onClick={() => setShowDepositNotice(true)}
+            onClick={() => setShowDepositModal(true)}
             className="rounded-lg bg-up px-3.5 py-2 text-sm font-bold whitespace-nowrap text-white transition-opacity hover:opacity-90"
           >
             Deposit
@@ -3659,7 +3666,7 @@ export default function Trade({
             accountId={user?.uid ?? ''}
             align="left"
             onSelectMode={applyAccountMode}
-            onDeposit={() => setShowDepositNotice(true)}
+            onDeposit={() => setShowDepositModal(true)}
             onOpenPanel={(p) => setPanel(p)}
             onSignOut={() => void signOut()}
           />
@@ -3679,7 +3686,7 @@ export default function Trade({
             </button>
             <button
               type="button"
-              onClick={() => setShowDepositNotice(true)}
+              onClick={() => setShowDepositModal(true)}
               className="rounded-lg bg-up px-2.5 py-1.5 text-xs font-bold whitespace-nowrap text-white transition-opacity hover:opacity-90"
             >
               Deposit
@@ -5057,7 +5064,7 @@ export default function Trade({
           onSelectMode={applyAccountMode}
           onDeposit={() => {
             setPanel(null)
-            setShowDepositNotice(true)
+            setShowDepositModal(true)
           }}
           accountId={user?.uid ?? ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
@@ -5081,35 +5088,25 @@ export default function Trade({
         />
       )}
 
-      {/* Deposit demo notice — shared by phone and desktop (was inside
-          the phone-only container, so the desktop Deposit button had no
-          modal; same markup, now rendered for both). */}
-      {showDepositNotice && (
-        <div
-          className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Deposit"
-          onClick={() => setShowDepositNotice(false)}
-        >
-          <div
-            className="w-full max-w-lg rounded-t-2xl border border-white/10 bg-ink-900 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className="text-lg font-bold text-white">Deposit</h3>
-            <p className="mt-2 text-sm leading-relaxed text-slate-400">
-              Deposits are not available yet. Your balance is practice money — no real
-              money is involved.
-            </p>
-            <button
-              type="button"
-              onClick={() => setShowDepositNotice(false)}
-              className="mt-4 w-full rounded-xl bg-up px-4 py-2.5 text-sm font-bold text-white"
-            >
-              Got it
-            </button>
-          </div>
-        </div>
+      {/* Manual deposit flow — shared by phone, tablet and desktop.
+          Methods are admin-managed; guests get a sign-in prompt. */}
+      {showDepositModal && (
+        <DepositModal
+          uid={user?.uid ?? ''}
+          displayName={profile?.displayName || user?.displayName || 'Trader'}
+          email={profile?.email || user?.email || ''}
+          canDeposit={!isLocalGuest && !isAnonymous}
+          authResolved={authResolved}
+          onClose={() => setShowDepositModal(false)}
+          onGoSignIn={() => {
+            setShowDepositModal(false)
+            onGoSignIn()
+          }}
+          onGoSignUp={() => {
+            setShowDepositModal(false)
+            onGoSignUp()
+          }}
+        />
       )}
     </div>
   )

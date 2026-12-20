@@ -81,6 +81,8 @@ export type AdminAuditType =
   | 'real_balance_adjust'
   | 'role_change'
   | 'indicator_change'
+  | 'deposit_approve'
+  | 'deposit_reject'
 
 export interface AdminAuditRecord {
   id: string
@@ -92,6 +94,11 @@ export interface AdminAuditRecord {
   oldRole?: string
   newRole?: string
   reason?: string
+  depositRequestId?: string
+  methodId?: string
+  methodName?: string
+  currency?: string
+  amountUsd?: number
   createdAtMs: number | null
 }
 
@@ -380,7 +387,11 @@ export async function listAuditLog(
           ? 'real_balance_adjust'
           : data.type === 'indicator_change'
             ? 'indicator_change'
-            : 'balance_adjust'
+            : data.type === 'deposit_approve'
+              ? 'deposit_approve'
+              : data.type === 'deposit_reject'
+                ? 'deposit_reject'
+                : 'balance_adjust'
     return {
       id: d.id,
       type,
@@ -391,6 +402,12 @@ export async function listAuditLog(
       oldRole: typeof data.oldRole === 'string' ? data.oldRole : undefined,
       newRole: typeof data.newRole === 'string' ? data.newRole : undefined,
       reason: typeof data.reason === 'string' ? data.reason : undefined,
+      depositRequestId:
+        typeof data.depositRequestId === 'string' ? data.depositRequestId : undefined,
+      methodId: typeof data.methodId === 'string' ? data.methodId : undefined,
+      methodName: typeof data.methodName === 'string' ? data.methodName : undefined,
+      currency: typeof data.currency === 'string' ? data.currency : undefined,
+      amountUsd: typeof data.amountUsd === 'number' ? data.amountUsd : undefined,
       createdAtMs: timestampToMs(data.createdAt),
     }
   })

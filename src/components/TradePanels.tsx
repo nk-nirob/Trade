@@ -706,7 +706,7 @@ export function AccountModal({
   accountMode: AccountMode
   /** Called when the Demo or Real row is tapped — switches the active account. */
   onSelectMode: (mode: AccountMode) => void
-  /** Opens the existing deposit notice (the "Deposit Now" link under Real). */
+  /** Opens the deposit flow (the "Deposit Now" link under Real). */
   onDeposit: () => void
   accountId: string
   /** Real display name from the signed-in Firebase profile. */

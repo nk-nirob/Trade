@@ -9,7 +9,7 @@
  *     text — no CHANGE button, no currency switching, no profit %,
  *     no tier, no daily limit)
  *   - "Live Account" radio row (realBalanceUsd) with ONLY a "Deposit Now"
- *     link underneath it (opens the existing deposit notice)
+ *     link underneath it (opens the deposit flow)
  *   - "Demo Account" radio row (demo balance) with a pencil that opens
  *     an inline editor directly below the row in this panel ("New
  *     value" input + full-width blue Confirm button) — it does NOT
@@ -52,7 +52,7 @@ export default function AccountDropdown({
   /** 'right' under the desktop pill at the bar's right end, 'left' under the phone pill at the left end. */
   align: 'left' | 'right'
   onSelectMode: (mode: AccountMode) => void
-  /** Opens the existing deposit notice. */
+  /** Opens the deposit flow. */
   onDeposit: () => void
   /** Opens an existing modal ('history' = Trades, 'account' = My account / demo-balance editor). */
   onOpenPanel: (panel: AccountDropdownPanel) => void

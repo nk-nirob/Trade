@@ -42,6 +42,7 @@ import {
 import {
   doc,
   getDoc,
+  onSnapshot,
   runTransaction,
   serverTimestamp,
   type DocumentData,
@@ -121,6 +122,27 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const snap = await getDoc(doc(db, PROFILE_COLLECTION, uid))
   if (!snap.exists()) return null
   return toUserProfile(uid, snap.data())
+}
+
+/**
+ * Live-subscribe the signed-in user's OWN profile doc. This is what
+ * makes an approved deposit (or any admin real-balance change) show
+ * up in the running session without a manual reload: AuthContext
+ * feeds every snapshot into profile state, and the Trade engine
+ * adopts the changed `realBalanceUsd`. Errors are swallowed by the
+ * caller — the last known profile stays on screen.
+ */
+export function subscribeUserProfile(
+  uid: string,
+  onProfile: (profile: UserProfile | null) => void,
+  onError?: () => void,
+): () => void {
+  const { db } = getFirebase()
+  return onSnapshot(
+    doc(db, PROFILE_COLLECTION, uid),
+    (snap) => onProfile(snap.exists() ? toUserProfile(uid, snap.data()) : null),
+    () => onError?.(),
+  )
 }
 
 /**

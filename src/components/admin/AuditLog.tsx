@@ -6,8 +6,8 @@ export default function AuditLog({ records }: { records: AdminAuditRecord[] }) {
   if (records.length === 0) {
     return (
       <div className="rounded-2xl border border-ink-700 bg-ink-900 px-4 py-8 text-center text-sm text-slate-400">
-        No admin actions recorded yet. Balance, real-balance, role and indicator changes will
-        appear here.
+        No admin actions recorded yet. Balance, real-balance, role, indicator and deposit
+        changes will appear here.
       </div>
     )
   }
@@ -34,7 +34,11 @@ export default function AuditLog({ records }: { records: AdminAuditRecord[] }) {
                         ? 'bg-amber-400/15 text-amber-300'
                         : record.type === 'indicator_change'
                           ? 'bg-violet-400/15 text-violet-300'
-                          : 'bg-up/15 text-up'
+                          : record.type === 'deposit_approve'
+                            ? 'bg-up/15 text-up'
+                            : record.type === 'deposit_reject'
+                              ? 'bg-down/15 text-down'
+                              : 'bg-up/15 text-up'
                   }`}
                 >
                   {record.type === 'balance_adjust'
@@ -43,7 +47,11 @@ export default function AuditLog({ records }: { records: AdminAuditRecord[] }) {
                       ? 'Real balance'
                       : record.type === 'indicator_change'
                         ? 'Indicators'
-                        : 'Role change'}
+                        : record.type === 'deposit_approve'
+                          ? 'Deposit approved'
+                          : record.type === 'deposit_reject'
+                            ? 'Deposit rejected'
+                            : 'Role change'}
                 </span>
               </td>
               <td className="px-4 py-3 text-slate-300">
@@ -52,6 +60,32 @@ export default function AuditLog({ records }: { records: AdminAuditRecord[] }) {
                     <span className="font-mono text-xs break-all">{record.targetUid}</span>
                     {record.reason && (
                       <div className="mt-0.5 text-xs text-slate-400">{record.reason}</div>
+                    )}
+                  </>
+                ) : record.type === 'deposit_approve' || record.type === 'deposit_reject' ? (
+                  <>
+                    <span className="font-mono text-xs break-all">{record.targetUid}</span>
+                    <div className="mt-0.5">
+                      {record.methodName ?? record.methodId ?? 'Deposit'} ·{' '}
+                      <span className="font-bold text-white">
+                        {formatUsd(record.amountUsd ?? 0)}
+                      </span>
+                      {record.type === 'deposit_approve' &&
+                        record.oldBalance !== undefined &&
+                        record.newBalance !== undefined && (
+                          <>
+                            {' '}
+                            · {formatUsd(record.oldBalance)} →{' '}
+                            <span className="font-bold text-white">
+                              {formatUsd(record.newBalance)}
+                            </span>
+                          </>
+                        )}
+                    </div>
+                    {record.depositRequestId && (
+                      <div className="mt-0.5 font-mono text-xs break-all text-slate-500">
+                        Request {record.depositRequestId}
+                      </div>
                     )}
                   </>
                 ) : record.type === 'balance_adjust' || record.type === 'real_balance_adjust' ? (

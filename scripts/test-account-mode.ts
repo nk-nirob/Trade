@@ -172,9 +172,14 @@ async function main(): Promise<void> {
   assertClose(reloaded.getRealBalance(), 109.4, 'reload keeps post-trade real balance')
   assert(reloaded.syncRealBalanceFromProfile(100) === false, 'reload re-adopt is a no-op')
   assertClose(reloaded.getRealBalance(), 109.4, 'reload re-adopt leaves winnings alone')
-  // ...but a LATER admin grant is still picked up.
+  // ...but a LATER profile increase (admin grant or approved deposit)
+  // is picked up as a DELTA: profile $100 -> $150 adds $50 to the
+  // post-trade $109.40 instead of wiping the winnings back to $150.
   assert(reloaded.syncRealBalanceFromProfile(150) === true, 'later grant $150 is adopted')
-  assertClose(reloaded.getRealBalance(), 150, 'later grant replaces the real balance')
+  assertClose(reloaded.getRealBalance(), 159.4, 'later grant adds its delta to the real balance')
+  // An approved $10 deposit (profile $150 -> $160) likewise adds $10.
+  assert(reloaded.syncRealBalanceFromProfile(160) === true, 'deposit credit is adopted')
+  assertClose(reloaded.getRealBalance(), 169.4, 'deposit credit adds to the real balance')
 
   // 6. Switching mid-trade moves nothing: open a demo trade, then a
   // real trade, settle both — each settles into its own balance.
@@ -200,13 +205,13 @@ async function main(): Promise<void> {
   assert(realPos2.accountMode === 'real', 'second real position is tagged real')
   snap = await reloaded.getSnapshot()
   assertClose(snap.demoBalanceUsd, 9980, 'demo stake deducted from demo only')
-  assertClose(snap.realBalanceUsd, 140, 'real stake deducted from real only')
+  assertClose(snap.realBalanceUsd, 159.4, 'real stake deducted from real only')
   // Exit 99: DOWN wins, UP loses.
   const settledBoth = await reloaded.settleDue(Date.now() + 6000, priceAt(99))
   assert(settledBoth.length === 2, 'both open trades settle')
   snap = await reloaded.getSnapshot()
   assertClose(snap.demoBalanceUsd, 10_018.8, 'demo DOWN win settles into demo (9980 + 38.80)')
-  assertClose(snap.realBalanceUsd, 140, 'real UP loss settles into real (140 + 0)')
+  assertClose(snap.realBalanceUsd, 159.4, 'real UP loss settles into real (159.40 + 0)')
   const demoRecord = snap.history.find((h) => h.id === demoPos.id)
   const realRecord = snap.history.find((h) => h.id === realPos2.id)
   assert(demoRecord?.accountMode === 'demo', 'demo history record tagged demo')
@@ -217,14 +222,14 @@ async function main(): Promise<void> {
   // 7. setBalance (demo editor) only ever touches the demo balance.
   reloaded.setBalance(5000)
   assertClose(reloaded.getDemoBalance(), 5000, 'setBalance changes demo')
-  assertClose(reloaded.getRealBalance(), 140, 'setBalance leaves real untouched')
+  assertClose(reloaded.getRealBalance(), 159.4, 'setBalance leaves real untouched')
 
   // 8. resetDemo restores the demo start and returns real to the last
-  // adopted admin grant ($150), clearing positions and history.
+  // adopted profile value ($160), clearing positions and history.
   reloaded.resetDemo()
   snap = await reloaded.getSnapshot()
   assertClose(snap.demoBalanceUsd, 10_000, 'reset restores demo starting balance')
-  assertClose(snap.realBalanceUsd, 150, 'reset returns real to the adopted grant')
+  assertClose(snap.realBalanceUsd, 160, 'reset returns real to the adopted profile value')
   assert(snap.history.length === 0, 'reset clears history')
   assert(snap.openPositions.length === 0, 'reset clears open positions')
 

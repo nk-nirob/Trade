@@ -37,7 +37,8 @@ rules_version = '2';
 //  users/{uid}                   — profile (+ lastSeen / isOnline, realBalanceUsd)
 //  users/{uid}/demoAccount/state — live demo trading state / balance
 //  users/{uid}/positions/{id} | trades/{id} | holdings/{symbol}
-//  adminAudit/{id}               — balance_adjust / real_balance_adjust / role_change / indicator_change records
+//  adminAudit/{id}               — balance_adjust / real_balance_adjust / role_change / indicator_change /
+//                                  deposit_approve / deposit_reject records
 //  markets/nkb                   — NKB market document
 //  markets/nkb/state             — NKB simulated market state
 //  markets/nkb/events/{id}       — scheduled NKB UP/DOWN events
@@ -47,6 +48,9 @@ rules_version = '2';
 //  settings/indicators           — chart indicator list (admin-managed); admin-write, signed-in read
 //  leaderboard/{uid}             — live-account leaderboard entry; owner-write,
 //                                  others read only when realProfitUsd > 0
+//  settings/payments             — dynamic deposit methods + rate/limits; admin-write, signed-in read
+//  depositRequests/{id}          — manual deposit requests; owner-create/read own,
+//                                  admin-read all + pending-only review
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -153,7 +157,8 @@ service cloud.firestore {
       return d.adminUid == request.auth.uid
         && d.createdAt == request.time
         && (d.type == 'balance_adjust' || d.type == 'real_balance_adjust'
-          || d.type == 'role_change' || d.type == 'indicator_change')
+          || d.type == 'role_change' || d.type == 'indicator_change'
+          || d.type == 'deposit_approve' || d.type == 'deposit_reject')
         && d.keys().hasAll(['type', 'targetUid', 'adminUid', 'createdAt']);
     }
 
@@ -228,6 +233,114 @@ service cloud.firestore {
         && d.realTradeCount >= 0
         && d.realTradeCount <= 1000000
         && d.updatedAt is timestamp;
+    }
+
+
+    // ---- Manual deposits ------------------------------------------
+    // Deposit methods are FULLY admin-managed: `settings/payments`
+    // holds a dynamic methods array (id, name, account, currency,
+    // instructions, enabled, sortOrder) plus the global USD->BDT
+    // rate and min/max. The admin service validates every method;
+    // these rules validate the doc envelope. Only admins may write.
+    function validPaymentSettings() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['methods', 'usdToBdtRate', 'minDepositUsd',
+          'maxDepositUsd', 'updatedAt', 'updatedBy'])
+        && d.methods is list
+        && d.methods.size() <= 30
+        && d.usdToBdtRate is number
+        && d.usdToBdtRate > 0
+        && d.usdToBdtRate <= 10000
+        && d.minDepositUsd is number
+        && d.minDepositUsd > 0
+        && d.maxDepositUsd is number
+        && d.maxDepositUsd >= d.minDepositUsd
+        && d.maxDepositUsd <= 1000000
+        && d.updatedAt is timestamp
+        && d.updatedBy == request.auth.uid;
+    }
+
+    // A user-created deposit request: registered users only (never
+    // anonymous), exact shape per currency, method id/name snapshots
+    // as length-capped strings (dynamic methods — NOT a fixed enum),
+    // and the USD value re-checked against the admin's rate/limits
+    // in `settings/payments` so a tampered client cannot invent a
+    // credit. BDT proof = sender number + TrxID; USD proof = TxHash.
+    function validDepositCreate() {
+      let d = request.resource.data;
+      let s = get(/databases/$(database)/documents/settings/payments).data;
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && d.uid == request.auth.uid
+        && d.displayName is string
+        && d.displayName.size() > 0
+        && d.displayName.size() <= 80
+        && d.email is string
+        && d.email.size() >= 3
+        && d.email.size() <= 254
+        && d.methodId is string
+        && d.methodId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && d.methodName is string
+        && d.methodName.size() > 0
+        && d.methodName.size() <= 60
+        && (d.currency == 'BDT' || d.currency == 'USD')
+        && s.usdToBdtRate is number
+        && s.usdToBdtRate > 0
+        && s.minDepositUsd is number
+        && s.maxDepositUsd is number
+        && d.amountUsd is number
+        && d.amountUsd > 0
+        && d.amountUsd >= s.minDepositUsd
+        && d.amountUsd <= s.maxDepositUsd
+        && d.amountUsd <= 1000000
+        && d.status == 'pending'
+        && d.createdAt == request.time
+        && (
+          (d.currency == 'BDT'
+            && d.keys().hasOnly(['uid', 'displayName', 'email', 'methodId',
+                'methodName', 'currency', 'amountBdt', 'amountUsd',
+                'senderNumber', 'trxId', 'status', 'createdAt'])
+            && d.amountBdt is number
+            && d.amountBdt > 0
+            && d.amountBdt <= 1000000000
+            && math.abs(d.amountUsd - d.amountBdt / s.usdToBdtRate) <= 0.011
+            && d.senderNumber is string
+            && d.senderNumber.matches('^[+0-9][0-9 -]{5,31}$')
+            && d.trxId is string
+            && d.trxId.matches('^[A-Za-z0-9-]{4,64}$'))
+          || (d.currency == 'USD'
+            && d.keys().hasOnly(['uid', 'displayName', 'email', 'methodId',
+                'methodName', 'currency', 'amountUsdt', 'amountUsd',
+                'txHash', 'status', 'createdAt'])
+            && d.amountUsdt is number
+            && d.amountUsdt > 0
+            && d.amountUsdt <= 1000000
+            && math.abs(d.amountUsd - d.amountUsdt) <= 0.011
+            && d.txHash is string
+            && d.txHash.matches('^[A-Za-z0-9-]{8,128}$'))
+        );
+    }
+
+    // Admin review — the double-credit guard. A request may move
+    // ONLY from 'pending' to 'approved'/'rejected', touching only
+    // the review fields, with creditedUsd pinned to the request's
+    // amountUsd. Re-approving an already-reviewed request is denied,
+    // which fails the whole approval batch (status + balance credit
+    // + audit), so a deposit can never be credited twice.
+    function validDepositReview() {
+      let d = request.resource.data;
+      return resource.data.status == 'pending'
+        && d.reviewedAt == request.time
+        && d.reviewedBy == request.auth.uid
+        && (
+          (d.status == 'approved'
+            && d.diff(resource.data).changedKeys()
+              .hasOnly(['status', 'reviewedAt', 'reviewedBy', 'creditedUsd'])
+            && d.creditedUsd == resource.data.amountUsd)
+          || (d.status == 'rejected'
+            && d.diff(resource.data).changedKeys()
+              .hasOnly(['status', 'reviewedAt', 'reviewedBy']))
+        );
     }
 
     // ---- User documents -------------------------------------------
@@ -341,6 +454,29 @@ service cloud.firestore {
     match /leaderboard/{uid} {
       allow read: if isSignedIn() && (resource.data.realProfitUsd > 0 || isOwner(uid));
       allow create, update: if isOwner(uid) && validLeaderboardDoc(uid);
+      allow delete: if false;
+    }
+
+
+    // ---- Payment settings -----------------------------------------
+    // Dynamic deposit methods + rate/limits (see
+    // `src/services/deposits.ts` and the Admin Panel Payment
+    // Settings section). Any signed-in user may read them (the
+    // deposit screen renders methods from here); only admins write.
+    match /settings/payments {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() && validPaymentSettings();
+    }
+
+    // ---- Deposit requests -----------------------------------------
+    // Owners create + read their own requests; admins read all and
+    // review pending ones (approve credits the profile real balance
+    // in the same batch — that write is governed by the admin
+    // real-balance rule above). Nobody deletes a request.
+    match /depositRequests/{requestId} {
+      allow read: if isOwner(resource.data.uid) || isAdmin();
+      allow create: if validDepositCreate();
+      allow update: if isAdmin() && validDepositReview();
       allow delete: if false;
     }
 

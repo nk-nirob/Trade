@@ -19,8 +19,9 @@
  * panel has no button or link in the user UI. See `src/services/admin.ts`.
  *
  * This page is exported only — the coordinator wires the route and
- * the navbar link. It also renders the NKB market controls
- * (`NkbControls`); it does not contain deposit/withdrawal.
+ * the navbar link. It also renders the deposit review queue, the
+ * fully admin-managed Payment Settings (dynamic deposit methods),
+ * and the NKB market controls (`NkbControls`). No withdrawal yet.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, RefreshCw, Search, ShieldAlert, TrendingUp } from 'lucide-react'
@@ -36,6 +37,8 @@ import {
 } from '../services/admin'
 import AuditLog from '../components/admin/AuditLog'
 import BrandingControls from '../components/admin/BrandingControls'
+import DepositRequestsControls from '../components/admin/DepositRequestsControls'
+import PaymentSettingsControls from '../components/admin/PaymentSettingsControls'
 import IndicatorControls from '../components/admin/IndicatorControls'
 import NkbControls from '../components/admin/NkbControls'
 import StatCards from '../components/admin/StatCards'
@@ -196,7 +199,7 @@ export default function Admin({
           </button>
           <h1 className="text-2xl font-bold text-white sm:text-3xl">Admin Panel</h1>
           <p className="mt-1 text-sm text-slate-400">
-            User management, presence and admin activity — demo accounts only.
+            User management, deposits, presence and admin activity.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -297,6 +300,31 @@ export default function Admin({
       </div>
 
       <section className="mt-8">
+        <h2 className="text-lg font-bold text-white">Deposit requests</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          Verify each payment, then approve to credit the user&apos;s Live
+          balance or reject it.
+        </p>
+        <div className="mt-3">
+          <DepositRequestsControls
+            adminUid={user.uid}
+            onChanged={() => void refresh()}
+          />
+        </div>
+      </section>
+
+      <section className="mt-8">
+        <h2 className="text-lg font-bold text-white">Payment Settings</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          Deposit methods are fully admin-managed — add, edit, reorder,
+          enable/disable or delete methods, and set the rate and limits.
+        </p>
+        <div className="mt-3">
+          <PaymentSettingsControls />
+        </div>
+      </section>
+
+      <section className="mt-8">
         <h2 className="text-lg font-bold text-white">Markets</h2>
         <p className="mt-1 text-sm text-slate-400">
           The {OTC_PAIRS.length} active markets. All prices are simulated (demo).
@@ -376,8 +404,8 @@ export default function Admin({
       <section className="mt-8">
         <h2 className="text-lg font-bold text-white">Audit log</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Every balance adjustment, real-balance change, role change and indicator change,
-          latest first.
+          Every balance adjustment, real-balance change, role change, indicator change
+          and deposit approval/rejection, latest first.
         </p>
         <div className="mt-3">
           <AuditLog records={audit} />

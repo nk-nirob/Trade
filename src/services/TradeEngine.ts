@@ -32,10 +32,11 @@
  *   trade always settles real. Demo trades never touch the real balance
  *   and vice versa.
  * - Real balance comes from the Firebase profile (`realBalanceUsd`,
- *   admin-only, $0 by default). `syncRealBalanceFromProfile` adopts a
- *   profile value only when it CHANGED since the last adoption, so an
- *   admin grant is picked up while a reload never wipes real winnings
- *   back to the profile value. Real trading is BLOCKED while the real
+ *   admin-only, $0 by default). `syncRealBalanceFromProfile` applies
+ *   only the CHANGE since the last adoption as a delta, so an admin
+ *   grant or approved deposit is added to the engine's current real
+ *   balance while a reload never wipes real winnings/losses back to
+ *   the profile value. Real trading is BLOCKED while the real
  *   balance is below the selected pair's minimum trade ($0.40, $5 for
  *   NKB) — see `realBlockedMessage`.
  * - Placing a trade deducts the stake immediately from its mode's
@@ -267,19 +268,32 @@ export class TradeEngine {
 
   /**
    * Adopt the Firebase profile's real balance (`profile.realBalanceUsd`,
-   * admin-only) — but only when it CHANGED since the last adoption.
-   * The profile is the admin's grant: a new grant must reach the
-   * engine, but the engine's own post-trade real balance must NOT be
-   * overwritten by a stale profile value on reload (a user who won
-   * real trades keeps those winnings until the admin changes the
-   * grant again). Returns true when a new value was adopted.
-   * No-op while the profile has not loaded yet (non-finite value).
+   * admin-only) — but only the CHANGE since the last adoption.
+   * The profile is the admin/deposit ledger: a new grant or approved
+   * deposit must reach the engine as a delta added to its current
+   * real balance, but the engine's own post-trade real balance must
+   * NOT be overwritten by the profile value (a user who won or lost
+   * real trades keeps that P&L when a deposit is credited). The very
+   * first adoption (no baseline yet) sets the balance outright.
+   * Returns true when a new value was adopted. No-op while the
+   * profile has not loaded yet (non-finite value).
    */
   syncRealBalanceFromProfile(profileRealBalanceUsd: number): boolean {
     if (!Number.isFinite(profileRealBalanceUsd)) return false
-    if (this.lastAdoptedProfileRealBalanceUsd === profileRealBalanceUsd) return false
-    this.lastAdoptedProfileRealBalanceUsd = profileRealBalanceUsd
-    this.realBalanceUsd = Math.max(0, Math.round(profileRealBalanceUsd * 100) / 100)
+    const nextProfileBalance = Math.max(
+      0,
+      Math.round(profileRealBalanceUsd * 100) / 100,
+    )
+    if (this.lastAdoptedProfileRealBalanceUsd === nextProfileBalance) return false
+    const delta =
+      this.lastAdoptedProfileRealBalanceUsd === undefined
+        ? nextProfileBalance - this.realBalanceUsd
+        : nextProfileBalance - this.lastAdoptedProfileRealBalanceUsd
+    this.lastAdoptedProfileRealBalanceUsd = nextProfileBalance
+    this.realBalanceUsd = Math.max(
+      0,
+      Math.round((this.realBalanceUsd + delta) * 100) / 100,
+    )
     this.persist()
     this.emit()
     return true

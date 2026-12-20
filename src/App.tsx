@@ -107,7 +107,14 @@ function AppContent() {
   }
 
   if (page === 'trade') {
-    return <Trade onGoHome={() => setPage('home')} initialPair={tradePair} />
+    return (
+      <Trade
+        onGoHome={() => setPage('home')}
+        onGoSignIn={() => setPage('signin')}
+        onGoSignUp={() => setPage('signup')}
+        initialPair={tradePair}
+      />
+    )
   }
 
   return <Home onGoTrade={goTrade} onGoSignIn={() => setPage('signin')} />

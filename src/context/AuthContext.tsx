@@ -62,6 +62,7 @@ import {
   onAuthChanged,
   signInAnonymouslyUser,
   signOut as authSignOut,
+  subscribeUserProfile,
 } from '../services/auth'
 import {
   ANONYMOUS_DEMO_BALANCE_USD,
@@ -201,6 +202,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthResolved(true)
   }
 
+  /**
+   * Live profile subscription (own doc only): an approved deposit or
+   * admin real-balance change updates profile state in the running
+   * session, so the credited Live balance shows without a reload.
+   * Started after the profile is ensured; stopped on sign-out, user
+   * change and unmount. A null snapshot never clears the last known
+   * profile.
+   */
+  const profileUnsubscribeRef = useRef<(() => void) | null>(null)
+  const profileUidRef = useRef<string | null>(null)
+  const stopProfileSubscription = () => {
+    profileUnsubscribeRef.current?.()
+    profileUnsubscribeRef.current = null
+  }
+  const startProfileSubscription = (uid: string) => {
+    stopProfileSubscription()
+    profileUidRef.current = uid
+    try {
+      profileUnsubscribeRef.current = subscribeUserProfile(uid, (next) => {
+        if (profileUidRef.current === uid && next) setProfile(next)
+      })
+    } catch {
+      // Subscription is best-effort; the ensured profile stays.
+    }
+  }
+
   useEffect(() => {
     let cancelled = false
 
@@ -211,6 +238,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
      */
     const activateLocalGuest = async () => {
       if (cancelled) return
+      stopProfileSubscription()
+      profileUidRef.current = null
       const identity = getOrCreateLocalGuestIdentity()
       try {
         // Seed first: the Trade engine reads the seeded $10,000
@@ -234,6 +263,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       unsubscribe = onAuthChanged((nextUser) => {
         if (nextUser === null) {
+          stopProfileSubscription()
+          profileUidRef.current = null
           // No signed-in user: try Firebase Anonymous Auth so Trade
           // works for visitors. The sign-in triggers a second callback
           // with the guest user.
@@ -252,6 +283,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // flow above — so reset the dedupe flag here.
         anonAttemptedRef.current = false
         markResolved()
+        stopProfileSubscription()
+        profileUidRef.current = nextUser.uid
         setUser(nextUser)
         setIsLocalGuest(false)
         // Clear the placeholder guest profile at once so no UI keeps
@@ -280,8 +313,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 ? ANONYMOUS_DEMO_BALANCE_USD
                 : REGISTERED_STARTING_BALANCE_USD,
             )
+            if (!cancelled && profileUidRef.current === nextUser.uid) {
+              startProfileSubscription(nextUser.uid)
+            }
           } catch {
-            if (!cancelled) setProfile(null)
+            if (!cancelled) {
+              setProfile(null)
+              // Still subscribe: if the profile doc appears later
+              // (deposit credit, admin fix), it lands live.
+              if (profileUidRef.current === nextUser.uid) {
+                startProfileSubscription(nextUser.uid)
+              }
+            }
           }
         })()
       })
@@ -304,6 +347,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
       clearTimeout(backstopTimer)
+      stopProfileSubscription()
       unsubscribe?.()
     }
   }, [])
