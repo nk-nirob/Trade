@@ -48,6 +48,7 @@ import { formatCountdown } from '../../lib/format'
 import {
   formatCandleCloseTime,
   formatDhakaClock,
+  formatDhakaClock12h,
   formatDhakaDateTime,
 } from '../../services/localTime'
 import { serverNowMs } from '../../services/serverClock'
@@ -554,7 +555,13 @@ export default function CandleControls() {
             <button
               key={tf.label}
               type="button"
-              onClick={() => setCandleTimeframe(tf.seconds)}
+              onClick={() => {
+                setCandleTimeframe(tf.seconds)
+                // Refresh the clock in the same tap, so the closing
+                // time shown is for this exact instant, never up to
+                // one tick stale.
+                setNowMs(serverNowMs())
+              }}
               aria-pressed={candleTimeframe === tf.seconds}
               className={selectButton(candleTimeframe === tf.seconds)}
             >
@@ -577,7 +584,12 @@ export default function CandleControls() {
                   {formatCandleCloseTime(candleCloseMs, nowMs)}
                 </time>
               </p>
-              <p className="text-xs font-semibold text-slate-400">Dhaka time</p>
+              <p className="text-xs font-semibold text-slate-400">
+                {formatDhakaClock12h(candleCloseMs)} · Dhaka time now{' '}
+                <span className="tabular-nums">
+                  {formatDhakaClock(nowMs)} ({formatDhakaClock12h(nowMs)})
+                </span>
+              </p>
             </div>
           </div>
           <div className="rounded-lg border border-accent/40 bg-ink-950 px-3 py-2 text-right">

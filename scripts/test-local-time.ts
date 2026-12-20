@@ -26,6 +26,7 @@
 import { TickMarkType, type UTCTimestamp } from 'lightweight-charts'
 import {
   formatCandleCloseTime,
+  formatDhakaClock12h,
   formatLocalExpiry,
   formatLocalTickMark,
   formatMinuteMark,
@@ -252,6 +253,33 @@ const expiryLabel = (ms: number): string =>
   // A BusinessDay-style string time passes through unchanged.
   const strTick = formatLocalTickMark('2026-12-13', TickMarkType.DayOfMonth, 'en-GB')
   assert(strTick === '2026-12-13', `string time passes through unchanged (got "${strTick}")`)
+}
+
+// ------------------------------------- closing-time label example (Admin)
+{
+  // NIrob's example: 2026-12-20 20:53:50 Asia/Dhaka == 14:53:50 UTC,
+  // 1m selected in Admin candle control -> closes at 20:54:00 Dhaka
+  // (8:54:00 PM on a phone/Windows clock). The Admin bucket ==
+  // Trade chip boundary assertions live in test-market-control.ts,
+  // which can import marketControl.
+  const now = Date.UTC(2026, 11, 20, 14, 53, 50)
+  const close = nextLocalBoundaryMs(now, 60)
+  assert(
+    formatCandleCloseTime(close, now) === '20:54:00',
+    `at 20:53:50 Dhaka the 1m candle closes at 20:54:00 (got ${formatCandleCloseTime(close, now)})`,
+  )
+  assert(
+    formatDhakaClock12h(close) === '8:54:00 PM',
+    `closing time in 12h reads 8:54:00 PM (got ${formatDhakaClock12h(close)})`,
+  )
+  assert(
+    formatDhakaClock12h(now) === '8:53:50 PM',
+    `Dhaka time now in 12h reads 8:53:50 PM (got ${formatDhakaClock12h(now)})`,
+  )
+  assert(
+    formatDhakaClock12h(Date.UTC(2026, 11, 20, 18, 0, 0)) === '12:00:00 AM',
+    'Dhaka midnight in 12h reads 12:00:00 AM',
+  )
 }
 
 if (failures > 0) {

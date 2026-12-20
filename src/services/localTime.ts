@@ -273,6 +273,19 @@ export function formatDhakaClock(ms: number): string {
   return `${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
 }
 
+/**
+ * Format an epoch-ms instant as an Asia/Dhaka 12-hour clock time,
+ * e.g. "8:54:00 PM" — the same reading a phone/Windows clock shows,
+ * so the Admin closing time can be checked against the device clock
+ * at a glance (the canonical label itself stays 24h HH:MM:SS).
+ */
+export function formatDhakaClock12h(ms: number): string {
+  const p = dhakaParts(ms)
+  const suffix = p.hour < 12 ? 'AM' : 'PM'
+  const hour12 = p.hour % 12 === 0 ? 12 : p.hour % 12
+  return `${hour12}:${pad2(p.minute)}:${pad2(p.second)} ${suffix}`
+}
+
 /** Format an epoch-ms instant as an Asia/Dhaka date, e.g. "20 December". */
 export function formatDhakaDate(ms: number): string {
   return new Intl.DateTimeFormat('en-GB', {

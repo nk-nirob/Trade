@@ -41,7 +41,9 @@ export default function LiveTotalsControls() {
   }, [])
   useEffect(() => subscribeAllLiveTrades(setTrades), [])
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(serverNowMs()), 1000)
+    // Fast tick: a 1s interval left the candle range / closes-in up
+    // to a second stale, which reads as a wrong closing time.
+    const timer = setInterval(() => setNowMs(serverNowMs()), 250)
     return () => clearInterval(timer)
   }, [])
 
@@ -123,7 +125,10 @@ export default function LiveTotalsControls() {
             <button
               key={tf.label}
               type="button"
-              onClick={() => setTimeframeSeconds(tf.seconds)}
+              onClick={() => {
+                setTimeframeSeconds(tf.seconds)
+                setNowMs(serverNowMs())
+              }}
               aria-pressed={timeframeSeconds === tf.seconds}
               className={selectButton(timeframeSeconds === tf.seconds)}
             >

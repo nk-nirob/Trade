@@ -622,5 +622,37 @@ const tradesBoundary: LiveTradeDoc[] = [trade({ id: 'b1', direction: 'UP', amoun
 check('larger == threshold at 5s close -> no fire', decideAutoForClose({ trades: tradesBoundary, events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 }) === null)
 
 
+// Admin closing-time label == Trade chip label == bucket close at
+// boundary instants T-1s, T, T+1s for every timeframe — never the
+// bucket start, never the next candle's close. Includes NIrob's
+// example: 20:53:50 Dhaka, 1m selected -> closes at 20:54:00.
+console.log('Admin/Trade closing-time label at boundaries')
+{
+  const exampleNow = at(20, 53, 50)
+  const exampleAdmin = runningCandleBucket(exampleNow, 60)
+  check(
+    'at 20:53:50 Dhaka Admin 1m close == Trade close == 20:54:00',
+    exampleAdmin.closeMs === nextLocalBoundaryMs(exampleNow, 60) &&
+      formatCandleCloseTime(exampleAdmin.closeMs, exampleNow) === '20:54:00',
+    `label=${formatCandleCloseTime(exampleAdmin.closeMs, exampleNow)}`,
+  )
+  for (const tf of CHART_TIMEFRAMES) {
+    const boundary = nextLocalBoundaryMs(exampleNow, tf.seconds)
+    for (const probe of [boundary - 1000, boundary, boundary + 1000]) {
+      const admin = runningCandleBucket(probe, tf.seconds)
+      const tradeClose = nextLocalBoundaryMs(probe, tf.seconds)
+      check(
+        `${tf.label} boundary${probe === boundary ? '' : probe < boundary ? '-1s' : '+1s'}: Admin close == Trade close, label identical (${formatCandleCloseTime(admin.closeMs, probe)})`,
+        admin.closeMs === tradeClose &&
+          admin.bucketStartMs === localBucketStartMs(probe, tf.seconds) &&
+          admin.bucketStartMs <= probe &&
+          probe < admin.closeMs &&
+          formatCandleCloseTime(admin.closeMs, probe) ===
+            formatCandleCloseTime(tradeClose, probe),
+      )
+    }
+  }
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

@@ -16,8 +16,10 @@
  * candle OHLC on every timeframe — under any device timezone.
  */
 import {
+  combineOffsetSamples,
   correctedNowMs,
   estimateServerOffsetMs,
+  type OffsetSample,
 } from '../src/services/serverClock.ts'
 import {
   formatCandleCloseTime,
@@ -92,6 +94,42 @@ const TRUE_NOW_MS = Date.UTC(2026, 11, 20, 14, 43, 51, 400)
     Math.abs(corrected - (TRUE_NOW_MS + 100)) <= 1,
     `tablet -90s slow: corrected now lands on server time (off by ${corrected - TRUE_NOW_MS}ms)`,
   )
+}
+
+// --- Interval-intersection estimator -----------------------------------
+// A single centred sample can err by up to ±500ms, flipping the
+// displayed closing second against the wall clock. Intersecting
+// samples taken at different phases of the second must land far
+// tighter, even with a skewed device clock.
+{
+  const skew = 300_000 // device 5 minutes fast; true offset = -skew
+  const sampleAt = (trueStartMs: number): OffsetSample => ({
+    // Server generates the response 80ms into a 160ms round trip;
+    // its Date header is that instant truncated to whole seconds.
+    serverDateMs: Math.floor((trueStartMs + 80) / 1000) * 1000,
+    requestStartDeviceMs: trueStartMs + skew,
+    requestEndDeviceMs: trueStartMs + 160 + skew,
+  })
+  const base = Date.UTC(2026, 11, 20, 14, 53, 50, 0)
+  const samples = [0, 230, 470, 710, 940].map((phase) => sampleAt(base + phase))
+  const combined = combineOffsetSamples(samples)
+  assert(combined !== null, 'interval samples intersect')
+  assert(
+    combined !== null && Math.abs(combined.offsetMs - -skew) <= 100,
+    `intersected offset within 100ms of true ${-skew} (got ${combined?.offsetMs}, width ${combined?.widthMs}ms)`,
+  )
+  assert(
+    combined !== null && combined.widthMs < 500,
+    `intersected interval beats one sample's 1160ms width (width ${combined?.widthMs}ms)`,
+  )
+  // Contradictory samples (device clock jumped mid-sync) -> null,
+  // so the caller falls back to the best midpoint estimate.
+  const contradictory = combineOffsetSamples([
+    sampleAt(base),
+    { ...sampleAt(base + 500), requestStartDeviceMs: base + 500 + skew + 60_000, requestEndDeviceMs: base + 660 + skew + 60_000 },
+  ])
+  assert(contradictory === null, 'contradictory samples return null')
+  assert(combineOffsetSamples([]) === null, 'no samples return null')
 }
 
 // --- Same candle + same closing time on every device -------------------
