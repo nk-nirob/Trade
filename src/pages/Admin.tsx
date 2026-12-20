@@ -70,6 +70,12 @@ export default function Admin({
   // "Checking access…".
   const { user, authResolved } = useAuth()
   const [gate, setGate] = useState<'checking' | 'admin' | 'denied'>('checking')
+  // Why the gate denied, shown on the denied screen so the account
+  // owner can self-diagnose the first-admin bootstrap: the role the
+  // server actually returned for THIS uid, a missing profile doc, or
+  // a read error (usually unpublished rules). Only the signed-in
+  // user's own role/uid are ever shown, to themselves.
+  const [gateDetail, setGateDetail] = useState<string | null>(null)
   const [stats, setStats] = useState<UserStats | null>(null)
   const [users, setUsers] = useState<AdminUserRow[]>([])
   const [audit, setAudit] = useState<AdminAuditRecord[]>([])
@@ -95,9 +101,11 @@ export default function Admin({
     if (!user || user.uid.startsWith('local-guest-')) {
       // No Firebase identity (signed out / local-guest fallback):
       // there is no Firestore profile that could carry an admin role.
+      setGateDetail('Guest session — sign in with your email account.')
       setGate('denied')
       return
     }
+    setGateDetail(null)
     setGate('checking')
     let cancelled = false
     let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -107,10 +115,19 @@ export default function Admin({
       unsubscribe = subscribeUserProfile(
         user.uid,
         (profile) => {
-          if (!cancelled) setGate(profile?.role === 'admin' ? 'admin' : 'denied')
+          if (cancelled) return
+          setGateDetail(
+            !profile
+              ? 'No profile document found for this account yet.'
+              : profile.role === 'admin'
+                ? null
+                : `Current role: ${profile.role}`,
+          )
+          setGate(profile?.role === 'admin' ? 'admin' : 'denied')
         },
         () => {
           if (cancelled) return
+          setGateDetail('Could not read your profile (permission error). Retrying…')
           setGate('denied')
           // Permission errors are often just unpublished rules;
           // keep retrying so the gate opens once they land.
@@ -132,8 +149,16 @@ export default function Admin({
     setGate('checking')
     try {
       const profile = await getUserProfile(user.uid)
+      setGateDetail(
+        !profile
+          ? 'No profile document found for this account yet.'
+          : profile.role === 'admin'
+            ? null
+            : `Current role: ${profile.role}`,
+      )
       setGate(profile?.role === 'admin' ? 'admin' : 'denied')
     } catch {
+      setGateDetail('Could not read your profile (permission error). Retrying…')
       setGate('denied')
     }
   }, [user])
@@ -202,6 +227,14 @@ export default function Admin({
               ? `Signed in as ${user.email}`
               : 'You are not signed in with an email account (guest session).'}
           </p>
+          {gateDetail ? (
+            <p className="mt-1 text-xs font-semibold text-amber-300">{gateDetail}</p>
+          ) : null}
+          {user && !user.uid.startsWith('local-guest-') ? (
+            <p className="mt-1 break-all font-mono text-[11px] text-slate-500">
+              Account ID: {user.uid}
+            </p>
+          ) : null}
           <div className="mt-6 flex flex-wrap justify-center gap-2">
             <button
               type="button"
