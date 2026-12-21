@@ -73,11 +73,6 @@ import {
   formatDhakaDateTime,
 } from '../../services/localTime'
 import { serverNowMs } from '../../services/serverClock'
-import {
-  panelControlMode,
-  subscribeAdminPanelPresence,
-  type AdminPanelPresence,
-} from '../../services/adminPanelPresence'
 
 // All Admin clock labels use the canonical Asia/Dhaka market time —
 // the exact same formatter the Trade chart chip uses, so the closing
@@ -357,13 +352,6 @@ export default function CandleControls() {
 
   useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
 
-  // Manual vs Auto (NIrob, 2026-12-21): manual control while he is
-  // in this panel; Auto arms 1 minute after leaving. Presence is
-  // heartbeated by the Admin page; here it only drives the mode
-  // banner + truthful no-confirm copy.
-  const [panelPresence, setPanelPresence] = useState<AdminPanelPresence | null>(null)
-  useEffect(() => subscribeAdminPanelPresence(setPanelPresence), [])
-
   useEffect(() => {
     return subscribeMarketSettings((nextSettings, nextMarkets) => {
       setSettings(nextSettings)
@@ -491,12 +479,12 @@ export default function CandleControls() {
     totals: confirmTotals,
   })
   const confirmSecondsLeft = Math.max(0, Math.ceil((candleCloseMs - nowMs) / 1000))
-  const controlMode = panelControlMode(panelPresence, nowMs)
-  const panelManual = controlMode.mode === 'manual'
+  // Manual vs Auto (NIrob, corrected 2026-12-21): Auto is the
+  // default even while he sits in this panel. Manual applies only
+  // to a candle he actively controls (confirmed direction); the
+  // next candle is Auto again unless he controls it too.
   const fallbackText =
-    fallback.state !== 'manual' && panelManual
-      ? 'No confirm: you are in the Admin Panel, so this candle closes naturally (manual control). Auto Mode starts 1 minute after you leave the panel.'
-      : fallback.state === 'manual'
+    fallback.state === 'manual'
       ? `Confirmed ${confirmedDirection} — this candle will close ${
           confirmedDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
         }. You can still change it until close; the last confirm wins.`
@@ -589,7 +577,7 @@ export default function CandleControls() {
       setSuccess(
         `Auto Mode ${autoEnabled ? 'ON' : 'OFF'} for ${market.symbol} ` +
           `(threshold $${thresholdUsd.toLocaleString('en-US')}, gap ${gapPct}%). ` +
-          'Auto starts 1 minute after you leave the Admin Panel; keep an admin signed in (panel or Trade) for it to fire.',
+          'Auto runs by default, even while you are in this panel; keep an admin signed in (panel or Trade) for it to fire.',
       )
     } catch (err) {
       setError(
@@ -838,15 +826,18 @@ export default function CandleControls() {
         )}
       </div>
 
-      {/* Manual / Auto mode (NIrob, 2026-12-21) */}
+      {/* Manual / Auto mode (NIrob, corrected 2026-12-21): Auto by
+          default, manual only for the candle he controls. */}
       <p className="mt-4 rounded-xl border border-ink-600 bg-ink-950 px-4 py-3 text-sm font-semibold text-slate-200">
-        {controlMode.mode === 'manual'
-          ? 'Manual control — you are in the Admin Panel. Auto Mode starts 1 minute after you leave.'
-          : controlMode.mode === 'auto-countdown'
-            ? `Auto Mode starts in ${controlMode.autoInSeconds}s — re-enter the panel for manual control.`
-            : controlMode.mode === 'auto'
-              ? 'Auto Mode active — the larger live-dollar side loses. Enter the panel for manual control.'
-              : 'Manual/Auto presence unknown — publish the updated firestore.rules. Until then Auto uses the previous fallback.'}
+        {confirmedDirection !== null
+          ? `Manual control — this candle only: confirmed ${confirmedDirection}, it will close ${
+              confirmedDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
+            }. The next candle returns to Auto Mode unless you control it too.`
+          : drift !== null
+            ? `Drifting slowly ${drift.direction} by your press. Auto Mode still decides this close unless you confirm UP or DOWN in the last 20 seconds.`
+            : savedAuto?.enabled === true
+              ? 'Auto Mode active — the larger live-dollar side loses. It stays Auto even while you are in this panel; control a candle (confirm in its last 20 seconds) to take that one candle manually.'
+              : 'Auto Mode is OFF for this market (saved setting), so candles close naturally. Turn Auto ON below and Save; manual confirm still works per candle.'}
       </p>
 
       {/* Live totals — above the market selector (NIrob, 2026-12-20).
@@ -1020,7 +1011,7 @@ export default function CandleControls() {
           way — {DRIFT_RATE_PCT_PER_10S}% every 10 seconds, no instant
           jump, with the natural little-up/little-down wiggle along the
           way — and keeps drifting until you press again: same direction
-          stops it, opposite direction reverses it. In the last 10
+          stops it, opposite direction reverses it. In the last 20
           seconds the panel asks you to confirm UP or DOWN; whichever
           you press, the price moves slowly that way and that colour
           candle closes, no matter how far above or below the open

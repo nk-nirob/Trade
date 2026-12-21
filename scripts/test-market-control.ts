@@ -84,11 +84,6 @@ import {
   shouldSnapPrice,
 } from '../src/services/priceSmoothing.ts'
 import {
-  AUTO_ARM_DELAY_MS,
-  autoModeArmed,
-  panelControlMode,
-} from '../src/services/panelPresence.ts'
-import {
   formatCandleCloseTime,
   localBucketStartMs,
   nextLocalBoundaryMs,
@@ -1310,10 +1305,12 @@ console.log('smooth chart display')
     controlsSrc3.includes('moves slowly'))
 }
 
-// Continuous candle + manual/auto presence (NIrob, 2026-12-21):
-// user-panel candle runs all the time (no stopped gaps), manual
-// control while in the Admin Panel, Auto 1 minute after leaving.
-console.log('continuous candle + panel presence')
+// Continuous candle (NIrob, 2026-12-21): user-panel candle runs
+// all the time, no stopped gaps. Manual/Auto corrected same day:
+// Auto is the default even while he is in the Admin Panel; manual
+// control applies only to the candle he actively controls, then
+// the next candle is Auto again.
+console.log('continuous candle + auto-default manual-per-candle')
 {
   // Tick alignment: always lands just inside the next second.
   check('tick delay: aligned to next second boundary',
@@ -1348,39 +1345,59 @@ console.log('continuous candle + panel presence')
     tradeSrc2.includes('marketsKey') &&
     tradeSrc2.includes('sameMarket'))
 
-  // Presence arm/disarm timing.
-  const seen = 1_700_000_000_000
-  check('presence: manual while panel open (fresh heartbeat)',
-    !autoModeArmed({ lastPanelSeenMs: seen, leftAtMs: null }, seen + 5_000) &&
-    panelControlMode({ lastPanelSeenMs: seen, leftAtMs: null }, seen + 5_000).mode === 'manual')
-  check('presence: still manual 59s after leaving',
-    !autoModeArmed({ lastPanelSeenMs: seen, leftAtMs: seen }, seen + 59_000) &&
-    panelControlMode({ lastPanelSeenMs: seen, leftAtMs: seen }, seen + 59_000).mode === 'auto-countdown')
-  check('presence: auto armed at +60s after leaving',
-    autoModeArmed({ lastPanelSeenMs: seen, leftAtMs: seen }, seen + AUTO_ARM_DELAY_MS) &&
-    panelControlMode({ lastPanelSeenMs: seen, leftAtMs: seen }, seen + AUTO_ARM_DELAY_MS).mode === 'auto')
-  check('presence: re-entering panel returns to manual',
-    !autoModeArmed(
-      { lastPanelSeenMs: seen + 120_000, leftAtMs: seen },
-      seen + 125_000,
-    ))
-  check('presence: crashed tab arms auto 60s after last heartbeat',
-    autoModeArmed({ lastPanelSeenMs: seen, leftAtMs: null }, seen + 61_000))
-  check('presence: unknown (rules unpublished) keeps old auto behaviour',
-    autoModeArmed(null, seen) && autoModeArmed(undefined, seen) &&
-    panelControlMode(null, seen).mode === 'unknown')
+  // Corrected manual/Auto model: no panel-presence gating anywhere.
   const schedulerSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
-  check('scheduler: auto gated on panel presence, holds unaffected',
-    schedulerSrc.includes('autoModeArmed(panelPresence, now)') &&
-    schedulerSrc.includes('subscribeAdminPanelPresence'))
   const adminSrc = readFileSync('src/pages/Admin.tsx', 'utf8')
   const controlsSrc4 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
-  check('panel: heartbeat wired + mode banner + truthful no-confirm copy',
-    adminSrc.includes('startAdminPanelPresence') &&
-    controlsSrc4.includes('Manual control — you are in the Admin Panel') &&
-    controlsSrc4.includes('Auto Mode starts 1 minute after you leave'))
-  check('rules: adminPresence admin-only',
-    readFileSync('firestore.rules', 'utf8').includes('match /settings/adminPresence'))
+  check('auto-default: no presence gating in scheduler/panel/rules',
+    !schedulerSrc.includes('adminPresence') &&
+    !schedulerSrc.includes('autoModeArmed') &&
+    !adminSrc.includes('AdminPanelPresence') &&
+    !controlsSrc4.includes('AdminPanelPresence') &&
+    !readFileSync('firestore.rules', 'utf8').includes('adminPresence'))
+  check('auto-default: banner says Auto stays on in panel, manual per candle',
+    controlsSrc4.includes('Auto Mode active') &&
+    controlsSrc4.includes('It stays Auto even while you are in this panel') &&
+    controlsSrc4.includes('Manual control — this candle only') &&
+    controlsSrc4.includes('The next candle returns to Auto Mode'))
+
+  // Behaviour: candle A controlled -> Auto suppressed at A only;
+  // next candle B (he controls nothing) -> Auto decides again,
+  // panel open or not (no presence input exists in the decision).
+  const closeA = at(15, 1, 0)
+  const closeB = at(15, 2, 0)
+  const tradesAB: LiveTradeDoc[] = [
+    trade({ id: 'a1', direction: 'DOWN', amountUsd: 900, expiryMs: closeA }),
+    trade({ id: 'a2', direction: 'UP', amountUsd: 50, expiryMs: closeA }),
+    trade({ id: 'b1', direction: 'DOWN', amountUsd: 900, expiryMs: closeB }),
+    trade({ id: 'b2', direction: 'UP', amountUsd: 50, expiryMs: closeB }),
+  ]
+  check('auto-default: no control -> Auto decides (panel state irrelevant)',
+    decideAutoForClose({ trades: tradesAB, events: [], marketId: 'nkb', candleCloseMs: closeA, nowMs: at(15, 0, 58), thresholdUsd: 100 })?.decision.gapDirection === 'UP')
+  const controlledA = [ev({ id: buildCandleDirectiveEventId(60, closeA, 0.5, at(15, 0, 45)), direction: 'DOWN', marketId: 'nkb' })]
+  check('manual-per-candle: controlled candle A suppresses Auto at A',
+    decideAutoForClose({ trades: tradesAB, events: controlledA, marketId: 'nkb', candleCloseMs: closeA, nowMs: at(15, 0, 58), thresholdUsd: 100 }) === null &&
+    confirmedDirectionForCandle(controlledA, 'nkb', 60, closeA, at(15, 0, 58)) === 'DOWN')
+  check('manual-per-candle: next candle B is Auto again',
+    decideAutoForClose({ trades: tradesAB, events: controlledA, marketId: 'nkb', candleCloseMs: closeB, nowMs: at(15, 1, 58), thresholdUsd: 100 })?.decision.gapDirection === 'UP' &&
+    confirmedDirectionForCandle(controlledA, 'nkb', 60, closeB, at(15, 1, 58)) === null)
+  // Drift / GAP presses are not confirm directives: they never
+  // suppress Auto for a close (scoped to their own price effect).
+  const driftOnly = [ev({ id: buildDriftEventId('start', at(15, 0, 30), 1), direction: 'UP', marketId: 'nkb' })]
+  check('drift press does not suppress Auto close decision',
+    !hasManualDirectiveAtClose(driftOnly, 'nkb', closeA, at(15, 0, 58)) &&
+    decideAutoForClose({ trades: tradesAB, events: driftOnly, marketId: 'nkb', candleCloseMs: closeA, nowMs: at(15, 0, 58), thresholdUsd: 100 }) !== null)
+  const gapOnly = [ev({ id: `gap-${at(15, 0, 30)}`, direction: 'UP', marketId: 'nkb' })]
+  check('gap press does not suppress Auto close decision',
+    !hasManualDirectiveAtClose(gapOnly, 'nkb', closeA, at(15, 0, 58)))
+  // No-confirm fallback copy path: confirmFallback says Auto decides.
+  check('no-confirm fallback: Auto decides as saved',
+    confirmFallback({
+      confirmedDirection: null,
+      autoEnabled: true,
+      thresholdUsd: 100,
+      totals: totalsExpiringAtClose(tradesAB, 'nkb', closeA, at(15, 0, 58)),
+    }).state === 'auto-decides')
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
