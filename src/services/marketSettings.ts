@@ -49,7 +49,19 @@ export function getLatestMarkets(): OtcPair[] {
   return getCachedMarkets()
 }
 
+let lastPublishedFingerprint = ''
+
 function publish(settings: MarketSettings): void {
+  // Dedupe identical snapshots (cache copy then server copy on
+  // entry, reconnect replays): notifying listeners with a fresh
+  // markets array identity for unchanged content made the Trade
+  // page tear down price subscriptions and rebuild the whole
+  // 2000-candle chart on entry — the candle looked stopped for a
+  // while, then ran (NIrob, 2026-12-21). Subscribers still get the
+  // cached value immediately on subscribe.
+  const fingerprint = JSON.stringify(settings)
+  if (fingerprint === lastPublishedFingerprint) return
+  lastPublishedFingerprint = fingerprint
   cachedSettings = settings
   setCachedMarkets(mergeMarkets(settings))
   listeners.forEach((cb) => cb(cachedSettings, getCachedMarkets()))

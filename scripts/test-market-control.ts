@@ -78,9 +78,16 @@ import {
   type MarketSettings,
 } from '../src/services/marketControl.ts'
 import {
+  continuousDisplayPrice,
   interpolatePrice,
+  nextTickDelayMs,
   shouldSnapPrice,
 } from '../src/services/priceSmoothing.ts'
+import {
+  AUTO_ARM_DELAY_MS,
+  autoModeArmed,
+  panelControlMode,
+} from '../src/services/panelPresence.ts'
 import {
   formatCandleCloseTime,
   localBucketStartMs,
@@ -1287,11 +1294,10 @@ console.log('smooth chart display')
   const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
   check('chart: rAF glide wired, display-only',
     tradeSrc.includes('requestAnimationFrame') &&
-    tradeSrc.includes('interpolatePrice') &&
+    tradeSrc.includes('continuousDisplayPrice') &&
     tradeSrc.includes('shouldSnapPrice'))
   check('settlement uses exact price, never smoothed',
     tradeSrc.includes('settlementPriceAtExpiryMs') &&
-    !tradeSrc.includes('interpolatePrice(') === false &&
     !readFileSync('src/services/TradeEngine.ts', 'utf8').includes('priceSmoothing'))
   const controlsSrc3 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   check('candle control fast: memoized chips + history',
@@ -1302,6 +1308,79 @@ console.log('smooth chart display')
     controlsSrc3.includes('last 20 seconds') &&
     !controlsSrc3.includes('last 10 seconds') &&
     controlsSrc3.includes('moves slowly'))
+}
+
+// Continuous candle + manual/auto presence (NIrob, 2026-12-21):
+// user-panel candle runs all the time (no stopped gaps), manual
+// control while in the Admin Panel, Auto 1 minute after leaving.
+console.log('continuous candle + panel presence')
+{
+  // Tick alignment: always lands just inside the next second.
+  check('tick delay: aligned to next second boundary',
+    nextTickDelayMs(1_700_000_000_000) === 1005 &&
+    nextTickDelayMs(1_700_000_000_400) === 605 &&
+    nextTickDelayMs(1_700_000_000_999) === 6)
+  // Continuous display: strictly moving inside the second, no
+  // stopped plateau between ticks.
+  const t0 = 1_700_000_000_000
+  const samples = [0, 100, 250, 500, 750, 900, 999].map((ms) =>
+    continuousDisplayPrice(100, 100.1, t0 + ms))
+  check('continuous: moves at every instant inside the second',
+    samples.every((v, i) => i === 0 || v > samples[i - 1]) &&
+    samples[0] === 100 && samples[samples.length - 1] < 100.1)
+  const downSamples = [0, 333, 666, 999].map((ms) =>
+    continuousDisplayPrice(100, 99.9, t0 + ms))
+  check('continuous: downward second also never stops',
+    downSamples.every((v, i) => i === 0 || v < downSamples[i - 1]))
+  check('continuous: gap-sized boundary jump holds then snaps',
+    continuousDisplayPrice(100, 101, t0 + 500) === 100)
+  const providerSrc = readFileSync('src/services/DemoPriceProvider.ts', 'utf8')
+  check('provider: immediate first tick + boundary-aligned ticks',
+    providerSrc.includes('Immediate first tick') &&
+    providerSrc.includes('nextTickDelayMs'))
+  const tradeSrc2 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('chart: continuous interpolation wired, display-only',
+    tradeSrc2.includes('continuousDisplayPrice') &&
+    !readFileSync('src/services/TradeEngine.ts', 'utf8').includes('continuousDisplayPrice'))
+  check('entry freeze: deduped snapshots + stable identities',
+    readFileSync('src/services/marketSettings.ts', 'utf8').includes('lastPublishedFingerprint') &&
+    readFileSync('src/services/marketEvents.ts', 'utf8').includes('channel.fingerprint') &&
+    tradeSrc2.includes('marketsKey') &&
+    tradeSrc2.includes('sameMarket'))
+
+  // Presence arm/disarm timing.
+  const seen = 1_700_000_000_000
+  check('presence: manual while panel open (fresh heartbeat)',
+    !autoModeArmed({ lastPanelSeenMs: seen, leftAtMs: null }, seen + 5_000) &&
+    panelControlMode({ lastPanelSeenMs: seen, leftAtMs: null }, seen + 5_000).mode === 'manual')
+  check('presence: still manual 59s after leaving',
+    !autoModeArmed({ lastPanelSeenMs: seen, leftAtMs: seen }, seen + 59_000) &&
+    panelControlMode({ lastPanelSeenMs: seen, leftAtMs: seen }, seen + 59_000).mode === 'auto-countdown')
+  check('presence: auto armed at +60s after leaving',
+    autoModeArmed({ lastPanelSeenMs: seen, leftAtMs: seen }, seen + AUTO_ARM_DELAY_MS) &&
+    panelControlMode({ lastPanelSeenMs: seen, leftAtMs: seen }, seen + AUTO_ARM_DELAY_MS).mode === 'auto')
+  check('presence: re-entering panel returns to manual',
+    !autoModeArmed(
+      { lastPanelSeenMs: seen + 120_000, leftAtMs: seen },
+      seen + 125_000,
+    ))
+  check('presence: crashed tab arms auto 60s after last heartbeat',
+    autoModeArmed({ lastPanelSeenMs: seen, leftAtMs: null }, seen + 61_000))
+  check('presence: unknown (rules unpublished) keeps old auto behaviour',
+    autoModeArmed(null, seen) && autoModeArmed(undefined, seen) &&
+    panelControlMode(null, seen).mode === 'unknown')
+  const schedulerSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
+  check('scheduler: auto gated on panel presence, holds unaffected',
+    schedulerSrc.includes('autoModeArmed(panelPresence, now)') &&
+    schedulerSrc.includes('subscribeAdminPanelPresence'))
+  const adminSrc = readFileSync('src/pages/Admin.tsx', 'utf8')
+  const controlsSrc4 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('panel: heartbeat wired + mode banner + truthful no-confirm copy',
+    adminSrc.includes('startAdminPanelPresence') &&
+    controlsSrc4.includes('Manual control — you are in the Admin Panel') &&
+    controlsSrc4.includes('Auto Mode starts 1 minute after you leave'))
+  check('rules: adminPresence admin-only',
+    readFileSync('firestore.rules', 'utf8').includes('match /settings/adminPresence'))
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

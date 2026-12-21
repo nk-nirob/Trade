@@ -24,6 +24,12 @@
  * `auto-{candleCloseMs}` for 1m) and written in a transaction, so
  * two admin clients cannot both fire.
  *
+ * MANUAL vs AUTO (NIrob, 2026-12-21): while an admin is in the
+ * Admin Panel (presence heartbeat, settings/adminPresence) Auto
+ * Mode does not fire at all — manual control only. Auto arms
+ * 1 minute after the panel is left. Unknown presence (updated
+ * rules not published yet) keeps the previous auto fallback.
+ *
  * WHY AUTO MODE RUNS ON AN ADMIN CLIENT: liveTrades are readable
  * only by admins and candle events are creatable only by admins
  * (firestore.rules — other users must never see live trades or move
@@ -84,6 +90,11 @@ import {
 import { subscribeMarketSettings } from './marketSettings'
 import { serverNowMs, subscribeServerClock } from './serverClock'
 import { subscribeAllLiveTrades } from './liveTrades'
+import {
+  autoModeArmed,
+  subscribeAdminPanelPresence,
+  type AdminPanelPresence,
+} from './adminPanelPresence'
 
 /** Firestore collection holding NKB execution records (legacy export). */
 export const NKB_EXECUTIONS_COLLECTION = 'markets/nkb/executions'
@@ -123,6 +134,9 @@ let adminCheckUid = ''
 let lastAdminCheckMs = 0
 let liveTradesCache: LiveTradeDoc[] = []
 let liveTradesUnsub: (() => void) | null = null
+/** Admin Panel presence (null = unknown -> Auto armed as before). */
+let panelPresence: AdminPanelPresence | null = null
+let panelPresenceUnsub: (() => void) | null = null
 let latestSettings: MarketSettings | null = null
 let latestMarkets: OtcPair[] = []
 /** marketId:candleCloseMs already handled by this client. */
@@ -290,10 +304,20 @@ async function refreshAdminClient(): Promise<void> {
       liveTradesCache = trades
     })
   }
+  if (isAdminClient && panelPresenceUnsub === null) {
+    panelPresenceUnsub = subscribeAdminPanelPresence((presence) => {
+      panelPresence = presence
+    })
+  }
   if (!isAdminClient && liveTradesUnsub !== null) {
     liveTradesUnsub()
     liveTradesUnsub = null
     liveTradesCache = []
+  }
+  if (!isAdminClient && panelPresenceUnsub !== null) {
+    panelPresenceUnsub()
+    panelPresenceUnsub = null
+    panelPresence = null
   }
 }
 
@@ -361,6 +385,14 @@ async function fireAutoModeEvent(input: {
 function sweepAutoMode(): void {
   if (!isAdminClient || latestSettings === null) return
   const now = serverNowMs()
+  // NIrob's rule (2026-12-21): while he is in the Admin Panel the
+  // candle is manually controlled — Auto never fights him, and a
+  // no-confirm candle closes naturally. Auto arms 1 minute after
+  // he leaves the panel. Unknown presence (rules not published
+  // yet) keeps the previous behaviour. Skipping here does NOT
+  // mark the close handled, so Auto can still fire the moment it
+  // arms inside a decision window.
+  if (!autoModeArmed(panelPresence, now)) return
   const candleCloseMs = nextAutoCloseMs(now)
   if (!isAutoDecisionWindow(now, candleCloseMs)) return
 
@@ -603,6 +635,11 @@ export function stopNkbScheduler(): void {
     liveTradesUnsub = null
   }
   liveTradesCache = []
+  if (panelPresenceUnsub !== null) {
+    panelPresenceUnsub()
+    panelPresenceUnsub = null
+  }
+  panelPresence = null
   isAdminClient = false
   adminCheckUid = ''
   inFlight.clear()

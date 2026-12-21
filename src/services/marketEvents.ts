@@ -114,6 +114,8 @@ interface MarketEventChannel {
   unsub: (() => void) | null
   /** True once a Firestore snapshot has landed for this channel. */
   loaded: boolean
+  /** Content fingerprint of the last published event set (dedupe). */
+  fingerprint: string
   /** When settlement first asked for this channel (load fallback). */
   settlementRequestedAtMs: number | null
 }
@@ -130,6 +132,7 @@ function channelFor(marketId: string): MarketEventChannel {
       listeners: new Set(),
       unsub: null,
       loaded: false,
+      fingerprint: '',
       settlementRequestedAtMs: null,
     }
     channels.set(marketId, channel)
@@ -146,6 +149,20 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   merged.sort(
     (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
   )
+  // Dedupe identical event sets (cache snapshot then server
+  // snapshot on entry): a fresh array identity for unchanged
+  // events rebuilt the whole Trade chart (2000 candles, chart
+  // destroy/recreate) — the entry freeze NIrob reported
+  // 2026-12-21. Content fingerprint covers every field the price
+  // engine reads.
+  const fingerprint = merged
+    .map(
+      (e) =>
+        `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}|${e.createdAtMs}`,
+    )
+    .join(';')
+  if (fingerprint === channel.fingerprint) return
+  channel.fingerprint = fingerprint
   channel.events = merged
   channel.listeners.forEach((cb) => cb(merged))
 }

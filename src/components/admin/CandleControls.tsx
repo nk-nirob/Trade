@@ -73,6 +73,11 @@ import {
   formatDhakaDateTime,
 } from '../../services/localTime'
 import { serverNowMs } from '../../services/serverClock'
+import {
+  panelControlMode,
+  subscribeAdminPanelPresence,
+  type AdminPanelPresence,
+} from '../../services/adminPanelPresence'
 
 // All Admin clock labels use the canonical Asia/Dhaka market time —
 // the exact same formatter the Trade chart chip uses, so the closing
@@ -352,6 +357,13 @@ export default function CandleControls() {
 
   useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
 
+  // Manual vs Auto (NIrob, 2026-12-21): manual control while he is
+  // in this panel; Auto arms 1 minute after leaving. Presence is
+  // heartbeated by the Admin page; here it only drives the mode
+  // banner + truthful no-confirm copy.
+  const [panelPresence, setPanelPresence] = useState<AdminPanelPresence | null>(null)
+  useEffect(() => subscribeAdminPanelPresence(setPanelPresence), [])
+
   useEffect(() => {
     return subscribeMarketSettings((nextSettings, nextMarkets) => {
       setSettings(nextSettings)
@@ -479,8 +491,12 @@ export default function CandleControls() {
     totals: confirmTotals,
   })
   const confirmSecondsLeft = Math.max(0, Math.ceil((candleCloseMs - nowMs) / 1000))
+  const controlMode = panelControlMode(panelPresence, nowMs)
+  const panelManual = controlMode.mode === 'manual'
   const fallbackText =
-    fallback.state === 'manual'
+    fallback.state !== 'manual' && panelManual
+      ? 'No confirm: you are in the Admin Panel, so this candle closes naturally (manual control). Auto Mode starts 1 minute after you leave the panel.'
+      : fallback.state === 'manual'
       ? `Confirmed ${confirmedDirection} — this candle will close ${
           confirmedDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
         }. You can still change it until close; the last confirm wins.`
@@ -573,7 +589,7 @@ export default function CandleControls() {
       setSuccess(
         `Auto Mode ${autoEnabled ? 'ON' : 'OFF'} for ${market.symbol} ` +
           `(threshold $${thresholdUsd.toLocaleString('en-US')}, gap ${gapPct}%). ` +
-          'Keep an admin signed in near candle closes for it to fire.',
+          'Auto starts 1 minute after you leave the Admin Panel; keep an admin signed in (panel or Trade) for it to fire.',
       )
     } catch (err) {
       setError(
@@ -821,6 +837,17 @@ export default function CandleControls() {
           </div>
         )}
       </div>
+
+      {/* Manual / Auto mode (NIrob, 2026-12-21) */}
+      <p className="mt-4 rounded-xl border border-ink-600 bg-ink-950 px-4 py-3 text-sm font-semibold text-slate-200">
+        {controlMode.mode === 'manual'
+          ? 'Manual control — you are in the Admin Panel. Auto Mode starts 1 minute after you leave.'
+          : controlMode.mode === 'auto-countdown'
+            ? `Auto Mode starts in ${controlMode.autoInSeconds}s — re-enter the panel for manual control.`
+            : controlMode.mode === 'auto'
+              ? 'Auto Mode active — the larger live-dollar side loses. Enter the panel for manual control.'
+              : 'Manual/Auto presence unknown — publish the updated firestore.rules. Until then Auto uses the previous fallback.'}
+      </p>
 
       {/* Live totals — above the market selector (NIrob, 2026-12-20).
           Follows the selected market + selected candle timeframe:

@@ -32,6 +32,7 @@ import { adjustedPriceAtMs, findLatestMarket, marketIdForSymbol } from './market
 import { getLatestMarketEvents, subscribeMarketEvents } from './marketEvents'
 import { subscribeMarketSettings } from './marketSettings'
 import { serverNowMs, subscribeServerClock } from './serverClock'
+import { nextTickDelayMs } from './priceSmoothing'
 
 const BASE_ASSETS: Asset[] = [
   { symbol: 'BTC', name: 'Bitcoin', priceUsd: 97432.5, change24h: 2.41, volume24hUsd: 28_400_000_000, decimals: 2 },
@@ -49,7 +50,7 @@ export class DemoPriceProvider implements PriceProvider {
   readonly isLive = false
 
   private listeners = new Map<string, Set<(tick: PriceTick) => void>>()
-  private timers = new Map<string, ReturnType<typeof setInterval>>()
+  private timers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Base price overrides from subscribe() (e.g. a just-deleted market
       whose open trades must still settle this session). */
   private baseOverrides = new Map<string, number>()
@@ -186,9 +187,24 @@ export class DemoPriceProvider implements PriceProvider {
       this.listeners.set(symbol, set)
     }
     set.add(onTick)
+    // Immediate first tick: on entering the user panel the candle
+    // must run from the first moment, never sit stopped waiting
+    // for the first interval (NIrob, 2026-12-21).
+    this.emitTick(symbol)
     if (!this.timers.has(symbol)) {
-      const timer = setInterval(() => this.emitTick(symbol), 1000)
-      this.timers.set(symbol, timer)
+      // Ticks aligned to the wall-clock second boundary (not an
+      // arbitrary subscribe-time phase), so the live candle rolls
+      // into its new bucket on time and the 1-second glide never
+      // ends into a stopped gap. The chain re-aligns every tick,
+      // so timer drift/throttling cannot accumulate.
+      const schedule = () => {
+        const timer = setTimeout(() => {
+          this.emitTick(symbol)
+          if (this.timers.has(symbol)) schedule()
+        }, nextTickDelayMs(serverNowMs()))
+        this.timers.set(symbol, timer)
+      }
+      schedule()
     }
     return () => {
       set.delete(onTick)
@@ -196,7 +212,7 @@ export class DemoPriceProvider implements PriceProvider {
         this.listeners.delete(symbol)
         const timer = this.timers.get(symbol)
         if (timer !== undefined) {
-          clearInterval(timer)
+          clearTimeout(timer)
           this.timers.delete(symbol)
         }
         this.stopMarketEventsIfUnused(symbol)

@@ -16,6 +16,20 @@
  * never a smoothed value. A genuine jump (admin GAP, or any move
  * larger than the snap threshold in one tick) snaps instantly so
  * gaps still look like gaps.
+ *
+ * CONTINUOUS MOTION (NIrob, 2026-12-21: "user panel er candle all
+ * time running thake" — on entering, the candle stayed stopped for
+ * a while, then ran for a while). The old glide ran from the
+ * previous tick to the newest tick over exactly one tick interval
+ * and then STOPPED until the next 1-second interval fired; any
+ * interval drift, heavy render or bucket-roll lag showed as a
+ * frozen candle. The series is deterministic, so the exact price
+ * at the NEXT second boundary is already known: the displayed
+ * close now interpolates continuously from this second's exact
+ * price to next second's exact price (see continuousDisplayPrice),
+ * so the candle moves every animation frame and never waits on a
+ * timer. Ticks are also aligned to the wall-clock second boundary
+ * (nextTickDelayMs) so a new candle starts on time.
  */
 
 /** Glide duration: one price-tick interval. */
@@ -45,4 +59,43 @@ export function interpolatePrice(
   if (durationMs <= 0 || elapsedMs >= durationMs) return toPrice
   if (elapsedMs <= 0) return fromPrice
   return fromPrice + (toPrice - fromPrice) * (elapsedMs / durationMs)
+}
+
+/**
+ * Delay until the next wall-clock second boundary (+ a small guard
+ * so the tick lands inside the new second, never just before it).
+ * Price ticks aligned to the boundary roll the live candle into
+ * its new bucket on time instead of up to a second late.
+ */
+export function nextTickDelayMs(nowMs: number): number {
+  const intoSecond = ((nowMs % 1000) + 1000) % 1000
+  return 1000 - intoSecond + 5
+}
+
+/**
+ * Displayed close at `nowMs`, interpolating continuously between
+ * the exact price at this second's start (`priceAtSecondStart`)
+ * and the exact price at next second's start
+ * (`priceAtNextSecondStart`). At every instant inside the second
+ * the value is strictly between the two (when they differ), so the
+ * candle is always moving — there is no stopped gap between
+ * ticks. A jump larger than the snap threshold (admin GAP landing
+ * on the boundary) holds the current exact price and snaps at the
+ * boundary, so gaps still look like gaps.
+ */
+export function continuousDisplayPrice(
+  priceAtSecondStart: number,
+  priceAtNextSecondStart: number,
+  nowMs: number,
+): number {
+  if (shouldSnapPrice(priceAtSecondStart, priceAtNextSecondStart)) {
+    return priceAtSecondStart
+  }
+  const intoSecond = ((nowMs % 1000) + 1000) % 1000
+  return interpolatePrice(
+    priceAtSecondStart,
+    priceAtNextSecondStart,
+    intoSecond,
+    SMOOTH_TICK_MS,
+  )
 }

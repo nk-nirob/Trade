@@ -79,6 +79,10 @@ import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
+import {
+  startAdminPanelPresence,
+  stopAdminPanelPresence,
+} from '../services/adminPanelPresence'
 
 const inputClassName =
   'w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none'
@@ -391,6 +395,17 @@ export default function Admin({
     }
   }, [user, gate])
 
+  // Admin Panel presence (NIrob, 2026-12-21): while this panel is
+  // open, candle control is manual only; Auto Mode arms 1 minute
+  // after leaving. Heartbeat starts once the gate confirms admin
+  // and stops (recording the leave) on unmount/sign-out.
+  const [presenceError, setPresenceError] = useState(false)
+  useEffect(() => {
+    if (gate !== 'admin' || !uid) return
+    startAdminPanelPresence(uid, () => setPresenceError(true))
+    return () => stopAdminPanelPresence()
+  }, [gate, uid])
+
   useEffect(() => {
     if (gate !== 'admin') return
     void refresh()
@@ -665,6 +680,13 @@ export default function Admin({
         </header>
 
         <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+          {presenceError && (
+            <p className="mb-4 rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm font-semibold text-accent">
+              Manual/Auto panel presence is not active yet — publish the updated
+              firestore.rules so Auto Mode waits until 1 minute after you leave
+              this panel. Until then Auto uses the previous fallback.
+            </p>
+          )}
           {activeSection === 'dashboard' && (
             <>
               <div>

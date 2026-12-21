@@ -131,6 +131,7 @@ import {
 import {
   adjustedClosedCandle,
   adjustedLiveCandle,
+  adjustedPriceAtMs,
   buildAdjustedChartCandles,
   enabledMarkets,
   findLatestMarket,
@@ -151,8 +152,7 @@ import {
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
 import {
-  SMOOTH_TICK_MS,
-  interpolatePrice,
+  continuousDisplayPrice,
   shouldSnapPrice,
 } from '../services/priceSmoothing'
 import {
@@ -798,7 +798,21 @@ export default function Trade({
     setPair((prev) => {
       if (prev === null) return prev
       const fresh = bySymbol.get(prev.symbol)
-      if (fresh && fresh.enabled !== false) return fresh === prev ? prev : fresh
+      if (fresh && fresh.enabled !== false) {
+        // Keep the existing object when nothing the chart/panel
+        // reads actually changed: a new pair identity rebuilds
+        // the whole chart, which froze the candle on entry when
+        // settings snapshots replayed (NIrob, 2026-12-21).
+        const sameMarket =
+          fresh.symbol === prev.symbol &&
+          fresh.basePrice === prev.basePrice &&
+          fresh.payoutPercent === prev.payoutPercent &&
+          fresh.decimals === prev.decimals &&
+          fresh.minTradeUsd === prev.minTradeUsd &&
+          fresh.maxTradeUsd === prev.maxTradeUsd &&
+          fresh.enabled === prev.enabled
+        return sameMarket ? prev : fresh
+      }
       return enabledMarkets(markets)[0] ?? null
     })
   }, [markets, marketsLoaded])
@@ -946,9 +960,14 @@ export default function Trade({
   const [clockVersion, setClockVersion] = useState(0)
   useEffect(
     () =>
-      subscribeServerClock(() => {
+      subscribeServerClock((offsetMs) => {
         setNow(serverNowMs())
-        setClockVersion((v) => v + 1)
+        // Rebuild the chart only when the correction actually moves
+        // the market clock materially. The first sync landing with
+        // a near-zero offset used to rebuild all 2000 candles on
+        // entry for nothing — part of the entry freeze (NIrob,
+        // 2026-12-21).
+        if (Math.abs(offsetMs) >= 250) setClockVersion((v) => v + 1)
       }),
     [],
   )
@@ -1172,16 +1191,16 @@ export default function Trade({
   const priceMapRef = useRef(new Map<string, number>())
   /**
    * Display-only smoothing of the live candle (Quotex-smooth, NIrob
-   * 2026-12-20): exact prices tick every second; the chart glides
-   * the displayed close from the previous tick to the newest tick
-   * over SMOOTH_TICK_MS via requestAnimationFrame, so the candle
-   * never moves in stuck 1-second steps. Entry/settlement always
-   * use the exact price — never this displayed value.
+   * 2026-12-20; continuous motion 2026-12-21): the displayed close
+   * interpolates every animation frame from this second's exact
+   * price to next second's exact price (deterministic series), so
+   * the candle runs all the time and never sits stopped between
+   * ticks. Entry/settlement always use the exact price — never
+   * this displayed value.
    */
   const smoothRef = useRef<{
-    from: number
-    to: number
-    startPerfMs: number
+    symbol: string
+    basePrice: number
     bucketTime: number
     exact: Candle
     haExact: Candle | undefined
@@ -1421,12 +1440,20 @@ export default function Trade({
     const frame = () => {
       raf = requestAnimationFrame(frame)
       const smooth = smoothRef.current
-      if (smooth === null || smooth.displayed === smooth.to) return
-      const displayed = interpolatePrice(
-        smooth.from,
-        smooth.to,
-        performance.now() - smooth.startPerfMs,
-        SMOOTH_TICK_MS,
+      if (smooth === null) return
+      // Continuous motion, all the time (NIrob, 2026-12-21): the
+      // series is deterministic, so interpolate the displayed
+      // close from this second's exact price to next second's
+      // exact price. The candle moves every frame and never sits
+      // stopped waiting for the next tick. Display only — entry
+      // and settlement always use the exact price.
+      const nowMs = serverNowMs()
+      const secondStartMs = Math.floor(nowMs / 1000) * 1000
+      const events = marketEventsRef.current
+      const displayed = continuousDisplayPrice(
+        adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, secondStartMs),
+        adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, secondStartMs + 1000),
+        nowMs,
       )
       if (displayed === smooth.displayed) return
       smooth.displayed = displayed
@@ -1727,6 +1754,10 @@ export default function Trade({
   // Live simulated prices for ALL markets — built-ins, admin customs
   // and disabled ones (so positions keep settling even when the user
   // is looking at a different pair, or the admin disabled theirs).
+  // Keyed by symbol+basePrice, not the markets array identity, so a
+  // settings snapshot replay never tears down and restarts every
+  // price timer (entry freeze, NIrob 2026-12-21).
+  const marketsKey = markets.map((m) => `${m.symbol}|${m.basePrice}`).join(';')
   useEffect(() => {
     const unsubscribes = markets.map((p) =>
       demoPriceProvider.subscribe(p.symbol, (tick) => {
@@ -1813,9 +1844,8 @@ export default function Trade({
                 ? updated.close
                 : glideFrom
               smoothRef.current = {
-                from,
-                to: updated.close,
-                startPerfMs: performance.now(),
+                symbol: livePair.symbol,
+                basePrice: livePair.basePrice,
                 bucketTime: bucket,
                 exact: updated,
                 haExact: haUpdated,
@@ -1884,7 +1914,7 @@ export default function Trade({
     )
     return () => unsubscribes.forEach((fn) => fn())
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, markets])
+  }, [engine, marketsKey])
 
   /**
    * Indicators: overlay lines on the price pane (MA / EMA / Bollinger)
