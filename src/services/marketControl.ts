@@ -711,12 +711,24 @@ export function adjustedFiveSecondCandle(
 const ADJUSTED_CACHE_MAX = 10000
 const adjustedCache = new Map<string, DeterministicCandle>()
 
+/**
+ * Signature of the applied-event set, cached by array identity:
+ * building 2000 adjusted candles used to re-filter/map/sort/join
+ * the whole event list for EVERY candle's cache key — on a phone
+ * with a long Admin event history that alone froze entry.
+ */
+const eventsSignatureCache = new WeakMap<readonly MarketEvent[], string>()
+
 function eventsSignature(events: readonly MarketEvent[]): string {
-  return events
+  const cached = eventsSignatureCache.get(events)
+  if (cached !== undefined) return cached
+  const signature = events
     .filter(isAppliedEvent)
     .map((e) => `${e.id}:${e.executeAtMs}:${e.direction}:${e.magnitudePct}:${e.status}`)
     .sort()
     .join('|')
+  eventsSignatureCache.set(events, signature)
+  return signature
 }
 
 /**

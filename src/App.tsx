@@ -1,15 +1,29 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import Home from './pages/Home'
-import Trade from './pages/Trade'
-import SignIn from './pages/SignIn'
-import SignUp from './pages/SignUp'
-import Admin from './pages/Admin'
 import { AuthProvider, useAuth } from './context/AuthContext'
-import { startPresence, stopPresence } from './services/presence'
-import { startNkbScheduler, stopNkbScheduler } from './services/nkbScheduler'
 import type { OtcPair } from './types'
 
 export type Page = 'home' | 'trade' | 'signin' | 'signup' | 'admin'
+
+/**
+ * Code-split pages (NIrob, 2026-12-21 — low-end device support):
+ * Trade (chart library + the whole trading UI), Admin, Sign In and
+ * Sign Up each load as their own chunk instead of one 1.35MB bundle
+ * every phone had to download and parse before anything ran. Home
+ * stays in the entry chunk (it is the landing page); the Trade
+ * chunk is prefetched during idle time on Home (see AppContent),
+ * so tapping Trade still opens instantly.
+ */
+const loadTrade = () => import('./pages/Trade')
+const Trade = lazy(loadTrade)
+const SignIn = lazy(() => import('./pages/SignIn'))
+const SignUp = lazy(() => import('./pages/SignUp'))
+const Admin = lazy(() => import('./pages/Admin'))
+
+/** Dark placeholder while a page chunk loads — matches the app shell. */
+function PageLoading() {
+  return <div className="min-h-dvh bg-[#0b1120]" aria-hidden="true" />
+}
 
 /**
  * The Admin Panel lives at its own URL, /nkadmin — there is NO Admin
@@ -43,8 +57,19 @@ function AppContent() {
   // never thrown — see src/services/presence.ts.)
   useEffect(() => {
     if (!user) return
-    startPresence(user.uid)
-    return () => stopPresence()
+    // Loaded lazily so presence/scheduler code stays out of the
+    // entry bundle a low-end phone parses first.
+    let cancelled = false
+    let stop: (() => void) | null = null
+    void import('./services/presence').then((m) => {
+      if (cancelled) return
+      m.startPresence(user.uid)
+      stop = m.stopPresence
+    })
+    return () => {
+      cancelled = true
+      stop?.()
+    }
   }, [user])
 
   // NKB scheduler: start once a user is present (the immediate local
@@ -55,9 +80,32 @@ function AppContent() {
   // src/services/nkbScheduler.ts.
   useEffect(() => {
     if (!user) return
-    startNkbScheduler()
-    return () => stopNkbScheduler()
+    let cancelled = false
+    let stop: (() => void) | null = null
+    void import('./services/nkbScheduler').then((m) => {
+      if (cancelled) return
+      m.startNkbScheduler()
+      stop = m.stopNkbScheduler
+    })
+    return () => {
+      cancelled = true
+      stop?.()
+    }
   }, [user])
+
+  // Prefetch the Trade chunk while Home sits idle, so entering
+  // Trade never waits on the download — the candle starts running
+  // as soon as the user taps through.
+  useEffect(() => {
+    if (page !== 'home') return
+    const idle = window.requestIdleCallback?.bind(window)
+    if (idle) {
+      const id = idle(() => void loadTrade(), { timeout: 3000 })
+      return () => window.cancelIdleCallback?.(id)
+    }
+    const timer = window.setTimeout(() => void loadTrade(), 1200)
+    return () => window.clearTimeout(timer)
+  }, [page])
 
   // Keep the URL in sync with the page without a router: entering
   // Admin shows /nkadmin, and leaving Admin (in-app navigation, e.g.
@@ -81,7 +129,8 @@ function AppContent() {
    */
   if (page === 'signin') {
     return (
-      <SignIn
+      <Suspense fallback={<PageLoading />}>
+        <SignIn
         onSuccess={() => {
           if (returnToAdmin) {
             setReturnToAdmin(false)
@@ -95,13 +144,15 @@ function AppContent() {
           setReturnToAdmin(false)
           setPage('home')
         }}
-      />
+        />
+      </Suspense>
     )
   }
 
   if (page === 'signup') {
     return (
-      <SignUp
+      <Suspense fallback={<PageLoading />}>
+        <SignUp
         onSuccess={() => {
           if (returnToAdmin) {
             setReturnToAdmin(false)
@@ -115,32 +166,37 @@ function AppContent() {
           setReturnToAdmin(false)
           setPage('home')
         }}
-      />
+        />
+      </Suspense>
     )
   }
 
   if (page === 'admin') {
     // Admin gates itself: non-admins get its access-denied screen.
     return (
-      <Admin
+      <Suspense fallback={<PageLoading />}>
+        <Admin
         onGoHome={() => setPage('home')}
         onGoTrade={() => goTrade()}
         onGoSignIn={() => {
           setReturnToAdmin(true)
           setPage('signin')
         }}
-      />
+        />
+      </Suspense>
     )
   }
 
   if (page === 'trade') {
     return (
-      <Trade
+      <Suspense fallback={<PageLoading />}>
+        <Trade
         onGoHome={() => setPage('home')}
         onGoSignIn={() => setPage('signin')}
         onGoSignUp={() => setPage('signup')}
         initialPair={tradePair}
-      />
+        />
+      </Suspense>
     )
   }
 

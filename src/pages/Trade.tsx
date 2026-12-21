@@ -55,7 +55,7 @@
  *   across devices. Trading requires a signed-in Firebase account —
  *   the engine runs under the user's real uid, never a shared demo id.
  */
-import { Fragment, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import {
   AreaSeries,
   BarSeries,
@@ -75,10 +75,12 @@ import {
 import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, Eye, EyeOff, History, LifeBuoy, LogOut, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
 import SiteLogo from '../components/SiteLogo'
 import AccountDropdown from '../components/AccountDropdown'
-import DepositModal from '../components/DepositModal'
-import NotificationsModal from '../components/NotificationsModal'
+// Modals load on first open, not with the chart (low-end entry).
+const DepositModal = lazy(() => import('../components/DepositModal'))
+const NotificationsModal = lazy(() => import('../components/NotificationsModal'))
 import PairBadges from '../components/PairBadges'
 import { serverNowMs, subscribeServerClock } from '../services/serverClock'
+import { deviceCapability } from '../services/deviceCapability'
 import {
   AccountModal,
   AccountModeTag,
@@ -210,9 +212,14 @@ import { formatClock, formatCountdown, formatDateTime, formatUsd } from '../lib/
  * Candles kept per timeframe (seeded + live ticks). 2000 gives a long
  * history to pan back through on phones — e.g. ~2.8 h at 5s candles,
  * ~33 h at 1m, ~5.5 years at 1d — instead of only the ~90 most
- * recent candles. First build at 1d costs ~2s (34.5M knot evaluations,
- * cached in-memory afterwards — see deterministicPrice.ts); every
- * smaller timeframe builds in under ~100ms.
+ * recent candles. Only the most recent window (240 candles, 160 on
+ * low-end devices — see deviceCapability.ts) is built synchronously
+ * on entry so the live candle runs immediately; the rest of the
+ * 2000 backfills during idle time in small slices and is prepended
+ * without moving the visible range (NIrob, 2026-12-21: entering the
+ * user panel sat sparse/stopped for a long time, and low-end
+ * devices must be supported). Building all 2000 up front cost
+ * ~1.7s at 1d on a desktop CPU — far worse on a low-end phone.
  */
 const SEED_CANDLES = 2000
 
@@ -1293,10 +1300,18 @@ export default function Trade({
     })
   }
 
-  // Live clock (drives countdowns) — updates twice a second.
+  // Live clock (drives countdowns) — once a second, aligned to the
+  // wall-clock second boundary so countdowns flip on the second.
+  // Twice a second re-rendered this whole page (both layouts) for
+  // no visible gain and janked low-end phones (2026-12-21).
   useEffect(() => {
-    const timer = setInterval(() => setNow(serverNowMs()), 500)
-    return () => clearInterval(timer)
+    let timer = 0
+    const tick = () => {
+      setNow(serverNowMs())
+      timer = window.setTimeout(tick, 1000 - (serverNowMs() % 1000) + 5)
+    }
+    timer = window.setTimeout(tick, 1000 - (serverNowMs() % 1000) + 5)
+    return () => window.clearTimeout(timer)
   }, [])
 
   // Initial snapshot + settle anything that expired while the page was away.
@@ -1437,6 +1452,21 @@ export default function Trade({
   // rebuild, no React state, so phone and desktop stay cheap.
   useEffect(() => {
     let raf = 0
+    // Low-end phones glide at ~30fps instead of every frame —
+    // still smooth, half the per-frame chart work.
+    const frameIntervalMs = deviceCapability().glideFrameIntervalMs
+    let lastFrameMs = 0
+    // The two exact endpoint prices only change once a second (or
+    // when a new Admin event lands); recomputing them — an event
+    // multiplier over the whole event list — on every animation
+    // frame was pure waste on low-end devices.
+    let endpointCache: {
+      secondStartMs: number
+      events: readonly MarketEvent[]
+      symbol: string
+      from: number
+      to: number
+    } | null = null
     const frame = () => {
       raf = requestAnimationFrame(frame)
       const smooth = smoothRef.current
@@ -1448,13 +1478,25 @@ export default function Trade({
       // stopped waiting for the next tick. Display only — entry
       // and settlement always use the exact price.
       const nowMs = serverNowMs()
+      if (frameIntervalMs > 0 && nowMs - lastFrameMs < frameIntervalMs) return
+      lastFrameMs = nowMs
       const secondStartMs = Math.floor(nowMs / 1000) * 1000
       const events = marketEventsRef.current
-      const displayed = continuousDisplayPrice(
-        adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, secondStartMs),
-        adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, secondStartMs + 1000),
-        nowMs,
-      )
+      if (
+        endpointCache === null ||
+        endpointCache.secondStartMs !== secondStartMs ||
+        endpointCache.events !== events ||
+        endpointCache.symbol !== smooth.symbol
+      ) {
+        endpointCache = {
+          secondStartMs,
+          events,
+          symbol: smooth.symbol,
+          from: adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, secondStartMs),
+          to: adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, secondStartMs + 1000),
+        }
+      }
+      const displayed = continuousDisplayPrice(endpointCache.from, endpointCache.to, nowMs)
       if (displayed === smooth.displayed) return
       smooth.displayed = displayed
       const exact = smooth.exact
@@ -1507,8 +1549,14 @@ export default function Trade({
     // deterministic series, byte-identical to before candle control.
     // Either way every timeframe aggregates the same underlying
     // ticks, so switching timeframe never changes the history.
+    // Progressive seeding: build only the recent window now so the
+    // live candle runs immediately on entry; the deep history
+    // backfills during idle time below and is prepended.
+    const capability = deviceCapability()
+    const initialCount = Math.min(SEED_CANDLES, capability.initialCandles)
+    const adjusted = hasAppliedEvents(marketEventsForChart)
     const candles = (
-      hasAppliedEvents(marketEventsForChart)
+      adjusted
         ? buildAdjustedChartCandles(
             pair.symbol,
             pair.basePrice,
@@ -1516,7 +1564,7 @@ export default function Trade({
             timeframeSeconds,
             lastBucket,
             nowMs,
-            SEED_CANDLES,
+            initialCount,
           )
         : buildChartCandles(
             pair.symbol,
@@ -1524,7 +1572,7 @@ export default function Trade({
             timeframeSeconds,
             lastBucket,
             nowMs,
-            SEED_CANDLES,
+            initialCount,
           )
     ).map(toChartCandle)
     candlesRef.current = candles
@@ -1746,7 +1794,98 @@ export default function Trade({
         job.setSeries(null)
       })
     })
+
+    // Idle backfill of the deep history (see progressive seeding
+    // above): build the older candles in small time-budgeted
+    // slices so a low-end phone never janks, then prepend them in
+    // one setData that preserves the visible range — panning left
+    // through the full 2000 candles works exactly as before, it
+    // just arrives a moment after the live candle is already
+    // running. Cancelled if the chart rebuilds first.
+    let backfillCancelled = false
+    let idleId: number | null = null
+    let timerId: number | null = null
+    const remaining = SEED_CANDLES - initialCount
+    if (remaining > 0) {
+      const oldestInitial = candles[0].time as number
+      const older: Candle[] = new Array(remaining)
+      let built = 0
+      const schedule = () => {
+        if (typeof window.requestIdleCallback === 'function') {
+          idleId = window.requestIdleCallback(buildSlice, { timeout: 2000 })
+        } else {
+          timerId = window.setTimeout(buildSlice, 50)
+        }
+      }
+      const buildSlice = () => {
+        if (backfillCancelled) return
+        const sliceStart = performance.now()
+        while (built < remaining) {
+          const bucketStart = oldestInitial - (built + 1) * timeframeSeconds
+          older[remaining - 1 - built] = toChartCandle(
+            adjusted
+              ? adjustedClosedCandle(
+                  pair.symbol,
+                  pair.basePrice,
+                  marketEventsForChart,
+                  bucketStart,
+                  timeframeSeconds,
+                )
+              : closedCandle(pair.symbol, pair.basePrice, bucketStart, timeframeSeconds),
+          )
+          built++
+          if (performance.now() - sliceStart >= capability.backfillSliceMs) break
+        }
+        if (built < remaining) {
+          schedule()
+          return
+        }
+        const current = candlesRef.current
+        if (current.length === 0) return
+        const firstCurrent = current[0].time as number
+        const prepend = older.filter((c) => (c.time as number) < firstCurrent)
+        if (prepend.length === 0) return
+        const merged = [...prepend, ...current]
+        candlesRef.current = merged
+        haCandlesRef.current = computeHeikenAshi(merged)
+        seriesBarCountRef.current = merged.length
+        setSessionOpen(merged[0].open)
+        const type = chartTypeRef.current
+        const instances = [
+          { chart: chartRef.current, series: seriesRef.current },
+          { chart: mobileChartRef.current, series: mobileSeriesRef.current },
+        ]
+        for (const instance of instances) {
+          if (!instance.chart || !instance.series) continue
+          try {
+            const range = instance.chart.timeScale().getVisibleLogicalRange()
+            if (type === 'Area') {
+              ;(instance.series as ISeriesApi<'Area'>).setData(
+                merged.map((c) => ({ time: c.time, value: c.close })),
+              )
+            } else if (type === 'Heiken Ashi') {
+              ;(instance.series as ISeriesApi<'Candlestick'>).setData(haCandlesRef.current)
+            } else {
+              ;(instance.series as ISeriesApi<'Candlestick' | 'Bar'>).setData(merged)
+            }
+            if (range) {
+              instance.chart.timeScale().setVisibleLogicalRange({
+                from: range.from + prepend.length,
+                to: range.to + prepend.length,
+              })
+            }
+          } catch {
+            /* chart removed mid-backfill — the next build reads merged candles */
+          }
+        }
+      }
+      schedule()
+    }
+
     return () => {
+      backfillCancelled = true
+      if (idleId !== null) window.cancelIdleCallback?.(idleId)
+      if (timerId !== null) window.clearTimeout(timerId)
       cleanups.forEach((fn) => fn())
     }
   }, [pair, timeframeSeconds, chartType, marketEventsForChart, clockVersion])
@@ -1947,6 +2086,16 @@ export default function Trade({
     (d) => isOscillator(d) && isIndicatorDrawn(d),
   )
   useEffect(() => {
+    // No indicator drawn (the default) and none to drop: skip
+    // building the times/closes arrays on every tick entirely.
+    if (
+      visibleOverlays.length === 0 &&
+      visibleOscillators.length === 0 &&
+      overlaySeriesRef.current.size === 0 &&
+      oscPaneRef.current.size === 0
+    ) {
+      return
+    }
     const candles = candlesRef.current
     if (candles.length === 0) return
     const times = candles.map((c) => c.time as number)
@@ -5389,15 +5538,18 @@ export default function Trade({
       )}
 
       {showNotifications && (
+        <Suspense fallback={null}>
         <NotificationsModal
           notifications={notifications}
           onClose={() => setShowNotifications(false)}
         />
+        </Suspense>
       )}
 
       {/* Manual deposit flow — shared by phone, tablet and desktop.
           Methods are admin-managed; guests get a sign-in prompt. */}
       {showDepositModal && (
+        <Suspense fallback={null}>
         <DepositModal
           uid={user?.uid ?? ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
@@ -5414,6 +5566,7 @@ export default function Trade({
             onGoSignUp()
           }}
         />
+        </Suspense>
       )}
     </div>
   )
