@@ -42,6 +42,7 @@ import {
 import { getFirebase } from '../config/firebase'
 import { requireAdmin } from './admin'
 import { timestampToMs } from './presence'
+import { balanceAfterDepositAccept } from './withdrawalRules'
 
 export type DepositCurrency = 'BDT' | 'USD'
 export type DepositStatus = 'pending' | 'approved' | 'rejected'
@@ -590,7 +591,8 @@ export async function reviewDepositRequest(
     const stored = targetSnap.data().realBalanceUsd
     oldBalance = typeof stored === 'number' && Number.isFinite(stored) ? stored : 0
     creditedUsd = roundCents(request.amountUsd)
-    newBalance = roundCents(oldBalance + creditedUsd)
+    // Exactly the requested dollars — never more, never less.
+    newBalance = balanceAfterDepositAccept(oldBalance, creditedUsd)
     if (newBalance > MAX_DEPOSIT_USD) {
       throw new Error('Crediting this deposit would exceed the maximum real balance.')
     }

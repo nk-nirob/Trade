@@ -14,8 +14,8 @@
  *     an inline editor directly below the row in this panel ("New
  *     value" input + full-width blue Confirm button) — it does NOT
  *     open the Account modal any more
- *   - menu list with ONLY actions that already exist: Deposit, Trades,
- *     My account, Logout. No Withdrawal, no Payments anywhere.
+ *   - menu list: Deposit, Withdraw, Transactions, Trades, My
+ *     account, Logout (withdrawal + transactions added 2026-12-21).
  *
  * Tapping either radio row switches immediately via onSelectMode and
  * closes the panel. Click/tap outside or Escape also closes it.
@@ -24,12 +24,12 @@
  * calc(100vw - 16px), no horizontal scroll).
  */
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, History, LogOut, Pencil, Send, User } from 'lucide-react'
+import { ChevronDown, History, LogOut, Pencil, Receipt, Send, User, Wallet } from 'lucide-react'
 import type { AccountMode } from '../types'
 import { formatUsd } from '../lib/format'
 import DemoBalanceInlineEditor from './DemoBalanceInlineEditor'
 
-export type AccountDropdownPanel = 'history' | 'account'
+export type AccountDropdownPanel = 'history' | 'account' | 'transactions' | 'withdraw'
 
 export default function AccountDropdown({
   accountMode,
@@ -228,7 +228,7 @@ export default function AccountDropdown({
             )}
           </div>
 
-          {/* Menu — only actions that already exist. No Withdrawal, no Payments. */}
+          {/* Menu — Deposit, Withdraw, Transactions, Trades, My account, Logout. */}
           <div className="px-2 py-1.5">
             <button
               type="button"
@@ -236,6 +236,22 @@ export default function AccountDropdown({
               className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left text-sm font-medium text-slate-200 hover:bg-white/5"
             >
               Deposit
+            </button>
+            <button
+              type="button"
+              onClick={() => openPanel('withdraw')}
+              className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left text-sm font-medium text-slate-200 hover:bg-white/5"
+            >
+              <Wallet className="h-4 w-4 text-slate-400" />
+              Withdraw
+            </button>
+            <button
+              type="button"
+              onClick={() => openPanel('transactions')}
+              className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left text-sm font-medium text-slate-200 hover:bg-white/5"
+            >
+              <Receipt className="h-4 w-4 text-slate-400" />
+              Transactions
             </button>
             <button
               type="button"

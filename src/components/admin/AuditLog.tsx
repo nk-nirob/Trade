@@ -12,9 +12,9 @@ function actionBadge(record: AdminAuditRecord) {
             ? 'bg-amber-400/15 text-amber-300'
             : record.type === 'indicator_change'
               ? 'bg-violet-400/15 text-violet-300'
-              : record.type === 'deposit_approve'
+              : record.type === 'deposit_approve' || record.type === 'withdraw_approve'
                 ? 'bg-up/15 text-up'
-                : record.type === 'deposit_reject'
+                : record.type === 'deposit_reject' || record.type === 'withdraw_reject'
                   ? 'bg-down/15 text-down'
                   : 'bg-up/15 text-up'
       }`}
@@ -26,10 +26,14 @@ function actionBadge(record: AdminAuditRecord) {
           : record.type === 'indicator_change'
             ? 'Indicators'
             : record.type === 'deposit_approve'
-              ? 'Deposit approved'
+              ? 'Deposit accepted'
               : record.type === 'deposit_reject'
                 ? 'Deposit rejected'
-                : 'Role change'}
+                : record.type === 'withdraw_approve'
+                  ? 'Withdrawal accepted'
+                  : record.type === 'withdraw_reject'
+                    ? 'Withdrawal rejected'
+                    : 'Role change'}
     </span>
   )
 }
@@ -44,15 +48,15 @@ function recordDetails(record: AdminAuditRecord) {
             <div className="mt-0.5 text-xs text-slate-400">{record.reason}</div>
           )}
         </>
-      ) : record.type === 'deposit_approve' || record.type === 'deposit_reject' ? (
+      ) : record.type === 'deposit_approve' || record.type === 'deposit_reject' || record.type === 'withdraw_approve' || record.type === 'withdraw_reject' ? (
         <>
           <span className="font-mono text-xs break-all">{record.targetUid}</span>
           <div className="mt-0.5">
-            {record.methodName ?? record.methodId ?? 'Deposit'} ·{' '}
+            {record.methodName ?? record.methodId ?? 'Request'} ·{' '}
             <span className="font-bold text-white">
               {formatUsd(record.amountUsd ?? 0)}
             </span>
-            {record.type === 'deposit_approve' &&
+            {(record.type === 'deposit_approve' || record.type === 'withdraw_approve') &&
               record.oldBalance !== undefined &&
               record.newBalance !== undefined && (
                 <>
@@ -64,9 +68,10 @@ function recordDetails(record: AdminAuditRecord) {
                 </>
               )}
           </div>
-          {record.depositRequestId && (
+          {(record.depositRequestId || record.withdrawRequestId) && (
             <div className="mt-0.5 font-mono text-xs break-all text-slate-500">
-              Request {record.depositRequestId}
+              Request {record.depositRequestId ?? record.withdrawRequestId}
+              {record.account ? ` · Account ${record.account}` : ''}
             </div>
           )}
         </>
@@ -101,8 +106,8 @@ export default function AuditLog({ records }: { records: AdminAuditRecord[] }) {
   if (records.length === 0) {
     return (
       <div className="rounded-2xl border border-ink-700 bg-ink-900 px-4 py-8 text-center text-sm text-slate-400">
-        No admin actions recorded yet. Balance, real-balance, role, indicator and deposit
-        changes will appear here.
+        No admin actions recorded yet. Balance, real-balance, role, indicator and
+        deposit/withdrawal changes will appear here.
       </div>
     )
   }

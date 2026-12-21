@@ -24,7 +24,8 @@
  * market management + Auto Mode (`MarketControls`) and candle
  * control for every market (`CandleControls`, with the live UP/DOWN
  * totals embedded above its market selector — NIrob removed the
- * separate Live Totals option 2026-12-20). No withdrawal yet.
+ * separate Live Totals option 2026-12-20), and the Withdraw
+ * Request queue (manual withdrawals, 2026-12-21).
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
@@ -70,6 +71,7 @@ import {
 import AuditLog from '../components/admin/AuditLog'
 import BrandingControls from '../components/admin/BrandingControls'
 import DepositRequestsControls from '../components/admin/DepositRequestsControls'
+import WithdrawRequestsControls from '../components/admin/WithdrawRequestsControls'
 import PaymentSettingsControls from '../components/admin/PaymentSettingsControls'
 import IndicatorControls from '../components/admin/IndicatorControls'
 import CandleControls from '../components/admin/CandleControls'
@@ -99,6 +101,7 @@ type AdminSectionId =
   | 'markets'
   | 'auto'
   | 'deposits'
+  | 'withdrawals'
   | 'payments'
   | 'notifications'
   | 'indicators'
@@ -127,7 +130,8 @@ const ADMIN_NAV: {
   {
     label: 'Money',
     items: [
-      { id: 'deposits', label: 'Deposit Requests', icon: Wallet },
+      { id: 'deposits', label: 'Deposit Request', icon: Wallet },
+      { id: 'withdrawals', label: 'Withdraw Request', icon: Wallet },
       { id: 'payments', label: 'Payment Settings', icon: CreditCard },
     ],
   },
@@ -776,9 +780,18 @@ export default function Admin({
 
           {activeSection === 'deposits' && (
             <>
-              {sectionHeading('Deposit Requests', 'Verify each payment, then approve to credit the user\u2019s Live balance or reject it.')}
+              {sectionHeading('Deposit Request', 'Only users who requested a deposit are listed, with the dollar amount they requested. Accept to credit exactly that amount to their Live balance, or reject it.')}
               <div className="mt-6">
                 <DepositRequestsControls adminUid={user.uid} onChanged={() => void refresh()} />
+              </div>
+            </>
+          )}
+
+          {activeSection === 'withdrawals' && (
+            <>
+              {sectionHeading('Withdraw Request', 'Only users who requested a withdrawal are listed, with their name, withdrawal account and dollar amount. Accept to deduct exactly that amount from their Live balance, or reject it.')}
+              <div className="mt-6">
+                <WithdrawRequestsControls adminUid={user.uid} onChanged={() => void refresh()} />
               </div>
             </>
           )}
@@ -868,7 +881,7 @@ export default function Admin({
 
           {activeSection === 'audit' && (
             <>
-              {sectionHeading('Audit Log', 'Every balance adjustment, real-balance change, role change, indicator change and deposit approval/rejection, latest first.')}
+              {sectionHeading('Audit Log', 'Every balance adjustment, real-balance change, role change, indicator change and deposit/withdrawal approval/rejection, latest first.')}
               <div className="mt-6"><AuditLog records={audit} /></div>
             </>
           )}

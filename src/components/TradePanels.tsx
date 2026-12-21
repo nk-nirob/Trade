@@ -24,6 +24,7 @@ import {
   LifeBuoy,
   Pencil,
   Plus,
+  Receipt,
   Search,
   Store,
   TrendingDown,
@@ -59,7 +60,15 @@ export function AccountModeTag({ mode }: { mode: AccountMode }) {
   )
 }
 
-export type TradePanelId = 'history' | 'support' | 'account' | 'leaderboard' | 'market' | 'more'
+export type TradePanelId =
+  | 'history'
+  | 'support'
+  | 'account'
+  | 'leaderboard'
+  | 'market'
+  | 'more'
+  | 'transactions'
+  | 'withdraw'
 
 /* ------------------------------------------------------------------ */
 /* Modal shell                                                         */
@@ -116,6 +125,7 @@ const SIDEBAR_ITEMS = [
   { id: 'account', label: 'Account', icon: User },
   { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
   { id: 'market', label: 'Market', icon: Store },
+  { id: 'transactions', label: 'Transactions', icon: Receipt },
   { id: 'more', label: 'More', icon: Ellipsis },
 ] as const
 
@@ -657,6 +667,8 @@ export function AccountModal({
   accountMode,
   onSelectMode,
   onDeposit,
+  onWithdraw,
+  onTransactions,
   accountId,
   displayName,
   email,
@@ -678,6 +690,10 @@ export function AccountModal({
   onSelectMode: (mode: AccountMode) => void
   /** Opens the deposit flow (the "Deposit Now" link under Real). */
   onDeposit: () => void
+  /** Opens the withdraw flow (Live balance payout request). */
+  onWithdraw: () => void
+  /** Opens Transactions (deposit + withdrawal requests with status). */
+  onTransactions: () => void
   accountId: string
   /** Real display name from the signed-in Firebase profile. */
   displayName: string
@@ -837,16 +853,38 @@ export function AccountModal({
             {/* Deposit Now is the ONLY line under the Real row (2026-12-13):
                 no "edited from the Admin Panel only" note in the switcher
                 UI. Admin Real-balance editing itself is unchanged. */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                onDeposit()
-              }}
-              className="mt-1.5 text-xs font-semibold text-sky-400 hover:text-sky-300"
-            >
-              Deposit Now
-            </button>
+            <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDeposit()
+                }}
+                className="text-xs font-semibold text-sky-400 hover:text-sky-300"
+              >
+                Deposit Now
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onWithdraw()
+                }}
+                className="text-xs font-semibold text-sky-400 hover:text-sky-300"
+              >
+                Withdraw
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onTransactions()
+                }}
+                className="text-xs font-semibold text-sky-400 hover:text-sky-300"
+              >
+                Transactions
+              </button>
+            </div>
           </div>
         )}
       </dl>
@@ -1050,6 +1088,8 @@ export function MoreModal({
     { id: 'account', label: 'Account', icon: User },
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
     { id: 'market', label: 'Add a market', icon: Store },
+    { id: 'transactions', label: 'Transactions', icon: Receipt },
+    { id: 'withdraw', label: 'Withdraw', icon: Receipt },
   ]
   return (
     <Modal title="More" onClose={onClose}>

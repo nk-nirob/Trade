@@ -45,7 +45,8 @@ rules_version = '2';
 //  users/{uid}/demoAccount/state — live demo trading state / balance
 //  users/{uid}/positions/{id} | trades/{id} | holdings/{symbol}
 //  adminAudit/{id}               — balance_adjust / real_balance_adjust / role_change / indicator_change /
-//                                  deposit_approve / deposit_reject records
+//                                  deposit_approve / deposit_reject /
+//                                  withdraw_approve / withdraw_reject records
 //  markets/nkb                   — NKB market document
 //  markets/nkb/state             — NKB simulated market state
 //  markets/nkb/events/{id}       — scheduled NKB UP/DOWN events
@@ -58,6 +59,8 @@ rules_version = '2';
 //  settings/payments             — dynamic deposit methods + rate/limits; admin-write, signed-in read
 //  settings/notifications        — admin-managed bell notifications; admin-write, signed-in read
 //  depositRequests/{id}          — manual deposit requests; owner-create/read own,
+//                                  admin-read all + pending-only review
+//  withdrawRequests/{id}         — manual withdrawal requests; owner-create/read own,
 //                                  admin-read all + pending-only review
 //  settings/markets              — custom markets + built-in overrides + Auto Mode;
 //                                  admin-write, signed-in read
@@ -220,7 +223,8 @@ service cloud.firestore {
         && d.createdAt == request.time
         && (d.type == 'balance_adjust' || d.type == 'real_balance_adjust'
           || d.type == 'role_change' || d.type == 'indicator_change'
-          || d.type == 'deposit_approve' || d.type == 'deposit_reject')
+          || d.type == 'deposit_approve' || d.type == 'deposit_reject'
+          || d.type == 'withdraw_approve' || d.type == 'withdraw_reject')
         && d.keys().hasAll(['type', 'targetUid', 'adminUid', 'createdAt']);
     }
 
@@ -401,6 +405,75 @@ service cloud.firestore {
             && d.diff(resource.data).changedKeys()
               .hasOnly(['status', 'reviewedAt', 'reviewedBy', 'creditedUsd'])
             && d.creditedUsd == resource.data.amountUsd)
+          || (d.status == 'rejected'
+            && d.diff(resource.data).changedKeys()
+              .hasOnly(['status', 'reviewedAt', 'reviewedBy']))
+        );
+    }
+
+    // ---- Manual withdrawals ---------------------------------------
+    // A user-created withdrawal request (NIrob, 2026-12-21):
+    // registered users only (never anonymous), exact shape, method
+    // id/name snapshots as length-capped strings (dynamic methods),
+    // the user's receiving account validated per currency (BDT =
+    // phone number, USD = wallet address), and the requested USD
+    // amount may not exceed the profile's current realBalanceUsd.
+    // (Pending requests also reserve their amount in the client;
+    // rules cannot aggregate, so accept re-checks the balance.)
+    function validWithdrawCreate() {
+      let d = request.resource.data;
+      let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && d.uid == request.auth.uid
+        && d.displayName is string
+        && d.displayName.size() > 0
+        && d.displayName.size() <= 80
+        && d.email is string
+        && d.email.size() >= 3
+        && d.email.size() <= 254
+        && d.methodId is string
+        && d.methodId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && d.methodName is string
+        && d.methodName.size() > 0
+        && d.methodName.size() <= 60
+        && (d.currency == 'BDT' || d.currency == 'USD')
+        && d.amountUsd is number
+        && d.amountUsd >= 1
+        && d.amountUsd <= 1000000
+        && profile.realBalanceUsd is number
+        && d.amountUsd <= profile.realBalanceUsd
+        && d.account is string
+        && (
+          (d.currency == 'BDT'
+            && d.account.matches('^[+0-9][0-9 -]{5,31}$'))
+          || (d.currency == 'USD'
+            && d.account.matches('^[A-Za-z0-9:_-]{8,128}$'))
+        )
+        && d.status == 'pending'
+        && d.createdAt == request.time
+        && d.keys().hasOnly(['uid', 'displayName', 'email', 'methodId',
+            'methodName', 'currency', 'amountUsd', 'account', 'status',
+            'createdAt']);
+    }
+
+    // Admin review — the double-deduction guard. A request may move
+    // ONLY from 'pending' to 'approved'/'rejected', touching only
+    // the review fields, with deductedUsd pinned to the request's
+    // amountUsd (exactly the requested dollars, never more/less).
+    // Re-accepting an already-reviewed request is denied, which
+    // fails the whole accept batch (status + balance deduction +
+    // audit), so a withdrawal can never be deducted twice.
+    function validWithdrawReview() {
+      let d = request.resource.data;
+      return resource.data.status == 'pending'
+        && d.reviewedAt == request.time
+        && d.reviewedBy == request.auth.uid
+        && (
+          (d.status == 'approved'
+            && d.diff(resource.data).changedKeys()
+              .hasOnly(['status', 'reviewedAt', 'reviewedBy', 'deductedUsd'])
+            && d.deductedUsd == resource.data.amountUsd)
           || (d.status == 'rejected'
             && d.diff(resource.data).changedKeys()
               .hasOnly(['status', 'reviewedAt', 'reviewedBy']))
@@ -643,6 +716,75 @@ service cloud.firestore {
       allow write: if isAdmin() && validPaymentSettings();
     }
 
+    // ---- Manual withdrawals ---------------------------------------
+    // A user-created withdrawal request (NIrob, 2026-12-21):
+    // registered users only (never anonymous), exact shape, method
+    // id/name snapshots as length-capped strings (dynamic methods),
+    // the user's receiving account validated per currency (BDT =
+    // phone number, USD = wallet address), and the requested USD
+    // amount may not exceed the profile's current realBalanceUsd.
+    // (Pending requests also reserve their amount in the client;
+    // rules cannot aggregate, so accept re-checks the balance.)
+    function validWithdrawCreate() {
+      let d = request.resource.data;
+      let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && d.uid == request.auth.uid
+        && d.displayName is string
+        && d.displayName.size() > 0
+        && d.displayName.size() <= 80
+        && d.email is string
+        && d.email.size() >= 3
+        && d.email.size() <= 254
+        && d.methodId is string
+        && d.methodId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && d.methodName is string
+        && d.methodName.size() > 0
+        && d.methodName.size() <= 60
+        && (d.currency == 'BDT' || d.currency == 'USD')
+        && d.amountUsd is number
+        && d.amountUsd >= 1
+        && d.amountUsd <= 1000000
+        && profile.realBalanceUsd is number
+        && d.amountUsd <= profile.realBalanceUsd
+        && d.account is string
+        && (
+          (d.currency == 'BDT'
+            && d.account.matches('^[+0-9][0-9 -]{5,31}$'))
+          || (d.currency == 'USD'
+            && d.account.matches('^[A-Za-z0-9:_-]{8,128}$'))
+        )
+        && d.status == 'pending'
+        && d.createdAt == request.time
+        && d.keys().hasOnly(['uid', 'displayName', 'email', 'methodId',
+            'methodName', 'currency', 'amountUsd', 'account', 'status',
+            'createdAt']);
+    }
+
+    // Admin review — the double-deduction guard. A request may move
+    // ONLY from 'pending' to 'approved'/'rejected', touching only
+    // the review fields, with deductedUsd pinned to the request's
+    // amountUsd (exactly the requested dollars, never more/less).
+    // Re-accepting an already-reviewed request is denied, which
+    // fails the whole accept batch (status + balance deduction +
+    // audit), so a withdrawal can never be deducted twice.
+    function validWithdrawReview() {
+      let d = request.resource.data;
+      return resource.data.status == 'pending'
+        && d.reviewedAt == request.time
+        && d.reviewedBy == request.auth.uid
+        && (
+          (d.status == 'approved'
+            && d.diff(resource.data).changedKeys()
+              .hasOnly(['status', 'reviewedAt', 'reviewedBy', 'deductedUsd'])
+            && d.deductedUsd == resource.data.amountUsd)
+          || (d.status == 'rejected'
+            && d.diff(resource.data).changedKeys()
+              .hasOnly(['status', 'reviewedAt', 'reviewedBy']))
+        );
+    }
+
     // ---- Site notifications ---------------------------------------
     // Admin-managed announcements shown behind the Trade bell (see
     // `src/services/notifications.ts`). Any signed-in user may read
@@ -661,6 +803,18 @@ service cloud.firestore {
       allow read: if isOwner(resource.data.uid) || isAdmin();
       allow create: if validDepositCreate();
       allow update: if isAdmin() && validDepositReview();
+      allow delete: if false;
+    }
+
+    // ---- Withdraw requests ----------------------------------------
+    // Owners create + read their own requests; admins read all and
+    // review pending ones (accept deducts the profile real balance
+    // in the same batch — that write is governed by the admin
+    // real-balance rule above). Nobody deletes a request.
+    match /withdrawRequests/{requestId} {
+      allow read: if isOwner(resource.data.uid) || isAdmin();
+      allow create: if validWithdrawCreate();
+      allow update: if isAdmin() && validWithdrawReview();
       allow delete: if false;
     }
 

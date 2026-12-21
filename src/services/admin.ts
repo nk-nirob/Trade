@@ -84,6 +84,8 @@ export type AdminAuditType =
   | 'indicator_change'
   | 'deposit_approve'
   | 'deposit_reject'
+  | 'withdraw_approve'
+  | 'withdraw_reject'
 
 export interface AdminAuditRecord {
   id: string
@@ -96,6 +98,8 @@ export interface AdminAuditRecord {
   newRole?: string
   reason?: string
   depositRequestId?: string
+  withdrawRequestId?: string
+  account?: string
   methodId?: string
   methodName?: string
   currency?: string
@@ -392,7 +396,11 @@ export async function listAuditLog(
               ? 'deposit_approve'
               : data.type === 'deposit_reject'
                 ? 'deposit_reject'
-                : 'balance_adjust'
+                : data.type === 'withdraw_approve'
+                  ? 'withdraw_approve'
+                  : data.type === 'withdraw_reject'
+                    ? 'withdraw_reject'
+                    : 'balance_adjust'
     return {
       id: d.id,
       type,
@@ -405,6 +413,9 @@ export async function listAuditLog(
       reason: typeof data.reason === 'string' ? data.reason : undefined,
       depositRequestId:
         typeof data.depositRequestId === 'string' ? data.depositRequestId : undefined,
+      withdrawRequestId:
+        typeof data.withdrawRequestId === 'string' ? data.withdrawRequestId : undefined,
+      account: typeof data.account === 'string' ? data.account : undefined,
       methodId: typeof data.methodId === 'string' ? data.methodId : undefined,
       methodName: typeof data.methodName === 'string' ? data.methodName : undefined,
       currency: typeof data.currency === 'string' ? data.currency : undefined,

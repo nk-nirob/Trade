@@ -15,7 +15,8 @@
     "test:profile-rules": "node_modules/.bin/tsc --ignoreConfig scripts/test-profile-rules.ts --outDir /tmp/nk-trader-test-profile-rules --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-profile-rules/scripts/test-profile-rules.js",
     "test:admin-gate": "node_modules/.bin/tsc --ignoreConfig scripts/test-admin-gate.ts --outDir /tmp/nk-trader-test-admin-gate --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-admin-gate/scripts/test-admin-gate.js",
     "test:server-clock": "node_modules/.bin/tsc --ignoreConfig scripts/test-server-clock.ts --outDir /tmp/nk-trader-test-server-clock --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-server-clock/scripts/test-server-clock.js",
-    "test:performance": "node scripts/test-performance.ts"
+    "test:performance": "node scripts/test-performance.ts",
+    "test:withdrawals": "node scripts/test-withdrawals.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

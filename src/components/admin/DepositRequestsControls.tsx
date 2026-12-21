@@ -105,7 +105,7 @@ export default function DepositRequestsControls({
       setConfirm(null)
       setSuccess(
         decision === 'approved'
-          ? `Deposit approved. ${formatUsd(result.creditedUsd)} credited to ${request.displayName}.`
+          ? `Deposit accepted. Exactly ${formatUsd(result.creditedUsd)} credited to ${request.displayName}'s Live balance.`
           : `Deposit request from ${request.displayName} rejected. No balance was credited.`,
       )
       await refresh()
@@ -182,7 +182,7 @@ export default function DepositRequestsControls({
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <p className="w-full text-sm font-semibold text-slate-200">
                 {confirm.decision === 'approved'
-                  ? `Approve and credit ${formatUsd(request.amountUsd)} to ${request.displayName}?`
+                  ? `Accept and credit exactly ${formatUsd(request.amountUsd)} to ${request.displayName}'s Live balance?`
                   : `Reject this deposit request from ${request.displayName}?`}
               </p>
               <button
@@ -201,7 +201,7 @@ export default function DepositRequestsControls({
                 {busy
                   ? 'Working…'
                   : confirm.decision === 'approved'
-                    ? 'Confirm approve'
+                    ? 'Confirm accept'
                     : 'Confirm reject'}
               </button>
               <button
@@ -221,7 +221,7 @@ export default function DepositRequestsControls({
                 disabled={busy}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-up px-4 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-60"
               >
-                <Check className="h-4 w-4" /> Approve
+                <Check className="h-4 w-4" /> Accept
               </button>
               <button
                 type="button"
@@ -248,8 +248,10 @@ export default function DepositRequestsControls({
             </span>
           </h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Verify each payment yourself, then approve to credit the
-            user&apos;s Live balance. Rejecting credits nothing.
+            Only users who requested a deposit are listed. Verify each
+            payment yourself, then accept to credit exactly the requested
+            dollars to the user&apos;s Live balance. Rejecting credits nothing
+            and shows as Rejected in the user&apos;s Transactions.
           </p>
         </div>
         <button

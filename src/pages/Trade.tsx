@@ -78,6 +78,8 @@ import AccountDropdown from '../components/AccountDropdown'
 // Modals load on first open, not with the chart (low-end entry).
 const DepositModal = lazy(() => import('../components/DepositModal'))
 const NotificationsModal = lazy(() => import('../components/NotificationsModal'))
+const WithdrawModal = lazy(() => import('../components/WithdrawModal'))
+const TransactionsModal = lazy(() => import('../components/TransactionsModal'))
 import PairBadges from '../components/PairBadges'
 import { serverNowMs, subscribeServerClock } from '../services/serverClock'
 import { deviceCapability } from '../services/deviceCapability'
@@ -5516,6 +5518,8 @@ export default function Trade({
             setPanel(null)
             setShowDepositModal(true)
           }}
+          onWithdraw={() => setPanel('withdraw')}
+          onTransactions={() => setPanel('transactions')}
           accountId={user?.uid ?? ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
           email={profile?.email || user?.email || ''}
@@ -5529,6 +5533,37 @@ export default function Trade({
           ownStats={ownRealStats}
           onClose={() => setPanel(null)}
         />
+      )}
+      {panel === 'withdraw' && (
+        <Suspense fallback={null}>
+        <WithdrawModal
+          uid={user?.uid ?? ''}
+          displayName={profile?.displayName || user?.displayName || 'Trader'}
+          email={profile?.email || user?.email || ''}
+          canWithdraw={!isLocalGuest && !isAnonymous}
+          authResolved={authResolved}
+          realBalanceUsd={realBalance}
+          onClose={() => setPanel(null)}
+          onGoSignIn={() => {
+            setPanel(null)
+            onGoSignIn()
+          }}
+          onGoSignUp={() => {
+            setPanel(null)
+            onGoSignUp()
+          }}
+        />
+        </Suspense>
+      )}
+      {panel === 'transactions' && (
+        <Suspense fallback={null}>
+        <TransactionsModal
+          uid={user?.uid ?? ''}
+          canView={!isLocalGuest && !isAnonymous}
+          authResolved={authResolved}
+          onClose={() => setPanel(null)}
+        />
+        </Suspense>
       )}
       {panel === 'more' && (
         <MoreModal
