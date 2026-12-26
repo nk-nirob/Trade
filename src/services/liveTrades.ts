@@ -33,7 +33,7 @@ export const LIVE_TRADES_COLLECTION = 'liveTrades'
 export async function publishLiveTrade(trade: LiveTradeDoc): Promise<void> {
   try {
     const { db } = getFirebase()
-    await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), {
+    const base = {
       uid: trade.uid,
       marketId: trade.marketId,
       symbol: trade.symbol,
@@ -42,8 +42,20 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<void> {
       entryPrice: trade.entryPrice,
       expiryMs: trade.expiryMs,
       createdAtMs: trade.createdAtMs,
-      ...(trade.timeframeSeconds ? { timeframeSeconds: trade.timeframeSeconds } : {}),
-    })
+    }
+    try {
+      await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), {
+        ...base,
+        ...(trade.timeframeSeconds
+          ? { timeframeSeconds: trade.timeframeSeconds }
+          : {}),
+      })
+    } catch {
+      // Older published rules reject the timeframeSeconds field —
+      // retry without it so live totals/Auto keep working until
+      // NIrob publishes the latest rules.
+      await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), base)
+    }
   } catch {
     // Rules not published yet / offline — totals simply stay empty.
   }
