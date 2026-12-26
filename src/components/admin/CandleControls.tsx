@@ -32,6 +32,7 @@ import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
   DEFAULT_AUTO_GAP_PCT,
+  CANDLE_HEIGHT_LIMIT_PCT,
   CONFIRM_MARGIN_PCT,
   DRIFT_RATE_PCT_PER_10S,
   LOCAL_TIME_CANDLE_SECONDS,
@@ -624,8 +625,8 @@ export default function CandleControls() {
     )
     const remainingFactor =
       gapDirection === 'UP'
-        ? 1.03 / (1 + gapState.pushedPct / 100)
-        : 0.97 / (1 + gapState.pushedPct / 100)
+        ? (1 + CANDLE_HEIGHT_LIMIT_PCT / 100) / (1 + gapState.pushedPct / 100)
+        : (1 - CANDLE_HEIGHT_LIMIT_PCT / 100) / (1 + gapState.pushedPct / 100)
     const remainingPct = Math.abs(remainingFactor - 1) * 100
     const effectiveGapPct = Math.min(gapPct, remainingPct)
     if (effectiveGapPct < 0.01) {
