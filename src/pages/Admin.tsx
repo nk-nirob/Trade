@@ -86,6 +86,9 @@ import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
 import SupportMessagesControls from '../components/admin/SupportMessagesControls'
 import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
+import RepeatedTradeAlerts from '../components/admin/RepeatedTradeAlerts'
+import { subscribeAllLiveTrades } from '../services/liveTrades'
+import { detectRepeatedCandleAlerts } from '../services/repeatedCandleAlerts'
 import {
   hasUnseen,
   loadAdminSeen,
@@ -465,7 +468,7 @@ export default function Admin({
   const [seen, setSeen] = useState<AdminSeenState>(EMPTY_SEEN)
   const [latestBadgeMs, setLatestBadgeMs] = useState<
     Record<BadgeSectionId, number | null>
-  >({ deposits: null, withdrawals: null, support: null, duplicateEmails: null })
+  >({ deposits: null, withdrawals: null, support: null, duplicateEmails: null, repeatedTrades: null })
   useEffect(() => {
     if (gate === 'admin' && uid) setSeen(loadAdminSeen(uid))
   }, [gate, uid])
@@ -515,10 +518,27 @@ export default function Admin({
     }
     return () => unsubs.forEach((u) => u())
   }, [gate])
+  // Repeated same-candle trades (NIrob, 2026-12-26): 1-4 users
+  // repeatedly trading one candle puts a red dot on Dashboard and
+  // an alert entry there, updating as it repeats.
+  useEffect(() => {
+    if (gate !== 'admin') return
+    return subscribeAllLiveTrades((trades) => {
+      const alerts = detectRepeatedCandleAlerts(trades, serverNowMs())
+      const latest =
+        alerts.length > 0 ? Math.max(...alerts.map((a) => a.latestTradeMs)) : null
+      setLatestBadgeMs((prev) =>
+        prev.repeatedTrades === latest ? prev : { ...prev, repeatedTrades: latest },
+      )
+    })
+  }, [gate])
   const badgeFor = useCallback(
     (id: AdminSectionId): boolean => {
       if (id === 'dashboard') {
-        return hasUnseen(latestBadgeMs.duplicateEmails, seen.duplicateEmails)
+        return (
+          hasUnseen(latestBadgeMs.duplicateEmails, seen.duplicateEmails) ||
+          hasUnseen(latestBadgeMs.repeatedTrades, seen.repeatedTrades)
+        )
       }
       return (
         (id === 'deposits' || id === 'withdrawals' || id === 'support') &&
@@ -537,11 +557,18 @@ export default function Admin({
             : null
       if (badgeId === null) return
       setSeen((prev) => {
-        const next = markSeen(
+        let next = markSeen(
           prev,
           badgeId,
           Math.max(serverNowMs(), latestBadgeMs[badgeId] ?? 0),
         )
+        if (id === 'dashboard') {
+          next = markSeen(
+            next,
+            'repeatedTrades',
+            Math.max(serverNowMs(), latestBadgeMs.repeatedTrades ?? 0),
+          )
+        }
         if (uid && next !== prev) saveAdminSeen(uid, next)
         return next
       })
@@ -819,6 +846,7 @@ export default function Admin({
               )}
 
               <DuplicateEmailAlerts />
+              <RepeatedTradeAlerts />
 
               <div className="mt-6">
                 {stats ? (

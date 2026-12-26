@@ -22,6 +22,7 @@ import { CHART_TIMEFRAMES, OTC_PAIRS } from './otcPairs'
 import {
   KNOT_SECONDS,
   knotLogPrice,
+  shrinkWicks,
   priceAtSecond,
   type DeterministicCandle,
 } from './deterministicPrice'
@@ -1059,6 +1060,25 @@ export function settlementPriceAtExpiryMs(
 }
 
 /**
+ * Shrink the base-series wick in a candle range (NIrob: wicks small
+ * on every candle — see deterministicPrice.WICK_SHRINK_FACTOR).
+ * Applied BEFORE includeEventExtremes, so Admin gap/confirm/drift
+ * extremes still fold back in full; uploaded-chart candles are
+ * exempt (their wicks follow the uploaded picture exactly).
+ */
+function shrinkRangeWicks(
+  symbol: string,
+  open: number,
+  close: number,
+  range: { high: number; low: number },
+): void {
+  if (activeUploadedChart(symbol) !== null) return
+  const shrunk = shrinkWicks({ time: 0, open, high: range.high, low: range.low, close })
+  range.high = shrunk.high
+  range.low = shrunk.low
+}
+
+/**
  * Fold every applied event inside (fromMs, toMs] into a candle's
  * high/low using the exact price immediately BEFORE and AFTER each
  * event jump. This is what leaves the wick behind: price pushed UP
@@ -1209,6 +1229,7 @@ export function adjustedClosedCandle(
       low = Math.min(low, p)
     }
     const range = { high, low }
+    shrinkRangeWicks(symbol, open, close, range)
     includeEventExtremes(symbol, basePrice, events, bucketStartSec * 1000, endSec * 1000 - 1, range)
     candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   } else {
@@ -1275,6 +1296,7 @@ export function adjustedClosedCandle(
       high: Math.max(Math.exp(logBase + wMax), open, close),
       low: Math.min(Math.exp(logBase + wMin), open, close),
     }
+    shrinkRangeWicks(symbol, open, close, range)
     includeEventExtremes(symbol, basePrice, events, bucketStartMs, bucketEndMs - 1, range)
     candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
@@ -1353,6 +1375,7 @@ export function adjustedLiveCandle(
     high: Math.max(Math.exp(logBase + wMax), open, close),
     low: Math.min(Math.exp(logBase + wMin), open, close),
   }
+  shrinkRangeWicks(symbol, open, close, range)
   includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
   return { time: bucketStartSec, open, high: range.high, low: range.low, close }
 }
@@ -1400,6 +1423,8 @@ export interface LiveTradeDoc {
   entryPrice: number
   expiryMs: number
   createdAtMs: number
+  /** Trade timeframe/duration seconds (repeated-candle alerts). */
+  timeframeSeconds?: number
 }
 
 export interface DirectionTotals {

@@ -144,3 +144,61 @@ export function appendBotSignals(
   }
   return out
 }
+
+/**
+ * Streaming feed (NIrob, 2026-12-26: "aktar por akta signal
+ * ashtei thakbe 1s por por" — signals keep coming one after
+ * another, every 1 second). A NEW signal is generated every
+ * second: consecutive signals always use a different market
+ * (rotating across enabled markets), timeframe from the 1m-15m
+ * set, entry = generation second, expiry = entry + timeframe.
+ * Deterministic from the second index, so every user sees the
+ * same feed; opening the panel shows the latest `count` signals
+ * (newest first) and a fresh one lands on top each second.
+ */
+export function signalFeedAt(
+  marketIds: string[],
+  nowMs: number,
+  count = 20,
+): SignalSlot[] {
+  const markets = [...new Set(marketIds)].sort()
+  if (markets.length === 0 || count <= 0) return []
+  const latestSecond = Math.floor(nowMs / 1000)
+  const dayStart = dhakaDayStartMs(nowMs)
+  const marketOffset = Math.floor(slotHash(dayStart, 0, 7) * markets.length)
+  const out: SignalSlot[] = []
+  for (let i = 0; i < count; i++) {
+    const secondIndex = latestSecond - i
+    const startMs = secondIndex * 1000
+    const totalWeight = SIGNAL_TIMEFRAMES_SECONDS.reduce(
+      (sum, tf) => sum + TIMEFRAME_WEIGHTS[tf],
+      0,
+    )
+    let pick = slotHash(dayStart, secondIndex, 11) * totalWeight
+    let timeframeSeconds: number = SIGNAL_TIMEFRAMES_SECONDS[0]
+    for (const tf of SIGNAL_TIMEFRAMES_SECONDS) {
+      pick -= TIMEFRAME_WEIGHTS[tf]
+      if (pick < 0) {
+        timeframeSeconds = tf
+        break
+      }
+    }
+    const marketIdx =
+      (((secondIndex + marketOffset) % markets.length) + markets.length) %
+      markets.length
+    out.push({
+      id: `feed|${secondIndex}|${markets[marketIdx]}|${timeframeSeconds}`,
+      index: secondIndex,
+      marketId: markets[marketIdx],
+      timeframeSeconds,
+      startMs,
+      expiryMs: startMs + timeframeSeconds * 1000,
+      botName:
+        SIGNAL_BOT_NAMES[
+          ((secondIndex % SIGNAL_BOT_NAMES.length) + SIGNAL_BOT_NAMES.length) %
+            SIGNAL_BOT_NAMES.length
+        ],
+    })
+  }
+  return out
+}

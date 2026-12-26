@@ -9,6 +9,8 @@ import {
   markSeen,
 } from '../src/services/adminBadges.ts'
 import { shouldRecordAttempt } from '../src/services/duplicateEmailRules.ts'
+import { detectRepeatedCandleAlerts } from '../src/services/repeatedCandleAlerts.ts'
+import type { LiveTradeDoc } from '../src/services/marketControl.ts'
 
 let failures = 0
 function assert(condition: boolean, message: string): void {
@@ -45,6 +47,39 @@ assert(!shouldRecordAttempt(
   Array.from({ length: 5 }, (_, i) => ({ email: `u${i}@x.com`, atMs: 1000 })),
   'new@x.com', 2000), 'device cap of 5 attempts per hour')
 
+// Repeated same-candle trades: 1-4 users, 3+ live trades, one candle.
+{
+  const now = Date.UTC(2026, 11, 26, 10, 0, 30)
+  const expiry = now + 30_000
+  const mk = (id: string, uid: string, amountUsd: number, createdAtMs: number, over: Partial<LiveTradeDoc> = {}): LiveTradeDoc => ({
+    id, uid, marketId: 'usd-bdt', symbol: 'USD/BDT (OTC)', direction: 'UP',
+    amountUsd, entryPrice: 122.5, expiryMs: expiry, createdAtMs,
+    timeframeSeconds: 60, ...over,
+  })
+  const two = [mk('a', 'u1', 10, now), mk('b', 'u1', 10, now + 1000)]
+  assert(detectRepeatedCandleAlerts(two, now).length === 0, 'two trades: no repeated alert yet')
+  const three = [...two, mk('c', 'u2', 25, now + 2000, { direction: 'DOWN' })]
+  const alerts = detectRepeatedCandleAlerts(three, now)
+  assert(alerts.length === 1 && alerts[0].userCount === 2 && alerts[0].tradeCount === 3,
+    '3 trades by 2 users on same candle: alert fires')
+  assert(alerts[0].totalUsd === 45 && alerts[0].upUsd === 20 && alerts[0].downUsd === 25,
+    'alert totals update with repeated trades')
+  assert(alerts[0].timeframeSeconds === 60 && alerts[0].expiryMs === expiry,
+    'alert carries timeframe + candle close')
+  const fiveUsers = ['u1', 'u2', 'u3', 'u4', 'u5'].map((u, i) => mk(`x${i}`, u, 5, now + i))
+  assert(detectRepeatedCandleAlerts(fiveUsers, now).length === 0,
+    'more than 4 users: no repeated alert')
+  const otherCandle = [...three, mk('d', 'u1', 10, now, { expiryMs: expiry + 60_000 })]
+  assert(detectRepeatedCandleAlerts(otherCandle, now)[0].tradeCount === 3,
+    'different candle close grouped separately')
+  assert(detectRepeatedCandleAlerts(three, expiry + 1).length === 0,
+    'expired candle: alert clears')
+  seen = markSeen(seen, 'repeatedTrades', alerts[0].latestTradeMs)
+  assert(!hasUnseen(alerts[0].latestTradeMs, seen.repeatedTrades) &&
+    hasUnseen(alerts[0].latestTradeMs + 1000, seen.repeatedTrades),
+    'repeated-trade dot clears on seen, returns as it repeats')
+}
+
 // Wiring: sidebar dots + Support section + user form + rules.
 const admin = readFileSync('src/pages/Admin.tsx', 'utf8')
 assert(admin.includes("label: 'Support'"), 'Admin sidebar has Support option')
@@ -55,6 +90,8 @@ assert(admin.includes("watch('supportMessages'"), 'support badge subscription wi
 assert(admin.includes('clearBadge(id)'), 'opening a section clears its dot')
 assert(admin.includes("watch('duplicateEmailAttempts'"), 'duplicate-email badge subscription wired')
 assert(admin.includes('<DuplicateEmailAlerts />'), 'dashboard shows duplicate-email alerts')
+assert(admin.includes('<RepeatedTradeAlerts />') && admin.includes('detectRepeatedCandleAlerts'),
+  'dashboard shows repeated same-candle trade alerts with red dot')
 
 const auth = readFileSync('src/services/auth.ts', 'utf8')
 assert(auth.includes("auth/email-already-in-use") && auth.includes('recordDuplicateEmailAttempt'),
@@ -75,6 +112,7 @@ assert(rules.includes('validSupportCreate()'), 'rules validate support create')
 assert(rules.includes('validSupportAdminUpdate()'), 'rules validate admin seen/reply')
 assert(rules.includes('match /duplicateEmailAttempts/{attemptId}'), 'rules cover duplicateEmailAttempts')
 assert(rules.includes('validDuplicateEmailAttemptCreate()'), 'rules validate attempt create')
+assert(rules.includes("'timeframeSeconds'"), 'rules allow live-trade timeframe for alerts')
 
 if (failures > 0) {
   console.error(`\n${failures} test(s) FAILED`)

@@ -105,8 +105,15 @@ const BASE_EURUSD = 1.085
   // Switching timeframe never changes history: the same 1m candle built
   // directly and built via the 5s path are identical (covered above), and
   // a 1m candle's range contains every 5s close inside it.
-  const inside = subs.every((s) => s.close >= minute.low && s.close <= minute.high)
-  assert(inside, 'every 5s close inside the 1m candle lies within its high/low')
+  // Wicks are shrunk for display (WICK_SHRINK_FACTOR), so a 5s close
+  // near the raw extreme can sit outside the shrunk high/low; it must
+  // lie within the raw (unshrunk) range.
+  const bodyTop = Math.max(minute.open, minute.close)
+  const bodyBottom = Math.min(minute.open, minute.close)
+  const rawHigh = bodyTop * Math.exp(Math.log(minute.high / bodyTop) / 0.4)
+  const rawLow = bodyBottom * Math.exp(Math.log(minute.low / bodyBottom) / 0.4)
+  const inside = subs.every((s) => s.close >= rawLow && s.close <= rawHigh)
+  assert(inside, 'every 5s close inside the 1m candle lies within its raw high/low')
 }
 
 // ---------------------------------------------------------------- (b) determinism
@@ -237,6 +244,34 @@ const BASE_EURUSD = 1.085
         `run control ${symbol} ${tf}s: mean run ${meanRun.toFixed(2)}, max ${maxRun}, >5 ${longPct.toFixed(2)}% of runs, body CV ${bodyCv.toFixed(2)}`,
       )
     }
+  }
+}
+
+// ---------------------------------------------------------------- small wicks
+// NIrob (2026-12-26): "sob candle a ato wick dicho kn, bollam na
+// wick candle kom hobe" — wicks must be small/short on every
+// timeframe. Before: 1m wick averaged ~47% of range, median
+// wick/body ~0.89. Now series tuning + WICK_SHRINK_FACTOR.
+{
+  for (const tf of [15, 30, 60, 300, 900]) {
+    const candles = closedCandles(USD_BDT, BASE_BDT, tf, T0, 3000)
+    const shares: number[] = []
+    const ratios: number[] = []
+    for (const c of candles) {
+      const body = Math.abs(Math.log(c.close / c.open))
+      const wick =
+        Math.log(c.high / Math.max(c.open, c.close)) +
+        Math.log(Math.min(c.open, c.close) / c.low)
+      const range = Math.log(c.high / c.low)
+      if (range > 0) shares.push(wick / range)
+      if (body > 0) ratios.push(wick / body)
+    }
+    const meanShare = shares.reduce((a, b) => a + b, 0) / shares.length
+    const medianRatio = [...ratios].sort((a, b) => a - b)[ratios.length >> 1]
+    assert(
+      meanShare < 0.42 && medianRatio < 0.65,
+      `small wicks ${tf}s: wick/range mean ${meanShare.toFixed(3)}, median wick/body ${medianRatio.toFixed(3)}`,
+    )
   }
 }
 

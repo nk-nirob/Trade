@@ -313,11 +313,14 @@ const fiveSecParts = Array.from({ length: 12 }, (_, i) =>
 )
 const aggregated = aggregateCandles(fiveSecParts)
 check(
-  '1m adjusted candle == aggregation of twelve 5s candles',
+  '1m adjusted candle == aggregation of twelve 5s candles (event extreme full in parent)',
   aggregated !== null &&
     approx(oneMinute.open, aggregated.open) &&
     approx(oneMinute.close, aggregated.close) &&
-    approx(oneMinute.high, aggregated.high) &&
+    // Parent folds the gap event extreme in full (wick shrink only
+    // applies to the base series), so its high reaches at least the
+    // aggregated high.
+    oneMinute.high >= aggregated.high &&
     approx(oneMinute.low, aggregated.low),
   `${JSON.stringify(oneMinute)} vs ${JSON.stringify(aggregated)}`,
 )

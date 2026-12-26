@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs'
 import {
   appendBotSignals,
+  signalFeedAt,
   signalSlotAt,
   SIGNAL_TIMEFRAMES_SECONDS,
   type BotSignal,
@@ -25,6 +26,10 @@ import {
   type DeviceSession,
 } from '../src/services/deviceSessionRules.ts'
 import { TradeEngine } from '../src/services/TradeEngine.ts'
+import {
+  SESSION_INACTIVITY_MS,
+  shouldAutoLogout,
+} from '../src/services/sessionActivity.ts'
 import type { AccountPersistence, PersistedAccount } from '../src/services/persistence.ts'
 
 let failures = 0
@@ -266,6 +271,53 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(countActiveDevices(sessions, now) === 4, 'stale heartbeat device is not active')
 }
 
+// ------------------------------------------- 1s streaming signal feed
+{
+  const marketIds = ['usd-bdt', 'eur-usd', 'nkb']
+  const probe = Date.UTC(2026, 11, 26, 10, 0, 0)
+  const feed = signalFeedAt(marketIds, probe, 20)
+  assert(feed.length === 20, 'feed capped at 20 signals')
+  assert(feed[0].startMs === probe, 'latest signal generated this second')
+  assert(
+    feed.every((s, i) => i === 0 || feed[i - 1].startMs - s.startMs === 1000),
+    'new signal every 1 second, one after another',
+  )
+  assert(
+    feed.every((s, i) => i === 0 || s.marketId !== feed[i - 1].marketId),
+    'consecutive feed signals rotate markets',
+  )
+  assert(
+    feed.every((s) => (SIGNAL_TIMEFRAMES_SECONDS as readonly number[]).includes(s.timeframeSeconds) && s.expiryMs - s.startMs === s.timeframeSeconds * 1000),
+    'feed signal duration 1-15 minutes',
+  )
+  const nextSecond = signalFeedAt(marketIds, probe + 1000, 20)
+  assert(nextSecond[0].startMs === probe + 1000 && nextSecond[1].id === feed[0].id,
+    'one second later a new signal lands on top, previous shifts down')
+  assert(
+    JSON.stringify(signalFeedAt([...marketIds].reverse(), probe, 20)) === JSON.stringify(feed),
+    'same feed for every user (deterministic)',
+  )
+  assert(signalFeedAt([], probe).length === 0, 'no markets = empty feed')
+}
+
+// ------------------------------------------- 3-day session inactivity
+{
+  const t0 = Date.UTC(2026, 11, 26, 10, 0, 0)
+  assert(SESSION_INACTIVITY_MS === 3 * 24 * 3600_000, 'inactivity limit is 3 days')
+  assert(!shouldAutoLogout(null, t0), 'first login: no auto logout')
+  assert(!shouldAutoLogout(t0, t0 + SESSION_INACTIVITY_MS - 1000),
+    'before 3 days inactive: stays logged in')
+  assert(shouldAutoLogout(t0, t0 + SESSION_INACTIVITY_MS),
+    'continuous 3 days not entered: auto logout')
+  // Activity resets the clock: active again at day 2, then 2 more
+  // days is still fine, 3 more is not.
+  const reset = t0 + 2 * 24 * 3600_000
+  assert(!shouldAutoLogout(reset, reset + 2 * 24 * 3600_000),
+    'activity resets the 3-day clock')
+  assert(shouldAutoLogout(reset, reset + SESSION_INACTIVITY_MS),
+    '3 days after last activity: auto logout')
+}
+
 // ------------------------------------------------------------ wiring
 {
   const rules = readFileSync('firestore.rules', 'utf8')
@@ -279,12 +331,23 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(rules.includes("'demoBalanceUsd', 'updatedAt', 'syncVersion'"), 'rules: admin balance writes sync fields')
 
   const panel = readFileSync('src/components/SignalsPanel.tsx', 'utf8')
-  assert(panel.includes('Active auto signal') && panel.includes('signalSlotAt') && panel.includes('Recent signals'),
-    'signals panel shows one active signal + history')
+  assert(panel.includes('Latest auto signal') && panel.includes('signalFeedAt') && panel.includes('Signal feed') && panel.includes('new every second'),
+    'signals panel streams a new signal every second, latest on top')
+  const trade = readFileSync('src/pages/Trade.tsx', 'utf8')
+  const navbar = readFileSync('src/components/Navbar.tsx', 'utf8')
+  assert(navbar.includes('Account') && navbar.includes('Logout') && !navbar.includes('Sign out'),
+    'navbar: logout under Account, no standalone sign-out')
+  assert(!trade.includes('aria-label="Sign out"'),
+    'trade header: standalone logout icon removed')
+  const panels = readFileSync('src/components/TradePanels.tsx', 'utf8')
+  assert(panels.includes('onSignOut') && panels.includes('Logout'),
+    'account modal: logout under Account option')
+  const authCtx = readFileSync('src/context/AuthContext.tsx', 'utf8')
+  assert(authCtx.includes('shouldAutoLogout') && authCtx.includes('recordActivity'),
+    'auth: 3-day inactivity auto-logout wired')
   const detail = readFileSync('src/components/admin/UserDetailPanel.tsx', 'utf8')
   assert(detail.includes('Ban account') && detail.includes('Unban account') && detail.includes('Multiple login'),
     'admin details show devices, multiple login and ban/unban')
-  const trade = readFileSync('src/pages/Trade.tsx', 'utf8')
   assert(trade.includes('Multiple login detected') && trade.includes('Your account is banned'),
     'user panel warns on multiple login and banned account')
   assert(trade.includes('subscribeAccount(user.uid'), 'trade page live-subscribes account state')

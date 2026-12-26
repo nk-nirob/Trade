@@ -73,6 +73,12 @@ import {
 } from '../services/WalletService'
 import { seedTradingAccountIfNeeded, seedTradingAccountMirrorIfNeeded } from '../services/firestoreAccount'
 import { publicUidFor } from '../services/affiliateRules'
+import {
+  clearActivity,
+  readLastActiveMs,
+  recordActivity,
+  shouldAutoLogout,
+} from '../services/sessionActivity'
 import type { UserProfile } from '../types'
 
 /** localStorage key for the local-only guest fallback identity. */
@@ -268,6 +274,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     /** A real Firebase user (anonymous guest or registered) landed. */
     const handleRealUser = (nextUser: User) => {
+      // 3-day inactivity rule (NIrob, 2026-12-26): a registered
+      // account not entered on this device for a continuous 3 days
+      // auto-logs-out; before that the persisted login simply stays.
+      // Guests are unaffected.
+      if (!nextUser.isAnonymous) {
+        if (shouldAutoLogout(readLastActiveMs(nextUser.uid), Date.now())) {
+          clearActivity(nextUser.uid)
+          void authSignOut().catch(() => {})
+          return
+        }
+        recordActivity(nextUser.uid, Date.now())
+      }
       // A later sign-out fires a null callback, which re-enters the
       // anonymous flow — so reset the dedupe flag here.
       anonAttemptedRef.current = false
@@ -378,6 +396,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // Keep the 3-day inactivity clock honest while a registered
+  // account is signed in: entering/using the app resets it; if the
+  // app sits hidden/closed for a continuous 3 days, the next check
+  // signs the account out (guests unaffected).
+  const registeredUid = user && !user.isAnonymous && !isLocalGuest ? user.uid : null
+  useEffect(() => {
+    if (!registeredUid) return
+    let lastRecorded = 0
+    const touch = () => {
+      const now = Date.now()
+      if (now - lastRecorded < 60_000) return
+      lastRecorded = now
+      recordActivity(registeredUid, now)
+    }
+    const checkExpiry = () => {
+      if (shouldAutoLogout(readLastActiveMs(registeredUid), Date.now())) {
+        clearActivity(registeredUid)
+        void authSignOut().catch(() => {})
+        return true
+      }
+      return false
+    }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      if (!checkExpiry()) touch()
+    }
+    touch()
+    window.addEventListener('pointerdown', touch)
+    window.addEventListener('keydown', touch)
+    window.addEventListener('touchstart', touch)
+    document.addEventListener('visibilitychange', onVisible)
+    const timer = window.setInterval(() => {
+      if (checkExpiry()) return
+      // App open and visible = account entered; keep the clock fresh.
+      if (document.visibilityState === 'visible') touch()
+    }, 60_000)
+    return () => {
+      window.removeEventListener('pointerdown', touch)
+      window.removeEventListener('keydown', touch)
+      window.removeEventListener('touchstart', touch)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.clearInterval(timer)
+    }
+  }, [registeredUid])
+
   return (
     <AuthContext.Provider
       value={{
@@ -388,6 +451,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAnonymous: user?.isAnonymous === true,
         isLocalGuest,
         signOut: async () => {
+          if (user && !user.isAnonymous) clearActivity(user.uid)
           await authSignOut()
         },
       }}

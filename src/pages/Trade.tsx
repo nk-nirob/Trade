@@ -72,7 +72,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, Eye, EyeOff, History, LifeBuoy, LogOut, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, Eye, EyeOff, History, LifeBuoy, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
 import SiteLogo from '../components/SiteLogo'
 import AccountDropdown from '../components/AccountDropdown'
 // Modals load on first open, not with the chart (low-end entry).
@@ -1511,6 +1511,7 @@ export default function Trade({
         entryPrice: pos.entryPriceUsd,
         expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
         createdAtMs: pos.createdAt,
+        timeframeSeconds: pos.durationSeconds,
       })
     }
   }, [snapshot, user, isLocalGuest])
@@ -4281,15 +4282,9 @@ export default function Trade({
             onOpenPanel={(p) => setPanel(p)}
             onSignOut={() => void signOut()}
           />
-          <button
-            type="button"
-            onClick={() => void signOut()}
-            aria-label="Sign out"
-            title="Sign out"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-white/5"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
+          {/* No standalone logout icon (NIrob, 2026-12-26): Logout
+              lives under the Account option (account dropdown /
+              Account modal). */}
           <button
             type="button"
             onClick={() => setShowDepositModal(true)}
@@ -5726,6 +5721,10 @@ export default function Trade({
           displayName={profile?.displayName || user?.displayName || 'Trader'}
           email={profile?.email || user?.email || ''}
           createdAt={profile?.createdAt ?? accountCreatedAt}
+          onSignOut={() => {
+            setPanel(null)
+            void signOut()
+          }}
           onClose={() => setPanel(null)}
         />
       )}

@@ -26,7 +26,7 @@
  *
  *      where `n` is the knot index (epoch seconds / 5), `M_k` is the
  *      block size in knots (1d, 12h, 4h, 1h, 30m, 5m, 1m, 5s) and
- *      `v_k` mixes two parts: long TREND SINES (periods 23m, 83m,
+ *      `v_k` mixes two parts: long TREND SINES (periods 9m, 23m, 83m,
  *      4.7h, 19h; per-market hashed phases) whose slope keeps one
  *      sign for a long stretch, biasing whole runs of candles the
  *      same way, plus small smooth value-noise (hash values pinned
@@ -87,6 +87,42 @@ export interface DeterministicCandle {
 export const KNOT_SECONDS = 5
 
 /**
+ * Wick size (NIrob, 2026-12-26: "sob candle a ato wick dicho kn,
+ * bollam na wick candle kom hobe"): the raw intra-bucket path
+ * extremes left wicks averaging ~47% of the 1m candle range
+ * (median wick/body ~0.89). Candle high/low therefore keep only
+ * this fraction of the raw wick beyond the body (log space), so
+ * wicks read small/short on every timeframe while open/close —
+ * entry, settlement, colour, runs — stay exact. Admin event
+ * extremes (gap/confirm/drift) are folded back in full by
+ * marketControl after this shrink, and uploaded-chart candles are
+ * exempt (they follow the uploaded picture exactly).
+ */
+export const WICK_SHRINK_FACTOR = 0.4
+
+/** Pull high/low toward the body, keeping WICK_SHRINK_FACTOR of the wick. */
+export function shrinkWicks(candle: DeterministicCandle): DeterministicCandle {
+  const bodyTop = Math.max(candle.open, candle.close)
+  const bodyBottom = Math.min(candle.open, candle.close)
+  return {
+    ...candle,
+    high: bodyTop * Math.exp(Math.log(candle.high / bodyTop) * WICK_SHRINK_FACTOR),
+    low: bodyBottom * Math.exp(Math.log(candle.low / bodyBottom) * WICK_SHRINK_FACTOR),
+  }
+}
+
+/** Inverse of shrinkWicks — recovers the raw extremes for aggregation. */
+function expandWicks(candle: DeterministicCandle): DeterministicCandle {
+  const bodyTop = Math.max(candle.open, candle.close)
+  const bodyBottom = Math.min(candle.open, candle.close)
+  return {
+    ...candle,
+    high: bodyTop * Math.exp(Math.log(candle.high / bodyTop) / WICK_SHRINK_FACTOR),
+    low: bodyBottom * Math.exp(Math.log(candle.low / bodyBottom) / WICK_SHRINK_FACTOR),
+  }
+}
+
+/**
  * Trend sines of the knot log-price: long-period components whose
  * slope persists, so candles form trending runs. Periods are
  * deliberately incommensurate with the chart timeframes (no period
@@ -94,6 +130,7 @@ export const KNOT_SECONDS = 5
  * timeframe). Phases are hashed per market.
  */
 const TREND_SINES: ReadonlyArray<{ readonly periodSeconds: number; readonly amp: number }> = [
+  { periodSeconds: 9 * 60, amp: 0.0009 },
   { periodSeconds: 23 * 60, amp: 0.0012 },
   { periodSeconds: 83 * 60, amp: 0.0016 },
   { periodSeconds: 4.7 * 3600, amp: 0.0035 },
@@ -108,12 +145,12 @@ const TREND_SINES: ReadonlyArray<{ readonly periodSeconds: number; readonly amp:
  * prices stay within a few percent of the base price.
  */
 const NOISE_SCALES: ReadonlyArray<{ readonly blockKnots: number; readonly amp: number }> = [
-  { blockKnots: 360, amp: 0.0017 }, // 30m
-  { blockKnots: 60, amp: 0.0015 }, // 5m
-  { blockKnots: 12, amp: 0.001 }, // 1m
-  { blockKnots: 6, amp: 0.0007 }, // 30s mixing (breaks same-colour runs, pullbacks)
-  { blockKnots: 3, amp: 0.0003 }, // 15s mixing
-  { blockKnots: 1, amp: 0.0005 }, // 5s life (tiny on purpose)
+  { blockKnots: 360, amp: 0.0014 }, // 30m
+  { blockKnots: 60, amp: 0.0011 }, // 5m
+  { blockKnots: 12, amp: 0.0007 }, // 1m
+  { blockKnots: 6, amp: 0.0004 }, // 30s mixing (breaks same-colour runs, pullbacks)
+  { blockKnots: 3, amp: 0.00018 }, // 15s mixing
+  { blockKnots: 1, amp: 0.0003 }, // 5s life (tiny on purpose)
 ]
 
 const CANDLE_CACHE_MAX = 10000
@@ -670,19 +707,24 @@ export function fiveSecondCandle(
  */
 export function aggregateCandles(candles: DeterministicCandle[]): DeterministicCandle | null {
   if (candles.length === 0) return null
+  // Sub-candles carry shrunk wicks (see WICK_SHRINK_FACTOR): expand
+  // them back to raw extremes, aggregate exactly, then shrink the
+  // parent — so a 1m candle still equals its twelve 5s candles and
+  // a 5m candle its five 1m candles, wicks included.
   let high = -Infinity
   let low = Infinity
   for (let i = 0; i < candles.length; i++) {
-    if (candles[i].high > high) high = candles[i].high
-    if (candles[i].low < low) low = candles[i].low
+    const raw = expandWicks(candles[i])
+    if (raw.high > high) high = raw.high
+    if (raw.low < low) low = raw.low
   }
-  return {
+  return shrinkWicks({
     time: candles[0].time,
     open: candles[0].open,
     high,
     low,
     close: candles[candles.length - 1].close,
-  }
+  })
 }
 
 function cacheKey(symbol: string, bucketSeconds: number, bucketStartSec: number): string {
@@ -727,7 +769,7 @@ export function closedCandle(
       if (p > high) high = p
       if (p < low) low = p
     }
-    candle = { time: bucketStartSec, open, high, low, close }
+    candle = shrinkWicks({ time: bucketStartSec, open, high, low, close })
   } else {
     const a = Math.floor(bucketStartSec / KNOT_SECONDS)
     const b = a + Math.floor(bucketSeconds / KNOT_SECONDS)
@@ -738,13 +780,13 @@ export function closedCandle(
     // candle control targets (adjustedPriceAtMs at bucket start).
     const open = priceAtSecond(symbol, basePrice, bucketStartSec)
     const close = priceAtSecond(symbol, basePrice, bucketStartSec + bucketSeconds - 1)
-    candle = {
+    candle = shrinkWicks({
       time: bucketStartSec,
       open,
       high: Math.max(basePrice * Math.exp(wMax), open, close),
       low: Math.min(basePrice * Math.exp(wMin), open, close),
       close,
-    }
+    })
   }
 
   if (candleCache.size >= CANDLE_CACHE_MAX) {
@@ -779,13 +821,13 @@ export function liveCandle(
   const { wMax, wMin } = correctedKnotRange(symbol, a, m + 1)
   const open = priceAtSecond(symbol, basePrice, bucketStartSec)
   const close = priceAtSecond(symbol, basePrice, nowSec)
-  return {
+  return shrinkWicks({
     time: bucketStartSec,
     open,
     high: Math.max(basePrice * Math.exp(wMax), open, close),
     low: Math.min(basePrice * Math.exp(wMin), open, close),
     close,
-  }
+  })
 }
 
 /**

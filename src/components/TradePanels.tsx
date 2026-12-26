@@ -22,6 +22,7 @@ import {
   HelpCircle,
   History,
   LifeBuoy,
+  LogOut,
   Pencil,
   Plus,
   Radio,
@@ -772,6 +773,7 @@ export function AccountModal({
   onDeposit,
   onWithdraw,
   onTransactions,
+  onSignOut,
   accountId,
   displayName,
   email,
@@ -797,6 +799,8 @@ export function AccountModal({
   onWithdraw: () => void
   /** Opens Transactions (deposit + withdrawal requests with status). */
   onTransactions: () => void
+  /** Logout — under the Account option (NIrob, 2026-12-26). */
+  onSignOut?: () => void
   accountId: string
   /** Real display name from the signed-in Firebase profile. */
   displayName: string
@@ -991,6 +995,16 @@ export function AccountModal({
           </div>
         )}
       </dl>
+      {onSignOut && (
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg border border-down/40 px-4 py-3 text-sm font-semibold text-down transition-colors hover:bg-down/10"
+        >
+          <LogOut className="h-4 w-4" />
+          Logout
+        </button>
+      )}
     </Modal>
   )
 }

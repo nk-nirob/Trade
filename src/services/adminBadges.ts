@@ -11,7 +11,7 @@
  * Pure helpers here so the logic is unit-testable.
  */
 
-export type BadgeSectionId = 'deposits' | 'withdrawals' | 'support' | 'duplicateEmails'
+export type BadgeSectionId = 'deposits' | 'withdrawals' | 'support' | 'duplicateEmails' | 'repeatedTrades'
 
 export type AdminSeenState = Record<BadgeSectionId, number>
 
@@ -20,6 +20,7 @@ export const EMPTY_SEEN: AdminSeenState = {
   withdrawals: 0,
   support: 0,
   duplicateEmails: 0,
+  repeatedTrades: 0,
 }
 
 function storageKey(adminUid: string): string {
@@ -42,6 +43,8 @@ export function loadAdminSeen(adminUid: string): AdminSeenState {
       support: typeof parsed.support === 'number' ? parsed.support : 0,
       duplicateEmails:
         typeof parsed.duplicateEmails === 'number' ? parsed.duplicateEmails : 0,
+      repeatedTrades:
+        typeof parsed.repeatedTrades === 'number' ? parsed.repeatedTrades : 0,
     }
   } catch {
     return { ...EMPTY_SEEN }

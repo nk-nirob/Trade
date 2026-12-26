@@ -42,6 +42,7 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<void> {
       entryPrice: trade.entryPrice,
       expiryMs: trade.expiryMs,
       createdAtMs: trade.createdAtMs,
+      ...(trade.timeframeSeconds ? { timeframeSeconds: trade.timeframeSeconds } : {}),
     })
   } catch {
     // Rules not published yet / offline — totals simply stay empty.
@@ -76,6 +77,7 @@ export function parseLiveTrade(id: string, data: DocumentData): LiveTradeDoc | n
     entryPrice: Number.isFinite(data.entryPrice) ? data.entryPrice : 0,
     expiryMs: data.expiryMs,
     createdAtMs: Number.isFinite(data.createdAtMs) ? data.createdAtMs : 0,
+    timeframeSeconds: Number.isFinite(data.timeframeSeconds) ? data.timeframeSeconds : undefined,
   }
 }
 

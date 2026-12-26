@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { LogOut, Menu, X } from 'lucide-react'
+import { ChevronDown, LogOut, Menu, User, X } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import SiteLogo from './SiteLogo'
 
@@ -23,6 +23,7 @@ export default function Navbar({
   onGoSignIn,
 }: NavbarProps) {
   const [open, setOpen] = useState(false)
+  const [accountOpen, setAccountOpen] = useState(false)
   const { user, signOut } = useAuth()
   const userLabel = user?.displayName?.trim() || user?.email || 'Trader'
 
@@ -88,25 +89,50 @@ export default function Navbar({
 
         <div className="hidden shrink-0 items-center gap-3 md:flex">
           {user ? (
-            <>
-              <span
-                className="flex max-w-44 items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-sm font-semibold text-white"
+            /* Account menu — Logout lives under Account (NIrob,
+               2026-12-26), not as a standalone button. */
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountOpen((v) => !v)}
+                aria-expanded={accountOpen}
+                aria-haspopup="menu"
+                className="flex max-w-44 items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:border-white/25"
                 title={user.email ?? undefined}
               >
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-bold text-ink-950">
                   {userLabel.charAt(0).toUpperCase()}
                 </span>
                 <span className="truncate">{userLabel}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => void signOut()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 text-sm font-semibold whitespace-nowrap text-white transition-colors hover:border-white/30"
-              >
-                <LogOut className="h-4 w-4" />
-                Sign out
+                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
               </button>
-            </>
+              {accountOpen && (
+                <div
+                  role="menu"
+                  aria-label="Account"
+                  className="absolute right-0 z-50 mt-2 w-56 rounded-xl border border-white/10 bg-ink-900 p-2 shadow-xl"
+                >
+                  <p className="flex items-center gap-2 px-2 pt-1 text-xs font-bold tracking-wide text-slate-400 uppercase">
+                    <User className="h-3.5 w-3.5" /> Account
+                  </p>
+                  <p className="truncate px-2 pt-1 pb-2 text-sm font-semibold text-white">
+                    {user.email || userLabel}
+                  </p>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false)
+                      void signOut()
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-2.5 text-left text-sm font-medium text-down hover:bg-white/5"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Logout
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <button
               type="button"
@@ -207,17 +233,26 @@ export default function Navbar({
               </button>
             )}
             {user ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false)
-                  void signOut()
-                }}
-                className="mt-2 inline-flex items-center justify-center gap-2 rounded-lg border border-white/15 px-3 py-3 text-center text-sm font-semibold text-white"
-              >
-                <LogOut className="h-4 w-4" />
-                Sign out ({userLabel})
-              </button>
+              /* Logout under the Account option (NIrob, 2026-12-26). */
+              <div className="mt-2 rounded-lg border border-white/10 px-3 py-2">
+                <p className="flex items-center gap-2 pt-1 text-xs font-bold tracking-wide text-slate-400 uppercase">
+                  <User className="h-3.5 w-3.5" /> Account
+                </p>
+                <p className="truncate pt-1 text-sm font-semibold text-white">
+                  {user.email || userLabel}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false)
+                    void signOut()
+                  }}
+                  className="mt-1 inline-flex w-full items-center gap-2 rounded-lg px-1 py-2.5 text-left text-sm font-medium text-down hover:bg-white/5"
+                >
+                  <LogOut className="h-4 w-4" />
+                  Logout
+                </button>
+              </div>
             ) : (
               <button
                 type="button"

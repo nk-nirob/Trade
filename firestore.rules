@@ -809,7 +809,8 @@ service cloud.firestore {
       let d = request.resource.data;
       return d.uid == request.auth.uid
         && d.keys().hasOnly(['uid', 'marketId', 'symbol', 'direction',
-            'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs'])
+            'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs',
+            'timeframeSeconds'])
         && d.keys().hasAll(['uid', 'marketId', 'symbol', 'direction',
             'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs'])
         && d.marketId is string
@@ -824,7 +825,10 @@ service cloud.firestore {
         && d.entryPrice is number
         && d.entryPrice > 0
         && d.expiryMs is number
-        && d.createdAtMs is number;
+        && d.createdAtMs is number
+        && (!('timeframeSeconds' in d)
+            || (d.timeframeSeconds is number && d.timeframeSeconds > 0
+                && d.timeframeSeconds <= 86400));
     }
 
     // ---- User documents -------------------------------------------
