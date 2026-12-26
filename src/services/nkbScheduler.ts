@@ -73,6 +73,8 @@ import { getFirebase } from '../config/firebase'
 import type { Direction, MarketEvent, OtcPair } from '../types'
 import {
   AUTO_RAMP_WINDOW_MS,
+  CANDLE_HEIGHT_LIMIT_PCT,
+  autoRampFactorAt,
   adjustedPriceAtMs,
   buildAutoEqualEventId,
   buildAutoRampEventId,
@@ -502,13 +504,22 @@ function sweepAutoMode(): void {
         result.kind === 'equal'
           ? markerNow !== result.refundDirection
           : markerNow !== null
-      if ((move === null || !move.needed) && !markerNeeded) continue
+      // Height limit: if this candle's auto move already applied
+      // the full 3%, more segments cannot enlarge it (engine caps
+      // per close) — do not spam corrections trying to cross
+      // entries farther than the limit allows.
+      const autoFactor = autoRampFactorAt(events, candleCloseMs - 1)
+      const autoAtLimit =
+        result.decision.gapDirection === 'UP'
+          ? autoFactor >= 1 + CANDLE_HEIGHT_LIMIT_PCT / 100 - 1e-9
+          : autoFactor <= 1 - CANDLE_HEIGHT_LIMIT_PCT / 100 + 1e-9
+      if (((move === null || !move.needed) || autoAtLimit) && !markerNeeded) continue
       autoInFlight.add(flightKey)
       void fireAutoRampEvents({
         market,
         marketId,
         direction: result.decision.gapDirection,
-        magnitudesPct: move?.needed ? move.magnitudesPct : [],
+        magnitudesPct: move?.needed && !autoAtLimit ? move.magnitudesPct : [],
         markerRefundDirection: markerNeeded
           ? result.kind === 'equal'
             ? result.refundDirection
@@ -533,7 +544,7 @@ function sweepAutoMode(): void {
 
 /**
  * Write one running-candle hold correction (deterministic id).
- * The correction total is capped at the moderate 1% Admin
+ * The correction total is capped at the 3% Admin
  * candle-size limit (see decideCandleHold), so it can never
  * create a giant candle.
  */

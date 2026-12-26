@@ -53,9 +53,9 @@ export function marketEventsCollection(marketId: string): string {
 }
 
 /** GAP % options the admin picks from — capped at the moderate
- * 2% Admin candle-size limit (NIrob, 2026-12-26), so a GAP tap can
+ * 3% candle-height limit (NIrob, 2026-12-26), so a GAP tap can
  * never create a giant candle. */
-export const MARKET_PERCENT_OPTIONS = [0.1, 0.25, 0.5, 1, 1.5, 2] as const
+export const MARKET_PERCENT_OPTIONS = [0.1, 0.25, 0.5, 1, 1.5, 2, 3] as const
 
 /** Validate one Firestore document into a MarketEvent; null when unusable. */
 export function parseMarketEvent(
@@ -285,7 +285,7 @@ export async function gapMarketEvent(input: {
   const { db } = getFirebase()
   const now = serverNowMs()
   // Moderate candle-size limit enforced in the service layer too,
-  // not just the chips: one GAP tap moves at most 2%.
+  // not just the chips: one GAP tap moves at most 3%.
   const magnitudePct = clampAdminGapPct(input.magnitudePct)
   await addDoc(collection(db, marketEventsCollection(input.marketId)), {
     direction: input.direction,
@@ -310,7 +310,7 @@ export async function gapMarketEvent(input: {
  * that way (the price engine ramps the factor in gradually,
  * completing before the close) and still closes that colour. The
  * admin-client scheduler arms the hold-until-close correction from
- * history alone. The total move is capped at the moderate 2%
+ * history alone. The total move is capped at the 3%
  * Admin candle-size limit (NIrob, 2026-12-26) so the candle never
  * becomes giant; near the open the confirmed colour still closes.
  */
@@ -320,7 +320,7 @@ export async function candleDirectionEvent(input: {
   marketId: string
   marketSymbol: string
   direction: Direction
-  /** Magnitudes compounding to the target; total capped at 2%. */
+  /** Magnitudes compounding to the target; total capped at 3%. */
   magnitudesPct: number[]
   timeframeSeconds: number
   marginPct: number
@@ -337,7 +337,7 @@ export async function candleDirectionEvent(input: {
   // latest tap always wins the hold.
   candleTapSequence += 1
   const sequence = candleTapSequence
-  // Defence in depth: compounded total never exceeds the 1% Admin
+  // Defence in depth: compounded total never exceeds the 3% Admin
   // candle-size limit, even if a caller passes chained magnitudes.
   const magnitudes = capAdminMagnitudes(
     input.direction,
@@ -404,7 +404,7 @@ export async function candleDirectionEvent(input: {
 /**
  * Admin: slow drift directive (Drift UP / DOWN press). One press
  * starts a slow continuous drift in that direction (fixed
- * DRIFT_RATE_PCT_PER_10S, capped at 2% total); pressing the same direction
+ * DRIFT_RATE_PCT_PER_10S, capped at 3% total); pressing the same direction
  * again writes a stop, pressing the opposite direction writes a
  * new start that reverses the drift from that instant. The event
  * id encodes start/stop (see marketControl driftSegments) and the

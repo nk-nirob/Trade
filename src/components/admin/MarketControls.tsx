@@ -512,8 +512,8 @@ export default function MarketControls({
                   side and all those trades lose, regardless of threshold.
                   Exactly equal UP/DOWN totals: one side is refunded, the
                   other loses. The
-                  deciding gap % is the margin beyond those entries (capped at
-                  15% per move). Confirming UP or DOWN in the last 20 seconds
+                  deciding gap % is the margin beyond those entries (one candle
+                  can be pushed at most 3% tall). Confirming UP or DOWN in the last 20 seconds
                   always wins over Auto.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">
