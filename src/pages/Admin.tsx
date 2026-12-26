@@ -36,6 +36,7 @@ import {
   ChartCandlestick,
   CreditCard,
   LayoutDashboard,
+  LifeBuoy,
   Menu,
   Palette,
   Plus,
@@ -83,6 +84,18 @@ import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
+import SupportMessagesControls from '../components/admin/SupportMessagesControls'
+import {
+  hasUnseen,
+  loadAdminSeen,
+  markSeen,
+  saveAdminSeen,
+  EMPTY_SEEN,
+  type AdminSeenState,
+  type BadgeSectionId,
+} from '../services/adminBadges'
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore'
+import { getFirebase } from '../config/firebase'
 
 const inputClassName =
   'w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none'
@@ -107,6 +120,7 @@ type AdminSectionId =
   | 'withdrawals'
   | 'payments'
   | 'notifications'
+  | 'support'
   | 'indicators'
   | 'branding'
   | 'audit'
@@ -143,6 +157,7 @@ const ADMIN_NAV: {
     label: 'Site',
     items: [
       { id: 'notifications', label: 'Notifications', icon: Bell },
+      { id: 'support', label: 'Support', icon: LifeBuoy },
       { id: 'indicators', label: 'Indicators', icon: Activity },
       { id: 'branding', label: 'Branding', icon: Palette },
     ],
@@ -442,12 +457,99 @@ export default function Admin({
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
-  const selectSection = useCallback((id: AdminSectionId) => {
-    setActiveSection(id)
-    setMobileNavOpen(false)
-    window.history.replaceState(null, '', `#${id}`)
-    window.scrollTo({ top: 0 })
-  }, [])
+  // Red-dot notifications (NIrob, 2026-12-26): a new deposit
+  // request, withdraw request or support message puts a red dot
+  // on that sidebar option; opening the section (seen) clears it.
+  // Seen marks persist per admin (adminBadges.ts).
+  const [seen, setSeen] = useState<AdminSeenState>(EMPTY_SEEN)
+  const [latestBadgeMs, setLatestBadgeMs] = useState<
+    Record<BadgeSectionId, number | null>
+  >({ deposits: null, withdrawals: null, support: null })
+  useEffect(() => {
+    if (gate === 'admin' && uid) setSeen(loadAdminSeen(uid))
+  }, [gate, uid])
+  useEffect(() => {
+    if (gate !== 'admin') return
+    let unsubs: (() => void)[] = []
+    try {
+      const { db } = getFirebase()
+      const watch = (
+        collectionName: string,
+        section: BadgeSectionId,
+        isUnseenItem: (data: Record<string, unknown>) => boolean,
+      ) =>
+        onSnapshot(
+          query(
+            collection(db, collectionName),
+            orderBy('createdAt', 'desc'),
+            limit(50),
+          ),
+          (snapshot) => {
+            let latest: number | null = null
+            snapshot.forEach((d) => {
+              const data = d.data() as Record<string, unknown>
+              if (!isUnseenItem(data)) return
+              const ts = data.createdAt as { toMillis?: () => number } | undefined
+              const ms =
+                ts && typeof ts.toMillis === 'function' ? ts.toMillis() : null
+              if (ms !== null && (latest === null || ms > latest)) latest = ms
+            })
+            setLatestBadgeMs((prev) =>
+              prev[section] === latest ? prev : { ...prev, [section]: latest },
+            )
+          },
+          () => {
+            // Rules not published yet — no dot, never a crash.
+          },
+        )
+      unsubs = [
+        watch('depositRequests', 'deposits', (d) => d.status === 'pending'),
+        watch('withdrawRequests', 'withdrawals', (d) => d.status === 'pending'),
+        watch('supportMessages', 'support', (d) => d.status === 'new'),
+      ]
+    } catch {
+      unsubs = []
+    }
+    return () => unsubs.forEach((u) => u())
+  }, [gate])
+  const badgeFor = useCallback(
+    (id: AdminSectionId): boolean =>
+      (id === 'deposits' || id === 'withdrawals' || id === 'support') &&
+      hasUnseen(latestBadgeMs[id], seen[id]),
+    [latestBadgeMs, seen],
+  )
+  const clearBadge = useCallback(
+    (id: AdminSectionId) => {
+      if (id !== 'deposits' && id !== 'withdrawals' && id !== 'support') return
+      setSeen((prev) => {
+        const next = markSeen(
+          prev,
+          id,
+          Math.max(serverNowMs(), latestBadgeMs[id] ?? 0),
+        )
+        if (uid && next !== prev) saveAdminSeen(uid, next)
+        return next
+      })
+    },
+    [latestBadgeMs, uid],
+  )
+  // Landing directly on a badged section (hash deep-link) is seeing it.
+  useEffect(() => {
+    if (gate === 'admin') clearBadge(activeSection)
+    // Only on section/gate change, not on every latest-item update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gate, activeSection])
+
+  const selectSection = useCallback(
+    (id: AdminSectionId) => {
+      setActiveSection(id)
+      setMobileNavOpen(false)
+      window.history.replaceState(null, '', `#${id}`)
+      window.scrollTo({ top: 0 })
+      clearBadge(id)
+    },
+    [clearBadge],
+  )
   const toggleSidebar = useCallback(() => {
     if (window.innerWidth < 1024) setMobileNavOpen((v) => !v)
     else setSidebarCollapsed((v) => !v)
@@ -605,10 +707,23 @@ export default function Admin({
                             : 'text-slate-300 hover:bg-ink-800 hover:text-white'
                         } ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
                       >
-                        <Icon className="h-5 w-5 shrink-0" />
+                        <span className="relative shrink-0">
+                          <Icon className="h-5 w-5" />
+                          {badgeFor(item.id) && (
+                            <span
+                              aria-label="New items"
+                              className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-down ring-2 ring-ink-900"
+                            />
+                          )}
+                        </span>
                         <span className={sidebarCollapsed ? 'lg:hidden' : ''}>
                           {item.label}
                         </span>
+                        {badgeFor(item.id) && (
+                          <span
+                            className={`ml-auto h-2.5 w-2.5 shrink-0 rounded-full bg-down ${sidebarCollapsed ? 'lg:hidden' : ''}`}
+                          />
+                        )}
                       </button>
                     </li>
                   )
@@ -817,6 +932,13 @@ export default function Admin({
             <>
               {sectionHeading('Notifications', 'Announcements shown behind the Trade bell. Edit, enable/disable or delete notifications; new ones are added from Add & Manage.')}
               <div className="mt-6"><NotificationControls /></div>
+            </>
+          )}
+
+          {activeSection === 'support' && (
+            <>
+              {sectionHeading('Support', 'Messages users sent from Support in the user panel. Reply here — the user sees your reply in their Support panel.')}
+              <div className="mt-6"><SupportMessagesControls /></div>
             </>
           )}
 

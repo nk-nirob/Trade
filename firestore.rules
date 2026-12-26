@@ -83,6 +83,8 @@ rules_version = '2';
 //  referrals/{referredUid}       — one doc per referred account; read by
 //                                  referrer/referred/admin, deposits
 //                                  incremented by admin deposit accept
+//  supportMessages/{id}          — user support messages; owner-create/read
+//                                  own, admin-read all + seen/reply update
 //  affiliateEarnings/{uid_trade} — per-settled-Live-trade earning ledger;
 //                                  created by the referred user, claimed
 //                                  by the referrer into Live balance
@@ -631,6 +633,16 @@ service cloud.firestore {
         && d.updatedBy == request.auth.uid;
     }
 
+    // ---- Support messages -----------------------------------------
+    // Owners create + read their own messages; admins read all and
+    // mark seen / reply. Nobody deletes a message.
+    match /supportMessages/{messageId} {
+      allow read: if isOwner(resource.data.uid) || isAdmin();
+      allow create: if validSupportCreate();
+      allow update: if isAdmin() && validSupportAdminUpdate();
+      allow delete: if false;
+    }
+
     // ---- Market settings + candle control + live totals -----------
     // settings/markets holds admin-added custom markets, built-in
     // overrides (payout/min/max/enabled) and per-market Auto Mode
@@ -868,6 +880,42 @@ service cloud.firestore {
     match /settings/notifications {
       allow read: if isSignedIn();
       allow write: if isAdmin() && validNotificationSettings();
+    }
+
+    function validSupportCreate() {
+      let d = request.resource.data;
+      return isSignedIn()
+        && d.uid == request.auth.uid
+        && d.displayName is string
+        && d.displayName.size() > 0
+        && d.displayName.size() <= 80
+        && d.email is string
+        && d.email.size() <= 254
+        && d.message is string
+        && d.message.size() > 0
+        && d.message.size() <= 1000
+        && d.status == 'new'
+        && d.reply == ''
+        && d.createdAt == request.time
+        && d.repliedAt == null
+        && d.keys().hasOnly(['uid', 'displayName', 'email', 'message',
+          'status', 'reply', 'createdAt', 'repliedAt']);
+    }
+
+    function validSupportAdminUpdate() {
+      let d = request.resource.data;
+      let old = resource.data;
+      return d.uid == old.uid
+        && d.displayName == old.displayName
+        && d.email == old.email
+        && d.message == old.message
+        && d.createdAt == old.createdAt
+        && (d.status == 'new' || d.status == 'seen')
+        && d.reply is string
+        && d.reply.size() <= 1000
+        && (d.repliedAt == null || d.repliedAt == request.time)
+        && d.keys().hasOnly(['uid', 'displayName', 'email', 'message',
+          'status', 'reply', 'createdAt', 'repliedAt']);
     }
 
     // ---- Deposit requests -----------------------------------------

@@ -20,7 +20,8 @@
     "test:chart-signal": "node_modules/.bin/tsc --ignoreConfig scripts/test-chart-signal.ts --outDir /tmp/nk-trader-test-chart-signal --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-chart-signal/scripts/test-chart-signal.js",
     "test:affiliate": "node scripts/test-affiliate.ts",
     "test:batch-d": "node scripts/test-batch-d.ts",
-    "test:chart-image": "node scripts/test-chart-image.ts"
+    "test:chart-image": "node scripts/test-chart-image.ts",
+    "test:admin-badges": "node scripts/test-admin-badges.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

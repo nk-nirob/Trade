@@ -48,6 +48,12 @@ import DemoBalanceInlineEditor from './DemoBalanceInlineEditor'
 import type { AccountMode, OtcPair, TradeRecord } from '../types'
 import { formatCountdown, formatDateTime, formatUsd } from '../lib/format'
 import { serverNowMs } from '../services/serverClock'
+import { useAuth } from '../context/AuthContext'
+import {
+  sendSupportMessage,
+  subscribeOwnSupportMessages,
+  type SupportMessage,
+} from '../services/supportMessages'
 
 /** Small pill showing which account a trade was placed in — "Demo" (amber) or "Real" (green). */
 export function AccountModeTag({ mode }: { mode: AccountMode }) {
@@ -647,11 +653,101 @@ const SUPPORT_FAQ = [
 ]
 
 export function SupportModal({ onClose }: { onClose: () => void }) {
+  const { user } = useAuth()
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [sent, setSent] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
+  const [myMessages, setMyMessages] = useState<SupportMessage[]>([])
+  const [messagesUnavailable, setMessagesUnavailable] = useState(false)
+
+  useEffect(() => {
+    if (!user) return
+    return subscribeOwnSupportMessages(user.uid, (messages, unavailable) => {
+      setMyMessages(messages)
+      setMessagesUnavailable(unavailable)
+    })
+  }, [user])
+
+  const handleSend = async () => {
+    if (!user) return
+    setSending(true)
+    setSendError(null)
+    setSent(false)
+    try {
+      await sendSupportMessage({
+        uid: user.uid,
+        displayName: user.displayName ?? 'Trader',
+        email: user.email ?? '',
+        message: draft,
+      })
+      setDraft('')
+      setSent(true)
+    } catch (err) {
+      setSendError(
+        err instanceof Error
+          ? err.message
+          : 'Message could not be sent. Try again in a moment.',
+      )
+    } finally {
+      setSending(false)
+    }
+  }
+
   return (
     <Modal title="Support" onClose={onClose}>
       <p className="mb-4 text-sm leading-relaxed text-slate-400">
         Get help with your NS Trader account, deposits, and trades.
       </p>
+      <div className="mb-4 rounded-xl border border-white/10 bg-ink-850 p-4">
+        <p className="text-sm font-bold text-white">Message support</p>
+        <p className="mt-1 text-xs text-slate-400">
+          Send us a message and we will reply here.
+        </p>
+        <textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          rows={3}
+          maxLength={1000}
+          placeholder="Write your message…"
+          className="mt-3 w-full rounded-xl border border-white/10 bg-ink-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none"
+        />
+        {sent && (
+          <p className="mt-2 text-xs font-semibold text-up">
+            Message sent. Our reply will appear below.
+          </p>
+        )}
+        {sendError && (
+          <p className="mt-2 text-xs font-semibold text-down">{sendError}</p>
+        )}
+        <button
+          type="button"
+          disabled={sending || draft.trim() === ''}
+          onClick={() => void handleSend()}
+          className="mt-3 w-full rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-50"
+        >
+          {sending ? 'Sending…' : 'Send message'}
+        </button>
+        {!messagesUnavailable && myMessages.length > 0 && (
+          <ul className="mt-4 space-y-3">
+            {myMessages.map((m) => (
+              <li key={m.id} className="rounded-xl border border-white/10 bg-ink-950 p-3">
+                <p className="text-sm whitespace-pre-wrap text-slate-200">{m.message}</p>
+                {m.reply ? (
+                  <p className="mt-2 rounded-lg border border-up/30 bg-up/5 px-3 py-2 text-sm text-slate-200">
+                    <span className="font-bold text-up">Support reply: </span>
+                    {m.reply}
+                  </p>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-500">
+                    {m.status === 'seen' ? 'Seen — reply coming soon.' : 'Waiting for reply…'}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       <ul className="space-y-3">
         {SUPPORT_FAQ.map((item) => (
           <li key={item.q} className="rounded-xl border border-white/10 bg-ink-850 p-4">
