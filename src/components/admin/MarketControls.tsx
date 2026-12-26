@@ -507,8 +507,11 @@ export default function MarketControls({
                   candle under 19s) the candle moves slowly toward the smaller
                   side and closes beyond the larger side's trade entries, so
                   that side loses and the smaller side wins — wherever the
-                  trades were taken, mid-candle included. Exactly equal
-                  UP/DOWN totals: one side is refunded, the other loses. The
+                  trades were taken, mid-candle included. Only one side
+                  traded ($0 on the other): candle closes toward the $0
+                  side and all those trades lose, regardless of threshold.
+                  Exactly equal UP/DOWN totals: one side is refunded, the
+                  other loses. The
                   deciding gap % is the margin beyond those entries (capped at
                   15% per move). Confirming UP or DOWN in the last 20 seconds
                   always wins over Auto.

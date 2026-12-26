@@ -1526,6 +1526,12 @@ export interface AutoModeDecision {
  * Equal sides are NOT decided here — they are the refund/loss case
  * in decideAutoForClose. A larger side at/below the threshold
  * decides nothing: the candle closes naturally.
+ *
+ * One-sided book (NIrob, 2026-12-26): trades on only ONE side and
+ * exactly $0 on the other — the candle goes toward the $0 side and
+ * every traded-side trade loses, REGARDLESS of the threshold (like
+ * the equal-$ case). Auto toggle OFF still means no decision; that
+ * gate lives in the scheduler / confirmFallback, not here.
  */
 export function decideAutoMode(
   totals: Pick<DirectionTotals, 'upUsd' | 'downUsd'>,
@@ -1533,8 +1539,9 @@ export function decideAutoMode(
 ): AutoModeDecision | null {
   const { upUsd, downUsd } = totals
   if (upUsd === downUsd) return null
+  const oneSided = upUsd === 0 || downUsd === 0
   const larger = Math.max(upUsd, downUsd)
-  if (larger <= thresholdUsd) return null
+  if (!oneSided && larger <= thresholdUsd) return null
   const majorityDirection: Direction = upUsd > downUsd ? 'UP' : 'DOWN'
   return {
     gapDirection: majorityDirection === 'UP' ? 'DOWN' : 'UP',
@@ -1556,7 +1563,8 @@ export function decideAutoMode(
  * aggregate signal entries (settings/signals — direction/strength
  * only, never the dollar totals) and users read those. When Auto
  * Mode cannot decide (off, no live trades, larger side at/below the
- * threshold, or no admin client online), the signal falls back to
+ * threshold (one-sided $0 books always decide), or no admin client
+ * online), the signal falls back to
  * the candle's trend direction and is LABELLED a trend signal —
  * never dressed up as an auto signal. Exactly equal totals above
  * the threshold are the refund/loss case: direction null, "wait".
@@ -2286,10 +2294,13 @@ export function hasManualDirectiveAtClose(
 export interface AutoCloseDecision {
   /**
    * 'majority': larger side loses, smaller profits.
+   * 'one-sided': only one side traded, other exactly $0 — candle
+   * closes toward the $0 side, every traded-side trade loses,
+   * regardless of threshold.
    * 'equal': totals exactly equal — refundDirection is refunded,
    * the other side (decision.majorityDirection) loses.
    */
-  kind: 'majority' | 'equal'
+  kind: 'majority' | 'one-sided' | 'equal'
   /** Equal case only: side refunded at settlement; else null. */
   refundDirection: Direction | null
   decision: AutoModeDecision
@@ -2455,9 +2466,10 @@ export function sizeAutoRampMove(input: {
 /**
  * Full Auto Mode decision for one close timestamp: null when a
  * manual directive owns the close, when no live trades expire there,
- * or when the larger side does not exceed the threshold. Otherwise
- * the majority-loses decision for the combined totals expiring at
- * that exact close.
+ * or when the larger side does not exceed the threshold (one-sided
+ * $0 books and equal totals decide regardless of threshold).
+ * Otherwise the majority-loses decision for the combined totals
+ * expiring at that exact close.
  */
 export function decideAutoForClose(input: {
   trades: readonly LiveTradeDoc[]
@@ -2543,7 +2555,7 @@ export function decideAutoForClose(input: {
   const decision = decideAutoMode(totals, input.thresholdUsd)
   if (decision === null) return null
   return {
-    kind: 'majority',
+    kind: totals.upUsd === 0 || totals.downUsd === 0 ? 'one-sided' : 'majority',
     refundDirection: null,
     decision,
     timeframeSeconds: largestTimeframeClosingAt(input.candleCloseMs),
@@ -2626,6 +2638,10 @@ export type ConfirmFallbackState =
   | 'equal-sides'
   /** No confirm and no live trades expire at this close. */
   | 'no-live-trades'
+  /** No confirm, Auto on, only one side traded ($0 other side):
+      candle closes toward the $0 side, all traded-side trades
+      lose, regardless of threshold. */
+  | 'one-sided'
 
 export interface ConfirmFallback {
   state: ConfirmFallbackState
@@ -2651,6 +2667,9 @@ export function confirmFallback(input: {
   if (upCount + downCount === 0) return { state: 'no-live-trades', decision: null }
   if (upUsd > 0 && upUsd === downUsd) return { state: 'equal-sides', decision: null }
   const decision = decideAutoMode(input.totals, input.thresholdUsd)
+  if (decision !== null && (upUsd === 0 || downUsd === 0)) {
+    return { state: 'one-sided', decision }
+  }
   if (decision === null) return { state: 'threshold-not-met', decision: null }
   return { state: 'auto-decides', decision }
 }

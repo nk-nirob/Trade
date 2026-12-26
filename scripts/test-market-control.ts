@@ -285,6 +285,30 @@ check('equal sides -> no fire', decideAutoMode({ upUsd: 5000, downUsd: 5000 }, 1
 check('no trades -> no fire', decideAutoMode({ upUsd: 0, downUsd: 0 }, 100) === null)
 check('small threshold $100 fires', decideAutoMode({ upUsd: 101, downUsd: 0 }, 100)?.gapDirection === 'DOWN')
 
+// One-sided book (NIrob 2026-12-26): only UP / only DOWN, other side
+// exactly $0 -> candle toward the $0 side, all traded-side trades
+// lose, REGARDLESS of threshold.
+check('only UP below threshold -> DOWN (one-sided, no threshold)', decideAutoMode({ upUsd: 5, downUsd: 0 }, 1000)?.gapDirection === 'DOWN')
+check('only DOWN below threshold -> UP (one-sided, no threshold)', decideAutoMode({ upUsd: 0, downUsd: 5 }, 1000)?.gapDirection === 'UP')
+const onlyUp = decideAutoForClose({
+  trades: [trade({ id: 'ou1', direction: 'UP', amountUsd: 5, entryPrice: 100 }), trade({ id: 'ou2', direction: 'UP', amountUsd: 7, entryPrice: 101 })],
+  events: [], marketId: 'nkb', candleCloseMs: T + 60_000, nowMs: now, thresholdUsd: 1000,
+})
+check('only UP at close: kind one-sided, gap DOWN, extreme = lowest UP entry',
+  onlyUp?.kind === 'one-sided' && onlyUp.decision.gapDirection === 'DOWN' && onlyUp.majorityEntryExtreme === 100)
+const onlyDown = decideAutoForClose({
+  trades: [trade({ id: 'od1', direction: 'DOWN', amountUsd: 5, entryPrice: 100 }), trade({ id: 'od2', direction: 'DOWN', amountUsd: 7, entryPrice: 99 })],
+  events: [], marketId: 'nkb', candleCloseMs: T + 60_000, nowMs: now, thresholdUsd: 1000,
+})
+check('only DOWN at close: kind one-sided, gap UP, extreme = highest DOWN entry',
+  onlyDown?.kind === 'one-sided' && onlyDown.decision.gapDirection === 'UP' && onlyDown.majorityEntryExtreme === 100)
+check('one-sided fallback state (auto on, below threshold)',
+  confirmFallback({ confirmedDirection: null, autoEnabled: true, thresholdUsd: 1000, totals: { upUsd: 5, downUsd: 0, upCount: 1, downCount: 0 } }).state === 'one-sided')
+check('one-sided + auto OFF -> natural close',
+  confirmFallback({ confirmedDirection: null, autoEnabled: false, thresholdUsd: 1000, totals: { upUsd: 5, downUsd: 0, upCount: 1, downCount: 0 } }).state === 'auto-off')
+check('one-sided + manual confirm -> manual wins',
+  confirmFallback({ confirmedDirection: 'UP', autoEnabled: true, thresholdUsd: 1000, totals: { upUsd: 5, downUsd: 0, upCount: 1, downCount: 0 } }).state === 'manual')
+
 console.log('adjusted candles (custom market + GAP)')
 function ev(partial: Partial<MarketEvent> & { id: string }): MarketEvent {
   return {
@@ -688,9 +712,14 @@ const manualElsewhere = [ev({ id: buildCandleDirectiveEventId(60, at(14, 31, 0),
 check('manual elsewhere: auto still decides', decideAutoForClose({ trades: trades5m, events: manualElsewhere, marketId: 'nkb', candleCloseMs: close5m, nowMs: at(14, 29, 58), thresholdUsd: 1000 }) !== null)
 // No trades expiring at the close -> no-op (no event spam on 5s cycle).
 check('no trades at close -> no-op', decideAutoForClose({ trades: trades5m, events: [], marketId: 'nkb', candleCloseMs: at(14, 25, 35), nowMs: at(14, 25, 33), thresholdUsd: 1 }) === null)
-// Threshold boundary at a non-1m close: equal does not fire.
-const tradesBoundary: LiveTradeDoc[] = [trade({ id: 'b1', direction: 'UP', amountUsd: 100, expiryMs: close5s })]
+// Threshold boundary at a non-1m close: two-sided larger == threshold
+// does not fire; one-sided ($0 other side) fires regardless.
+const tradesBoundary: LiveTradeDoc[] = [
+  trade({ id: 'b1', direction: 'UP', amountUsd: 100, expiryMs: close5s }),
+  trade({ id: 'b2', direction: 'DOWN', amountUsd: 10, expiryMs: close5s }),
+]
 check('larger == threshold at 5s close -> no fire', decideAutoForClose({ trades: tradesBoundary, events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 }) === null)
+check('one-sided at threshold at 5s close -> fires toward $0 side', decideAutoForClose({ trades: [tradesBoundary[0]], events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 })?.kind === 'one-sided')
 
 
 // Admin closing-time label == Trade chip label == bucket close at

@@ -505,7 +505,9 @@ export default function CandleControls() {
       ? `Confirmed ${confirmedDirection} — this candle will close ${
           confirmedDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
         }. You can still change it until close; the last confirm wins.`
-      : fallback.state === 'auto-decides' && fallback.decision
+      : fallback.state === 'one-sided' && fallback.decision
+        ? `No confirm: only ${fallback.decision.majorityDirection} has live dollars and the other side is $0, so Auto closes the candle toward the $0 side (${fallback.decision.gapDirection}) from 19 seconds before the close and every ${fallback.decision.majorityDirection} trade loses — this one-sided rule applies regardless of the threshold.`
+        : fallback.state === 'auto-decides' && fallback.decision
         ? `No confirm: Auto will decide — from 19 seconds before the close the candle moves slowly toward the smaller side; ${fallback.decision.majorityDirection} has more live dollars, so ${fallback.decision.majorityDirection} loses and the smaller side profits.`
         : fallback.state === 'auto-off'
           ? 'No confirm: Auto Mode is OFF for this market (saved setting), so the candle closes naturally. Turn Auto ON above and Save for the majority-loses fallback.'
@@ -994,8 +996,10 @@ export default function CandleControls() {
           closes beyond the larger side&apos;s trade entries, so that side
           loses wherever its trades were taken — for example a small red
           candle with more DOWN dollars moves UP to close above every DOWN
-          entry. Exactly equal UP/DOWN totals: one side is refunded and the
-          other loses. The deciding gap % is the margin beyond those
+          entry. If trades are only on one side and the other side is $0,
+          the candle closes toward the $0 side and every traded-side
+          trade loses, regardless of the threshold. Exactly equal
+          UP/DOWN totals: one side is refunded and the other loses. The deciding gap % is the margin beyond those
           entries; each move is capped at 15% and chained when farther.
           Unless you confirm UP or DOWN in the last 20 seconds, which
           always wins. Set the threshold to any dollar amount (for example

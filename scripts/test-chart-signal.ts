@@ -250,6 +250,16 @@ check(
   'larger side at threshold -> labelled trend fallback',
   below.source === 'trend' && below.direction === 'UP',
 )
+const oneSided = decideSignal({
+  totals: { upUsd: 5, downUsd: 0 },
+  thresholdUsd: 1000,
+  autoEnabled: true,
+  trend,
+})
+check(
+  'only UP ($0 DOWN) below threshold -> auto signal DOWN (one-sided rule)',
+  oneSided.direction === 'DOWN' && oneSided.source === 'auto',
+)
 const autoOff = decideSignal({
   totals: { upUsd: 5000, downUsd: 10 },
   thresholdUsd: 100,
