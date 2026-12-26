@@ -705,11 +705,16 @@ export function hasAppliedEvents(events: readonly MarketEvent[]): boolean {
  *   pre/post jump extremes are folded in for auto events. A manual
  *   GAP tap can still gap instantly.
  * - Exactly equal UP/DOWN live totals (both > $0, equal to the cent):
- *   not everyone loses. One side is REFUNDED (stake back, P&L $0,
- *   outcome REFUND) and the other side loses, via the same ramp
- *   direction plus a settlement marker event every client reads the
- *   same way. This applies whenever Auto is enabled for the market
- *   (no threshold for the equal case — NIrob set none).
+ *   not everyone loses. NIrob clarified (2026-12-26 evening): the
+ *   candle closes AT one side's entry price level — where that
+ *   side's trade was opened — so that side is REFUNDED (stake back,
+ *   P&L $0, outcome REFUND) and the other side loses. The ramp
+ *   glides the projected close to that entry level (not beyond the
+ *   losing extreme), and a settlement marker event every client
+ *   reads the same way guarantees the outcomes when entries differ
+ *   or the 1% height cap keeps the close short of the level. This
+ *   applies whenever Auto is enabled for the market (no threshold
+ *   for the equal case — NIrob set none).
  *
  * Event ids (source 'auto', existing fields only, no rules change):
  *   auto-ramp-{timeframeSeconds}-{candleCloseMs}-{index}
@@ -958,8 +963,10 @@ export function nextAutoEventIndex(
  * latest applied marker — or null when there is no marker, the
  * marker was cleared ('none'), or a manual Confirm after the marker
  * took the close over. Every client settles from this same answer:
- * refund side = stake back / P&L $0 / REFUND, other side loses by
- * the ramped close crossing its entries.
+ * refund side = stake back / P&L $0 / REFUND, other side = LOSS.
+ * The candle itself closes at the refund side's entry price level;
+ * the marker keeps the outcomes exact when that side's entries
+ * differ from each other or the height cap intervenes.
  */
 export function equalRefundDirectionForClose(
   events: readonly MarketEvent[],
@@ -2457,11 +2464,21 @@ export interface AutoCloseDecision {
    * closes toward the $0 side, every traded-side trade loses,
    * regardless of threshold.
    * 'equal': totals exactly equal — refundDirection is refunded,
-   * the other side (decision.majorityDirection) loses.
+   * the other side (decision.majorityDirection) loses, and the
+   * candle closes at refundEntryLevel (that side's entry price).
    */
   kind: 'majority' | 'one-sided' | 'equal'
   /** Equal case only: side refunded at settlement; else null. */
   refundDirection: Direction | null
+  /**
+   * Equal case only: the refund side's entry price level the
+   * candle must close at (its extreme entry — highest UP entry /
+   * lowest DOWN entry — so closing there also makes the other
+   * side lose by price whenever the entries allow it). Null when
+   * no refund-side trade carries a usable entry price, and for
+   * non-equal decisions.
+   */
+  refundEntryLevel: number | null
   decision: AutoModeDecision
   /** Largest timeframe closing at this timestamp (history label). */
   timeframeSeconds: number
@@ -2630,6 +2647,69 @@ export function sizeAutoRampMove(input: {
 }
 
 /**
+ * Size the equal-totals ramp (NIrob, 2026-12-26 evening): unlike
+ * the majority ramp, which closes BEYOND the losing extreme, the
+ * equal case closes exactly AT the refund side's entry price
+ * level — where its trade was opened — so that side is refunded
+ * and the other side loses. The new segment factor is
+ * refundEntryLevel / projectedClose, ramped smoothly from now to
+ * just before the close (slow move, tiny wick). The 1% candle
+ * height limit still wins: when the entry level sits farther than
+ * the limit allows, the move is capped (`reachesEntryLevel`
+ * false) and the settlement marker still refunds the refund side
+ * and loses the other side exactly.
+ */
+export interface AutoEqualRampMove extends AutoRampMove {
+  /** Direction price must move to reach the entry level. */
+  direction: Direction
+  /** False only when the 1% height cap stops short of the level. */
+  reachesEntryLevel: boolean
+}
+
+export function sizeAutoEqualRampMove(input: {
+  refundEntryLevel: number | null
+  projectedClosePrice: number
+}): AutoEqualRampMove | null {
+  const { refundEntryLevel, projectedClosePrice } = input
+  if (!Number.isFinite(projectedClosePrice) || projectedClosePrice <= 0) return null
+  if (
+    refundEntryLevel === null ||
+    !Number.isFinite(refundEntryLevel) ||
+    refundEntryLevel <= 0
+  ) {
+    return null
+  }
+  const direction: Direction =
+    refundEntryLevel >= projectedClosePrice ? 'UP' : 'DOWN'
+  const rawFactor = refundEntryLevel / projectedClosePrice
+  // Already closing at the entry level (within half the smallest
+  // writable event magnitude): writing a segment would overshoot
+  // the level it is meant to land on.
+  if (Math.abs(rawFactor - 1) < 0.00005) {
+    return {
+      targetPrice: refundEntryLevel,
+      factor: 1,
+      magnitudesPct: [],
+      needed: false,
+      direction,
+      reachesEntryLevel: true,
+    }
+  }
+  const cappedFactor = clampCandleHeightFactor(rawFactor)
+  return {
+    targetPrice: refundEntryLevel,
+    factor: cappedFactor,
+    magnitudesPct: capAdminMagnitudes(
+      direction,
+      chainEventMagnitudes(direction, cappedFactor),
+    ),
+    needed: true,
+    direction,
+    reachesEntryLevel: Math.abs(cappedFactor - rawFactor) < 1e-12,
+  }
+}
+
+/**
  * Full Auto Mode decision for one close timestamp: null when a
  * manual directive owns the close, when no live trades expire there,
  * or when the larger side does not exceed the threshold (one-sided
@@ -2645,9 +2725,8 @@ export function decideAutoForClose(input: {
   nowMs: number
   thresholdUsd: number
   /**
-   * Projected close price (for the equal case: the losing side is
-   * the one whose entry extreme is closer to cross from here, so
-   * the ramp is the smaller, more normal move; ties refund UP).
+   * Projected close price (for the equal case: the refund side is
+   * chosen from here — see the equal branch below).
    */
   projectedClosePrice?: number
 }): AutoCloseDecision | null {
@@ -2670,6 +2749,12 @@ export function decideAutoForClose(input: {
   // on the losing side loses, wherever mid-candle it was taken.
   let upExtreme: number | null = null
   let downExtreme: number | null = null
+  // Refund candidate levels for the equal case: the entry level a
+  // refunded side would close at — highest UP entry / lowest DOWN
+  // entry, the levels most likely to also lose the other side by
+  // price when the candle closes there.
+  let upHighestEntry: number | null = null
+  let downLowestEntry: number | null = null
   for (const trade of input.trades) {
     if (trade.marketId !== input.marketId) continue
     if (trade.expiryMs <= input.nowMs) continue
@@ -2677,37 +2762,84 @@ export function decideAutoForClose(input: {
     if (!Number.isFinite(trade.entryPrice) || trade.entryPrice <= 0) continue
     if (trade.direction === 'UP') {
       upExtreme = upExtreme === null ? trade.entryPrice : Math.min(upExtreme, trade.entryPrice)
+      upHighestEntry =
+        upHighestEntry === null ? trade.entryPrice : Math.max(upHighestEntry, trade.entryPrice)
     } else {
       downExtreme =
         downExtreme === null ? trade.entryPrice : Math.max(downExtreme, trade.entryPrice)
+      downLowestEntry =
+        downLowestEntry === null ? trade.entryPrice : Math.min(downLowestEntry, trade.entryPrice)
     }
   }
 
   // Equal totals (both sides > $0, equal to the cent — totals are
-  // cent-rounded): one side refunded, the other loses, whenever
-  // Auto is enabled (no threshold for this case). The losing side
-  // is the one whose extreme is closer to cross from the projected
-  // close; an exact tie (or no projection) refunds UP, DOWN loses.
+  // cent-rounded): NIrob's rule (2026-12-26 evening) — the candle
+  // closes AT one side's entry price level, that side is refunded
+  // and the other side loses, whenever Auto is enabled (no
+  // threshold for this case). Which side refunds: prefer the side
+  // whose entry level, closed at, also makes the other side lose
+  // by price (refund UP at its highest entry above every DOWN
+  // entry, or refund DOWN at its lowest entry below every UP
+  // entry); when both or neither qualify, the entry level closer
+  // to the projected close wins (smaller, more normal move), and
+  // an exact tie (or no projection) refunds UP. When entries
+  // differ inside the refund side, the marker refunds every one
+  // of its trades and loses every trade on the other side, so the
+  // outcomes are exact even when the close level is only one of
+  // several entry prices.
   if (totals.upUsd > 0 && totals.upUsd === totals.downUsd) {
     const projected = input.projectedClosePrice
-    let lossDirection: Direction = 'DOWN'
-    if (
-      projected !== undefined &&
-      Number.isFinite(projected) &&
-      projected > 0 &&
-      upExtreme !== null &&
-      downExtreme !== null
-    ) {
-      const upLossDistance = Math.abs(Math.log(upExtreme / projected))
-      const downLossDistance = Math.abs(Math.log(downExtreme / projected))
-      lossDirection = upLossDistance < downLossDistance ? 'UP' : 'DOWN'
+    const hasProjection =
+      projected !== undefined && Number.isFinite(projected) && projected > 0
+    interface RefundCandidate {
+      direction: Direction
+      level: number
+      /** Closing at this level loses the other side by price too. */
+      otherLosesByPrice: boolean
+      distance: number
     }
-    const refundDirection: Direction = lossDirection === 'UP' ? 'DOWN' : 'UP'
+    const candidates: RefundCandidate[] = []
+    if (upHighestEntry !== null) {
+      candidates.push({
+        direction: 'UP',
+        level: upHighestEntry,
+        otherLosesByPrice: downExtreme !== null && upHighestEntry > downExtreme,
+        distance: hasProjection ? Math.abs(Math.log(upHighestEntry / projected)) : 0,
+      })
+    }
+    if (downLowestEntry !== null) {
+      candidates.push({
+        direction: 'DOWN',
+        level: downLowestEntry,
+        otherLosesByPrice: upExtreme !== null && downLowestEntry < upExtreme,
+        distance: hasProjection ? Math.abs(Math.log(downLowestEntry / projected)) : 0,
+      })
+    }
+    candidates.sort(
+      (a, b) =>
+        Number(b.otherLosesByPrice) - Number(a.otherLosesByPrice) ||
+        a.distance - b.distance ||
+        (a.direction === 'UP' ? -1 : 1),
+    )
+    const chosen = candidates[0] ?? null
+    const refundDirection: Direction = chosen?.direction ?? 'UP'
+    const lossDirection: Direction = refundDirection === 'UP' ? 'DOWN' : 'UP'
+    const refundEntryLevel = chosen?.level ?? null
+    // Ramp direction is toward the refund entry level from the
+    // projected close (it is not always the refund side's own
+    // direction); with no level/projection keep the legacy shape.
+    const gapDirection: Direction =
+      refundEntryLevel !== null && hasProjection && refundEntryLevel !== projected
+        ? refundEntryLevel > projected
+          ? 'UP'
+          : 'DOWN'
+        : refundDirection
     return {
       kind: 'equal',
       refundDirection,
+      refundEntryLevel,
       decision: {
-        gapDirection: refundDirection,
+        gapDirection,
         majorityDirection: lossDirection,
         upUsd: totals.upUsd,
         downUsd: totals.downUsd,
@@ -2723,6 +2855,7 @@ export function decideAutoForClose(input: {
   return {
     kind: totals.upUsd === 0 || totals.downUsd === 0 ? 'one-sided' : 'majority',
     refundDirection: null,
+    refundEntryLevel: null,
     decision,
     timeframeSeconds: largestTimeframeClosingAt(input.candleCloseMs),
     candleCloseMs: input.candleCloseMs,
@@ -2799,8 +2932,9 @@ export type ConfirmFallbackState =
   | 'auto-off'
   /** No confirm, Auto on, but larger side at/below threshold. */
   | 'threshold-not-met'
-  /** No confirm, Auto on, sides exactly equal: one side refunded,
-      the other loses (auto ramp + settlement marker). */
+  /** No confirm, Auto on, sides exactly equal: candle closes at
+      one side's entry price level, that side refunded, the other
+      loses (auto ramp + settlement marker). */
   | 'equal-sides'
   /** No confirm and no live trades expire at this close. */
   | 'no-live-trades'

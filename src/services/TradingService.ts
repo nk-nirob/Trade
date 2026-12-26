@@ -61,7 +61,9 @@ export interface TradingService {
   /** Open a fixed-time UP / DOWN trade that settles at `expiresAt`. */
   openBinaryPosition(req: BinaryPositionRequest): Promise<Position>
   /** Settle an expired binary trade against the live simulated price.
-      `refundDirection` is the equal-totals marker side, when present. */
+      `refundDirection` is the equal-totals marker side, when present:
+      that side is refunded (candle closed at its entry price level)
+      and the other side loses. */
   settleBinaryPosition(
     positionId: string,
     exitPriceUsd: number,

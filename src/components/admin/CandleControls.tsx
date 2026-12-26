@@ -552,7 +552,7 @@ export default function CandleControls() {
           : fallback.state === 'threshold-not-met'
             ? `No confirm: Auto is ON but the larger live side does not exceed the $${(savedAuto?.thresholdUsd ?? 100).toLocaleString('en-US')} threshold, so the candle closes naturally.`
             : fallback.state === 'equal-sides'
-              ? 'No confirm: live UP and DOWN totals are exactly equal, so Auto refunds one side (stake back) and the other side loses — not everyone loses.'
+              ? 'No confirm: live UP and DOWN totals are exactly equal, so Auto closes the candle at one side\'s entry price level — that side is refunded (stake back) and the other side loses, not everyone loses.'
               : 'No confirm: no live trades expire at this close, so Auto decides nothing and the candle closes naturally.'
 
   async function handleCleanStaleLiveTrades(): Promise<void> {
@@ -1128,8 +1128,12 @@ export default function CandleControls() {
           entry. If trades are only on one side and the other side is $0,
           the candle closes toward the $0 side and every traded-side
           trade loses, regardless of the threshold. Exactly equal
-          UP/DOWN totals: one side is refunded and the other loses. The deciding gap % is the margin beyond those
-          entries; one candle can be pushed at most 1% tall.
+          UP/DOWN totals: the candle closes at one side&apos;s entry
+          price level (the entry level that also loses the other
+          side, otherwise the closer entry level) — that side is
+          refunded, stake back, and the other side loses. The
+          deciding gap % is the margin beyond those entries; one
+          candle can be pushed at most 1% tall.
           Unless you confirm UP or DOWN in the last 20 seconds, which
           always wins. Set the threshold to any dollar amount (for example
           100 or 1000). An admin must be signed in online during the last

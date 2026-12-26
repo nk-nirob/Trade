@@ -22,7 +22,9 @@
  * taken after the ramp starts re-decide from the latest totals and
  * a correction segment glides the projected close to the new
  * target. Exactly equal UP/DOWN totals write a refund marker plus
- * the ramp: one side is refunded, the other loses. Coincident
+ * a ramp to the refund side's entry price level: the candle
+ * closes where that side opened, it is refunded, the other side
+ * loses. Coincident
  * closes decide once per (market, timestamp). A manual
  * running-candle directive for a candle closing at that timestamp
  * suppresses/truncates Auto there — NIrob's tap always wins.
@@ -96,6 +98,7 @@ import {
   totalsExpiringAtClose,
   trendSignal,
   runningCandleOpenPrice,
+  sizeAutoEqualRampMove,
   sizeAutoRampMove,
   type CandleDirective,
   type LiveTradeDoc,
@@ -494,12 +497,21 @@ function sweepAutoMode(): void {
         continue
       }
 
-      const move = sizeAutoRampMove({
-        direction: result.decision.gapDirection,
-        entryExtreme: result.majorityEntryExtreme,
-        projectedClosePrice,
-        gapPct: setting.gapPct,
-      })
+      // Equal totals close AT the refund side's entry price level
+      // (NIrob, 2026-12-26 evening); majority/one-sided closes
+      // beyond the losing side's entry extreme.
+      const move =
+        result.kind === 'equal' && result.refundEntryLevel !== null
+          ? sizeAutoEqualRampMove({
+              refundEntryLevel: result.refundEntryLevel,
+              projectedClosePrice,
+            })
+          : sizeAutoRampMove({
+              direction: result.decision.gapDirection,
+              entryExtreme: result.majorityEntryExtreme,
+              projectedClosePrice,
+              gapPct: setting.gapPct,
+            })
       const markerNeeded =
         result.kind === 'equal'
           ? markerNow !== result.refundDirection

@@ -252,14 +252,22 @@ export class DemoTradingService implements TradingService {
     if (position.payoutPercent === undefined) {
       throw new Error('Position is not a fixed-time trade.')
     }
-    // Equal UP/DOWN totals marker: the refund side gets its stake
-    // back (REFUND, P&L $0) whatever the close; the other side
-    // settles by price, and the auto ramp crossed its entries, so
-    // it loses. No marker = ordinary price settlement.
+    // Equal UP/DOWN totals marker (NIrob, 2026-12-26 evening): the
+    // candle closes at the refund side's entry price level, that
+    // side gets its stake back (REFUND, P&L $0) and the other
+    // side loses — exactly, for every trade expiring at that
+    // close. The marker guarantees both outcomes even when the
+    // refund side's entries differ from each other or the 1%
+    // candle-height cap kept the close short of the entry level,
+    // so the other side is LOSS by marker, not left to a close
+    // price that might tie or favour it. No marker = ordinary
+    // price settlement.
     const outcome: BinaryOutcome =
-      refundDirection != null && position.direction === refundDirection
-        ? 'REFUND'
-        : decideBinaryOutcome(position.direction, position.entryPriceUsd, exitPriceUsd)
+      refundDirection == null
+        ? decideBinaryOutcome(position.direction, position.entryPriceUsd, exitPriceUsd)
+        : position.direction === refundDirection
+          ? 'REFUND'
+          : 'LOSS'
     const pnl = calculateBinaryPnl(outcome, position.amountUsd, position.payoutPercent)
     const creditUsd =
       outcome === 'WIN'

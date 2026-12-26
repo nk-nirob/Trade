@@ -283,9 +283,12 @@ async function main(): Promise<void> {
   assertClose(snap.demoBalanceUsd, 0, '$0 demo WITH history is never topped up')
   assert(snap.history.length === 1, 'traded history is kept')
 
-  // 7. Equal UP/DOWN totals settlement (2026-12-26): refund side gets
-  // stake back (REFUND, P&L $0), other side loses by the ramped
-  // close; placement payout snapshot is clamped 30-95.
+  // 7. Equal UP/DOWN totals settlement (2026-12-26, clarified that
+  // evening): candle closes at the refund side's entry price
+  // level, refund side gets stake back (REFUND, P&L $0) and the
+  // other side loses exactly — even when entries differ or the
+  // close would otherwise favour/tie the losing side. Placement
+  // payout snapshot is clamped 30-95.
   const svc = new DemoTradingService(() => 100_000)
   const closeMs = Date.now() + 120_000
   const upPos = await svc.openBinaryPosition({
@@ -305,7 +308,29 @@ async function main(): Promise<void> {
   const downSettled = await svc.settleBinaryPosition(downPos.id, 100.3, 'UP')
   assert(
     downSettled.outcome === 'LOSS' && downSettled.creditUsd === 0,
-    'equal other side loses by ramped close',
+    'equal other side loses',
+  )
+  // Differing entries on both sides, close at the refund entry
+  // level (100) but below a DOWN entry (100.05 would win by price)
+  // and exactly on another DOWN entry (tie by price): marker still
+  // refunds every UP and loses every DOWN.
+  const svc2 = new DemoTradingService(() => 100_000)
+  const mk = (direction: 'UP' | 'DOWN', entryPriceUsd: number) =>
+    svc2.openBinaryPosition({
+      userId: 'u2', symbol: 'NKB', direction, amountUsd: 100, entryPriceUsd,
+      durationSeconds: 60, payoutPercent: 90, expiresAtMs: closeMs,
+    })
+  const eqPositions = [
+    await mk('UP', 99.8), await mk('UP', 100),
+    await mk('DOWN', 100.05), await mk('DOWN', 100),
+  ]
+  const eqOutcomes: string[] = []
+  for (const pos of eqPositions) {
+    eqOutcomes.push((await svc2.settleBinaryPosition(pos.id, 100, 'UP')).outcome)
+  }
+  assert(
+    eqOutcomes.join(',') === 'REFUND,REFUND,LOSS,LOSS',
+    `equal differing entries: refund side refunded, other loses (${eqOutcomes.join(',')})`,
   )
   const svcHistory = await svc.listTradeHistory('u1', 10)
   assert(svcHistory.some((h) => h.outcome === 'REFUND'), 'history label REFUND recorded')

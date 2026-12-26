@@ -16,8 +16,9 @@ export type Direction = 'UP' | 'DOWN'
 export type AccountMode = 'demo' | 'real'
 
 /** Binary (fixed-time) trade outcome, decided at expiry. */
-/** REFUND: equal UP/DOWN live totals — this side's stake is returned
-    (P&L $0) while the other side loses. See marketControl. */
+/** REFUND: equal UP/DOWN live totals — candle closed at this side's
+    entry price level, its stake is returned (P&L $0) while the other
+    side loses. See marketControl. */
 export type BinaryOutcome = 'WIN' | 'LOSS' | 'TIE' | 'REFUND'
 
 export type OrderStatus = 'OPEN' | 'CLOSED' | 'CANCELLED'

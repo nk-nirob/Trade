@@ -88,6 +88,7 @@ import {
   nextAutoEventIndex,
   parseAutoEqualEventId,
   parseAutoRampEventId,
+  sizeAutoEqualRampMove,
   sizeAutoRampMove,
   runningCandleOpenPrice,
   settlementPriceAtExpiryMs,
@@ -1698,9 +1699,85 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   check('equal totals decide refund/loss regardless of threshold',
     equalDecision?.kind === 'equal' && equalDecision.refundDirection !== null,
     JSON.stringify(equalDecision))
-  check('equal: closer extreme loses (DOWN entry 100.05 near 100.04, UP refunded)',
-    equalDecision?.refundDirection === 'UP' && equalDecision.decision.majorityDirection === 'DOWN' &&
-    equalDecision.decision.gapDirection === 'UP')
+  // Neither entry level loses the other side by price here (UP
+  // 100.00 is not above the DOWN entry, DOWN 100.05 is not below
+  // the UP entry), so the closer entry level to the projected
+  // close refunds: DOWN at 100.05, candle closes there, UP loses.
+  check('equal: closer entry level refunds, candle closes at that entry (DOWN 100.05)',
+    equalDecision?.refundDirection === 'DOWN' && equalDecision.refundEntryLevel === 100.05 &&
+    equalDecision.decision.majorityDirection === 'UP' &&
+    equalDecision.decision.gapDirection === 'UP', JSON.stringify(equalDecision))
+
+  // Entry level that also loses the other side by price is
+  // preferred, even when the other level is closer: refund UP at
+  // its highest entry 101 closes above every DOWN entry.
+  const equalUpRefund = decideAutoForClose({
+    trades: [
+      trade({ id: 'eqUp1', direction: 'UP', amountUsd: 250, entryPrice: 100, expiryMs: closeMs }),
+      trade({ id: 'eqUp2', direction: 'UP', amountUsd: 250, entryPrice: 101, expiryMs: closeMs }),
+      trade({ id: 'eqDown1', direction: 'DOWN', amountUsd: 500, entryPrice: 100.5, expiryMs: closeMs }),
+    ],
+    events: [], marketId: 'nkb', candleCloseMs: closeMs,
+    nowMs: closeMs - 19_000, thresholdUsd: 100_000, projectedClosePrice: 100.55,
+  })
+  check('equal: refund UP at highest UP entry, close there loses DOWN by price',
+    equalUpRefund?.refundDirection === 'UP' && equalUpRefund.refundEntryLevel === 101 &&
+    equalUpRefund.decision.majorityDirection === 'DOWN', JSON.stringify(equalUpRefund))
+  // Mirror: refund DOWN at its lowest entry 99 closes below every
+  // UP entry, so UP loses by price.
+  const equalDownRefund = decideAutoForClose({
+    trades: [
+      trade({ id: 'eqDown2', direction: 'DOWN', amountUsd: 250, entryPrice: 100, expiryMs: closeMs }),
+      trade({ id: 'eqDown3', direction: 'DOWN', amountUsd: 250, entryPrice: 99, expiryMs: closeMs }),
+      trade({ id: 'eqUp3', direction: 'UP', amountUsd: 500, entryPrice: 99.5, expiryMs: closeMs }),
+    ],
+    events: [], marketId: 'nkb', candleCloseMs: closeMs,
+    nowMs: closeMs - 19_000, thresholdUsd: 100_000, projectedClosePrice: 99.45,
+  })
+  check('equal: refund DOWN at lowest DOWN entry, close there loses UP by price',
+    equalDownRefund?.refundDirection === 'DOWN' && equalDownRefund.refundEntryLevel === 99 &&
+    equalDownRefund.decision.majorityDirection === 'UP' &&
+    equalDownRefund.decision.gapDirection === 'DOWN', JSON.stringify(equalDownRefund))
+
+  // Equal ramp lands exactly on the refund entry level, slowly,
+  // within the 1% height limit; far levels cap at 1%.
+  const equalProjected = adjustedPriceAtMs('NKB', 100, [], closeMs - 1)
+  const equalLevel = equalProjected * 1.002
+  const equalMove = sizeAutoEqualRampMove({
+    refundEntryLevel: equalLevel, projectedClosePrice: equalProjected,
+  })
+  check('equal ramp targets the entry level exactly',
+    equalMove !== null && equalMove.needed && equalMove.direction === 'UP' &&
+    equalMove.reachesEntryLevel && approx(equalMove.targetPrice, equalLevel, 1e-12) &&
+    approx(equalProjected * equalMove.factor, equalLevel, 1e-9), JSON.stringify(equalMove))
+  const equalRampEvents: MarketEvent[] = (equalMove?.magnitudesPct ?? []).map((magnitudePct, i) =>
+    ev({
+      id: buildAutoRampEventId(60, closeMs, i), direction: 'UP', magnitudePct,
+      executeAtMs: startMs, createdAtMs: startMs, source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
+    }))
+  check('equal ramp candle closes at the refund entry level',
+    approx(settlementPriceAtExpiryMs('NKB', 100, equalRampEvents, closeMs), equalLevel, 1e-6),
+    String(settlementPriceAtExpiryMs('NKB', 100, equalRampEvents, closeMs)))
+  const equalRampCandle = adjustedClosedCandle('NKB', 100, equalRampEvents, (closeMs - 60_000) / 1000, 60)
+  check('equal ramp wick beyond close is tiny',
+    equalRampCandle.high - Math.max(equalRampCandle.open, equalRampCandle.close) <
+      equalRampCandle.close * 0.001, JSON.stringify(equalRampCandle))
+  const equalFarMove = sizeAutoEqualRampMove({
+    refundEntryLevel: 103, projectedClosePrice: 100,
+  })
+  check('equal ramp caps at the 1% candle height limit',
+    equalFarMove !== null && !equalFarMove.reachesEntryLevel &&
+    approx(equalFarMove.factor, 1 + CANDLE_HEIGHT_LIMIT_PCT / 100, 1e-12),
+    JSON.stringify(equalFarMove))
+  check('equal ramp already at entry level needs no segment',
+    sizeAutoEqualRampMove({ refundEntryLevel: 100, projectedClosePrice: 100 })?.needed === false &&
+    sizeAutoEqualRampMove({ refundEntryLevel: null, projectedClosePrice: 100 }) === null)
+  const equalDownMove = sizeAutoEqualRampMove({
+    refundEntryLevel: 99.5, projectedClosePrice: 100,
+  })
+  check('equal ramp moves DOWN to a lower entry level',
+    equalDownMove?.direction === 'DOWN' && equalDownMove.reachesEntryLevel &&
+    approx(100 * equalDownMove.factor, 99.5, 1e-9), JSON.stringify(equalDownMove))
   const marker = ev({
     id: buildAutoEqualEventId(60, closeMs, 0, 'UP'), direction: 'UP', magnitudePct: 0.01,
     executeAtMs: startMs, createdAtMs: startMs, source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
