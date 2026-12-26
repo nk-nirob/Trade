@@ -31,9 +31,11 @@
  *      sign for a long stretch, biasing whole runs of candles the
  *      same way, plus small smooth value-noise (hash values pinned
  *      at block boundaries, smoothstep-interpolated) so the path is
- *      not a clean sine. Measured over 3000 candles: same-direction
- *      neighbours ~56% at 1m, ~57% at 5m, ~48-52% at 15s/15m
- *      (mean run ~2-2.7 candles) instead of the old step-constant
+ *      not a clean sine. Measured over 3000 candles (2026-12-26
+ *      retune — NIrob: not so many same candles in a row):
+ *      same-direction neighbours ~50-51% at 1m, ~54-55% at 5m,
+ *      ~55-56% at 30s, ~46-48% at 15s/15m (mean run ~2-2.2
+ *      candles at 1m/5m, down from ~2.3) instead of the old step-constant
  *      components, which jumped at block boundaries and chopped
  *      (~36% same-direction). Identical on every device/timeframe
  *      because it is still one pure function of (symbol, knot). The sum is bounded, so prices stay near
@@ -92,10 +94,10 @@ export const KNOT_SECONDS = 5
  * timeframe). Phases are hashed per market.
  */
 const TREND_SINES: ReadonlyArray<{ readonly periodSeconds: number; readonly amp: number }> = [
-  { periodSeconds: 23 * 60, amp: 0.0025 },
-  { periodSeconds: 83 * 60, amp: 0.0042 },
-  { periodSeconds: 4.7 * 3600, amp: 0.007 },
-  { periodSeconds: 19 * 3600, amp: 0.0095 },
+  { periodSeconds: 23 * 60, amp: 0.002 },
+  { periodSeconds: 83 * 60, amp: 0.0026 },
+  { periodSeconds: 4.7 * 3600, amp: 0.0056 },
+  { periodSeconds: 19 * 3600, amp: 0.0076 },
 ]
 
 /**

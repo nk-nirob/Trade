@@ -2,12 +2,12 @@
  * uploadedChart — Admin-uploaded OHLC chart series (2026-12-26).
  *
  * NIrob asked for an Admin Panel system to upload a chart so the
- * market's candles become like that same chart. A chart IMAGE cannot
- * reliably be turned back into candles (axis scale, cropped wicks,
- * overlapping indicators), so this implements an honest DATA upload:
- * CSV or JSON rows of open/high/low/close at a chosen base interval
- * (one of the chart timeframes). The format is labelled with an
- * example in the Admin UI — nothing is faked from a picture.
+ * market's candles become like that same chart — specifically a
+ * chart PICTURE picked from phone/desktop files. The picture is
+ * analysed client-side into OHLC rows (chartImageExtract.ts,
+ * approximate from pixels, previewed before saving); CSV or JSON
+ * rows of open/high/low/close at a chosen base interval remain as
+ * the exact-data alternative. Either way the rows land here.
  *
  * PRICE MODEL
  * -----------

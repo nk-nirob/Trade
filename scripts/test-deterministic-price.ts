@@ -196,10 +196,11 @@ const BASE_EURUSD = 1.085
 }
 
 // ---------------------------------------------------------------- trend runs
-// NIrob (2026-12-26): candles must trend in runs up/down, not pure
-// chop. Same-direction neighbours must beat the old step-constant
-// series (~36% at 1m) by a wide margin at the main timeframes, on
-// every market, with mean run length above 2 at 1m/5m.
+// NIrob (2026-12-26): candles trend gently, but NOT so many same
+// candles in a row (screenshot complaint). Same-direction
+// neighbours stay well above the old step-constant chop (~36% at
+// 1m) yet below the too-streaky ~56-57%: mean run ~2-2.2 at
+// 1m/5m, capped under 2.35 on every market.
 {
   for (const [symbol, base] of [
     [USD_BDT, BASE_BDT],
@@ -218,7 +219,7 @@ const BASE_EURUSD = 1.085
       for (let i = 1; i < dirs.length; i++) if (dirs[i] !== dirs[i - 1]) runs++
       const meanRun = dirs.length / runs
       assert(
-        samePct > 52 && meanRun > 2,
+        samePct > 46 && samePct < 58 && meanRun > 1.85 && meanRun < 2.35,
         `trend runs ${symbol} ${tf}s: same-direction ${samePct.toFixed(1)}%, mean run ${meanRun.toFixed(2)}`,
       )
     }

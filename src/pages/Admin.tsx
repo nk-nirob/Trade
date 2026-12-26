@@ -769,7 +769,7 @@ export default function Admin({
 
           {activeSection === 'chart-upload' && (
             <>
-              {sectionHeading('Chart Upload', 'Markets following an uploaded OHLC chart, and the dollar threshold above which the larger UP/DOWN side loses. Upload a new chart from Add & Manage.')}
+              {sectionHeading('Chart Upload', 'Upload a chart picture from the side panel — the market candles will follow that picture. Plus the dollar threshold above which the larger UP/DOWN side loses.')}
               <div className="mt-6"><ChartUploadControls /></div>
             </>
           )}
@@ -884,7 +884,7 @@ export default function Admin({
 
               <section id="add-chart" className="mt-12 scroll-mt-24">
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Upload className="h-5 w-5 text-accent" /> Add Chart</h2>
-                <p className="mt-1 text-sm text-slate-400">Upload an OHLC chart (CSV/JSON) for a market — its candles will follow that same chart on every device, looping after the last candle.</p>
+                <p className="mt-1 text-sm text-slate-400">Upload a chart picture for a market — its candles will follow that picture on every device, looping after the last candle. CSV/JSON candle data also works.</p>
                 <div className="mt-4"><ChartUploadControls showAdd /></div>
               </section>
 
