@@ -78,7 +78,7 @@ check('admin header has Install button beside the bell',
     adminHeader.indexOf('<InstallAppButton') <
       adminHeader.indexOf('Enable admin notifications'))
 check('admin banner Install button always shown on web',
-  admin.includes('Install the NS Trader app for notifications') &&
+  admin.includes('Install the NS Trader Admin app for notifications') &&
     admin.includes('!isInstalledApp && !installDismissed') &&
     !admin.includes('{installPrompt && ('))
 check('admin hides install UI inside installed app (appinstalled)',
@@ -96,6 +96,44 @@ check('pill timer clears settled mark after 5s',
     trade.includes('RESULT_PILL_VISIBLE_MS)') &&
     trade.includes('current.id === id ? null : current'))
 check('settlement stamps settledAtMs', trade.includes('settledAtMs: serverNowMs()'))
+
+// --- Separate Admin app (NIrob, 2026-12-26): user app "NS Trader",
+// Admin Panel installs "NS Trader Admin", side by side. ---
+const adminManifest = JSON.parse(read('public/manifest-admin.webmanifest'))
+check('admin manifest name NS Trader Admin', adminManifest.name === 'NS Trader Admin')
+check('admin manifest short_name', !!adminManifest.short_name)
+check('admin manifest start_url/scope/id /nkadmin',
+  adminManifest.start_url === '/nkadmin' &&
+    adminManifest.scope === '/nkadmin' &&
+    adminManifest.id === '/nkadmin')
+check('admin manifest display standalone', adminManifest.display === 'standalone')
+check('user/admin manifest ids distinct (separate apps)',
+  manifest.id !== adminManifest.id && manifest.name !== adminManifest.name)
+const adminIconSizes = (adminManifest.icons ?? []).map(
+  (i: { sizes: string; purpose?: string }) => `${i.sizes}:${i.purpose ?? 'any'}`,
+)
+check('admin manifest 192/512/maskable icons',
+  adminIconSizes.includes('192x192:any') &&
+    adminIconSizes.includes('512x512:any') &&
+    adminIconSizes.includes('512x512:maskable'))
+for (const icon of adminManifest.icons ?? []) {
+  check(`admin icon file exists ${icon.src}`, existsSync(join(root, 'public', icon.src)))
+  check(`admin icon distinct from user icon ${icon.src}`,
+    !(manifest.icons ?? []).some((u: { src: string }) => u.src === icon.src))
+}
+check('index swaps manifest for /nkadmin during head parsing',
+  indexHtml.includes("window.location.pathname === '/nkadmin'") &&
+    indexHtml.includes('/manifest-admin.webmanifest') &&
+    indexHtml.indexOf('/manifest-admin.webmanifest') < indexHtml.indexOf('/src/main.tsx'))
+check('install service maps path to manifest + app name',
+  installApp.includes('manifestHrefForPath') &&
+    installApp.includes('NS Trader Admin') &&
+    installApp.includes('applyAppManifest'))
+check('main + App apply manifest for current panel',
+  main.includes('applyAppManifest(window.location.pathname)') &&
+    read('src/App.tsx').includes("applyAppManifest(page === 'admin' ? ADMIN_PATH : '/')"))
+check('admin install button labelled NS Trader Admin',
+  admin.includes('appName="NS Trader Admin"'))
 
 if (failures > 0) {
   console.log(`${failures} failure(s)`)

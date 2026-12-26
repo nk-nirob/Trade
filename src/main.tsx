@@ -3,7 +3,14 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { startServerClockSync } from './services/serverClock'
-import { captureInstallPromptEarly } from './services/installApp'
+import {
+  applyAppManifest,
+  captureInstallPromptEarly,
+} from './services/installApp'
+
+// User panel installs as "NS Trader", Admin Panel (/nkadmin) as the
+// separate "NS Trader Admin" app (NIrob, 2026-12-26).
+applyAppManifest(window.location.pathname)
 
 // Adopt Chrome's install offer immediately (also captured inline in
 // index.html), so Install/download starts the install dialog.

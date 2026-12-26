@@ -18,8 +18,11 @@ import {
  */
 export default function InstallAppButton({
   className = 'flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/5',
+  appName = 'NS Trader',
 }: {
   className?: string
+  /** Which separate app this panel installs (user vs Admin). */
+  appName?: string
 }) {
   const [installPrompt, setInstallPrompt] = useState(false)
   const [installed, setInstalled] = useState(isInstalledAppDisplay)
@@ -71,7 +74,7 @@ export default function InstallAppButton({
         <span className="absolute top-full right-0 z-[95] mt-2 block w-64 rounded-2xl border border-ink-600 bg-ink-900 p-3 shadow-2xl">
           <span className="flex items-start justify-between gap-2">
             <span className="text-sm font-bold text-white">
-              Install the NS Trader app
+              Install the {appName} app
             </span>
             <button
               type="button"

@@ -11,6 +11,41 @@
 export const INSTALL_BANNER_DISMISS_KEY =
   'ns-trader-install-banner-dismissed-session'
 
+/**
+ * Two separate installable apps (NIrob, 2026-12-26): downloading
+ * from the user panel installs "NS Trader" (opens the user panel);
+ * downloading from the Admin Panel installs "NS Trader Admin"
+ * (opens /nkadmin directly). Distinct manifest id/scope/start_url
+ * and an ADMIN-badged icon, so both apps sit side by side on the
+ * home screen. index.html swaps the manifest during head parsing;
+ * this keeps it correct on in-app navigation too.
+ */
+export const USER_MANIFEST_HREF = '/manifest.webmanifest'
+export const ADMIN_MANIFEST_HREF = '/manifest-admin.webmanifest'
+export const ADMIN_APP_PATH = '/nkadmin'
+
+export function manifestHrefForPath(pathname: string): string {
+  return pathname === ADMIN_APP_PATH
+    ? ADMIN_MANIFEST_HREF
+    : USER_MANIFEST_HREF
+}
+
+export function appNameForPath(pathname: string): string {
+  return pathname === ADMIN_APP_PATH ? 'NS Trader Admin' : 'NS Trader'
+}
+
+/** Point the page's manifest + iOS app title at the right app. */
+export function applyAppManifest(pathname: string): void {
+  if (typeof document === 'undefined') return
+  const link = document.getElementById('app-manifest')
+  const href = manifestHrefForPath(pathname)
+  if (link && link.getAttribute('href') !== href) {
+    link.setAttribute('href', href)
+  }
+  const appleTitle = document.getElementById('apple-app-title')
+  if (appleTitle) appleTitle.setAttribute('content', appNameForPath(pathname))
+}
+
 export function shouldShowInstallBanner(input: {
   /** Email-registered account (guests are not asked by the banner). */
   isRegistered: boolean

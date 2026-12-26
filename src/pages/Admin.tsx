@@ -963,7 +963,7 @@ export default function Admin({
             {/* Install beside the bell, like the user panel: always
                 visible on the web, hidden inside the installed app;
                 pressing it starts Chrome's install immediately. */}
-            <InstallAppButton className="flex items-center justify-center rounded-xl border border-ink-600 p-2.5 text-slate-200 hover:bg-ink-800" />
+            <InstallAppButton appName="NS Trader Admin" className="flex items-center justify-center rounded-xl border border-ink-600 p-2.5 text-slate-200 hover:bg-ink-800" />
             <button
               type="button"
               aria-label={
@@ -1100,10 +1100,10 @@ export default function Admin({
             <div className="mb-6 rounded-2xl border border-ink-600 bg-ink-900 px-4 py-4 sm:px-5">
               <p className="flex items-center gap-2 text-sm font-bold text-white">
                 <Download className="h-5 w-5 text-accent" />
-                Install the NS Trader app for notifications
+                Install the NS Trader Admin app for notifications
               </p>
               <p className="mt-1 text-sm text-slate-400">
-                Install NS Trader as an app on this phone and allow
+                Install NS Trader Admin as a separate app on this phone and allow
                 notifications inside the app — admin alerts (deposit,
                 withdraw, support, security) are set up for the app.
                 In a plain web tab, notifications arrive while the tab

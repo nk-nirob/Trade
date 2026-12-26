@@ -3,6 +3,7 @@ import Home from './pages/Home'
 import InstallAppBanner from './components/InstallAppBanner'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { captureReferralFromUrl } from './services/affiliate'
+import { applyAppManifest } from './services/installApp'
 import type { OtcPair } from './types'
 
 export type Page = 'home' | 'trade' | 'signin' | 'signup' | 'admin'
@@ -134,6 +135,9 @@ function AppContent() {
     } else if (page !== 'admin' && path === ADMIN_PATH) {
       window.history.replaceState(null, '', '/')
     }
+    // Install identity follows the panel: Admin installs the
+    // separate "NS Trader Admin" app, everywhere else "NS Trader".
+    applyAppManifest(page === 'admin' ? ADMIN_PATH : '/')
   }, [page])
 
   /**

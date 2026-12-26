@@ -3,12 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link id="app-manifest" rel="manifest" href="/manifest.webmanifest" />
+    <script>
+      // Two separate installable apps (NIrob, 2026-12-26): the user
+      // panel installs as "NS Trader", the Admin Panel (/nkadmin)
+      // installs as "NS Trader Admin" — separate name, icon and
+      // start page on the home screen. Swap the manifest during
+      // head parsing, before Chrome reads it for the install offer.
+      if (window.location.pathname === '/nkadmin') {
+        document.getElementById('app-manifest').href =
+          '/manifest-admin.webmanifest'
+      }
+    </script>
     <meta name="theme-color" content="#050812" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="NS Trader" />
+    <meta id="apple-app-title" name="apple-mobile-web-app-title" content="NS Trader" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>NS Trader — Crypto Trading Platform</title>
