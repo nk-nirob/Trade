@@ -243,4 +243,12 @@ export interface UserProfile {
    * referrer earns on this user's Real turnover. $0 when absent.
    */
   totalDepositsUsd?: number
+  /**
+   * Account ban (2026-12-26): set only by an admin from the Admin
+   * Panel. A banned account cannot trade, deposit or withdraw until
+   * an admin unbans it. Absent/false = not banned.
+   */
+  banned?: boolean
+  bannedAtMs?: number
+  banReason?: string
 }

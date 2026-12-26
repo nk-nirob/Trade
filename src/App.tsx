@@ -67,14 +67,23 @@ function AppContent() {
     // entry bundle a low-end phone parses first.
     let cancelled = false
     let stop: (() => void) | null = null
+    let stopDevices: (() => void) | null = null
     void import('./services/presence').then((m) => {
       if (cancelled) return
       m.startPresence(user.uid)
       stop = m.stopPresence
     })
+    // Device session registry (multiple-login detection): register
+    // this device + heartbeat for the signed-in account.
+    void import('./services/deviceSessions').then((m) => {
+      if (cancelled) return
+      m.startDeviceSession(user.uid)
+      stopDevices = m.stopDeviceSession
+    })
     return () => {
       cancelled = true
       stop?.()
+      stopDevices?.()
     }
   }, [user])
 

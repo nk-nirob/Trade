@@ -86,6 +86,11 @@ import PairBadges from '../components/PairBadges'
 import { serverNowMs, subscribeServerClock } from '../services/serverClock'
 import { deviceCapability } from '../services/deviceCapability'
 import {
+  countActiveDevices,
+  isMultipleLogin,
+  subscribeOwnDevices,
+} from '../services/deviceSessions'
+import {
   AccountModal,
   AccountModeTag,
   AddMarketModal,
@@ -172,7 +177,6 @@ import {
   shouldSnapPrice,
 } from '../services/priceSmoothing'
 import {
-  formatCandleCloseTime,
   formatDhakaDate,
   formatLocalChartTime,
   formatLocalExpiry,
@@ -372,12 +376,13 @@ function pushCandle(
 }
 
 /**
- * Minimum candle-close chip width in px ("Candle closes 00:59" + clock
- * icon), used to clamp the chip inside the chart so it never slides
- * under the price axis or out of the container. Longer countdowns
- * (12h/1d candles) pass a wider estimate to the position helper.
+ * Minimum candle-close chip width in px (small "00:59" countdown +
+ * clock icon, NIrob 2026-12-26), used to clamp the chip inside the
+ * chart so it never slides under the price axis or out of the
+ * container. Longer countdowns (12h/1d candles) pass a wider
+ * estimate to the position helper.
  */
-const CANDLE_CLOSE_CHIP_WIDTH_PX = 152
+const CANDLE_CLOSE_CHIP_WIDTH_PX = 64
 
 /**
  * Candle-close chip position — pinned beside the live (newest) candle,
@@ -769,6 +774,7 @@ export default function Trade({
     setEngine(new TradeEngine(user.uid, persistence))
   }, [user, persistence])
   const [snapshot, setSnapshot] = useState<TradeSnapshot | null>(null)
+  const [activeDeviceCount, setActiveDeviceCount] = useState(0)
   /** Active market tabs — add with +, remove with the X on any tab, any time. */
   const [activePairs, setActivePairs] = useState<OtcPair[]>(() => {
     const saved = engine.getActivePairSymbols()
@@ -1383,11 +1389,35 @@ export default function Trade({
       engine.load()
       void refresh()
     })
+    // Live cross-device sync: balance/trades from any other device
+    // (or an admin adjustment) arrive here and are adopted at once,
+    // so PC, phone and tablet always show the same balance.
+    const unsubscribe = persistence.subscribeAccount(user.uid, (remote) => {
+      if (cancelled) return
+      if (engine.applyRemoteAccount(remote)) void refresh()
+    })
     return () => {
       cancelled = true
+      unsubscribe()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, persistence, user])
+
+  // Banned accounts cannot trade; profile subscription keeps this live.
+  useEffect(() => {
+    engine.setBanned(profile?.banned === true)
+  }, [engine, profile])
+
+  // Multiple-login warning: count this account's active devices.
+  useEffect(() => {
+    if (!user || isLocalGuest) {
+      setActiveDeviceCount(0)
+      return
+    }
+    return subscribeOwnDevices(user.uid, (sessions) =>
+      setActiveDeviceCount(countActiveDevices(sessions, serverNowMs())),
+    )
+  }, [user, isLocalGuest])
 
   // Adopt the admin's real-balance grant into the engine: when the
   // profile's `realBalanceUsd` changes (admin granted dollars from
@@ -1627,7 +1657,14 @@ export default function Trade({
     // live candle runs immediately on entry; the deep history
     // backfills during idle time below and is prepended.
     const capability = deviceCapability()
-    const initialCount = Math.min(SEED_CANDLES, capability.initialCandles)
+    // Knot budget: a 1d candle spans 17280 knots (range + run-control
+    // planning), so cap the synchronous initial window by work, not
+    // just candle count — the rest backfills during idle as before.
+    const initialCount = Math.min(
+      SEED_CANDLES,
+      capability.initialCandles,
+      Math.max(48, Math.floor(120000 / (timeframeSeconds / 5))),
+    )
     const adjusted =
       hasAppliedEvents(marketEventsForChart) || activeUploadedChart(pair.symbol) !== null
     const candles = (
@@ -3238,12 +3275,13 @@ export default function Trade({
   // The chip is a plain HTML overlay on top of the chart container, so
   // it stays visible while the user pans left/right through history.
   // The close is the next Asia/Dhaka-clock boundary for the selected
-  // timeframe — the identical bucket Admin candle control targets,
-  // labelled with the identical formatter, so both screens always
-  // show the same closing time for the same timeframe.
+  // timeframe — the identical bucket Admin candle control targets.
+  // NIrob (2026-12-26): the user chart chip is a SMALL countdown only
+  // (mm:ss, like his 2nd screenshot), not the big "Candle closes at
+  // HH:MM:SS" text. Admin Panel keeps the full closing-time display.
   const candleCloseAtMs = nextLocalBoundaryMs(now, timeframeSeconds)
   const candleCloseRemainingMs = candleCloseAtMs - now
-  const candleCloseChipLabel = `Candle closes at ${formatCandleCloseTime(candleCloseAtMs, now)} · ${formatCountdown(candleCloseRemainingMs)}`
+  const candleCloseChipLabel = formatCountdown(candleCloseRemainingMs)
 
   /**
    * Keep the amount inside the selected pair's limits when the pair
@@ -3354,6 +3392,10 @@ export default function Trade({
     // Real mode with no dollars: no trade, ever — Buy/Sell are
     // disabled while blocked, and this guard covers any other path
     // in (the engine throws the same message as a backstop).
+    if (profile?.banned === true) {
+      setError('Your account is banned. Trading is disabled. Contact support.')
+      return
+    }
     if (accountMode === 'real' && realBalance < minTradeUsd) {
       setError(realBlockedMessage(realBalance))
       return
@@ -3412,7 +3454,13 @@ export default function Trade({
    * Buy/Sell stay disabled until an admin grants real dollars.
    */
   const realBlocked = accountMode === 'real' && pair !== null && realBalance < minTradeUsd
-  const realBlockedMessageText = realBlocked ? realBlockedMessage(realBalance) : null
+  const accountBanned = profile?.banned === true
+  const multipleLogin = isMultipleLogin(activeDeviceCount)
+  const realBlockedMessageText = accountBanned
+    ? 'Your account is banned. Trading, deposit and withdraw are disabled. Contact support.'
+    : realBlocked
+      ? realBlockedMessage(realBalance)
+      : null
   const openPositions = snapshot?.openPositions ?? []
   const history = snapshot?.history ?? []
   /**
@@ -4319,7 +4367,7 @@ export default function Trade({
           />
           {renderDrawingOverlay(true, mobileDrawingShapes)}
           {renderObjectLegend(true)}
-          {/* Candle countdown — "Candle closes mm:ss", pinned beside
+          {/* Candle countdown — small mm:ss pill, pinned beside
               the live candle on the current-price line (see
               `candleCloseChipPosition`). When the live candle is
               panned off-screen it stays on the same price line at the
@@ -4333,7 +4381,7 @@ export default function Trade({
                 top: mobileChipPos.top,
                 transform: 'translateY(-50%)',
               }}
-              aria-label={`${candleCloseChipLabel} Dhaka time`}
+              aria-label={`Candle closes in ${candleCloseChipLabel}`}
             >
               <Clock className="h-3 w-3" /> {candleCloseChipLabel}
             </span>
@@ -4745,6 +4793,12 @@ export default function Trade({
               slot as other trade errors, so it appears in both the
               phone and the desktop panel); Buy/Sell stay disabled
               below while it is shown. */}
+          {multipleLogin && (
+            <p role="alert" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs font-medium text-amber-300">
+              Multiple login detected: this account is active on {activeDeviceCount} devices
+              (limit 4).
+            </p>
+          )}
           {(realBlockedMessageText ?? error) && (
             <p role="alert" className="mt-2 rounded-lg border border-down/40 bg-down/10 px-3 py-2 text-xs font-medium text-down">
               {realBlockedMessageText ?? error}
@@ -4755,7 +4809,7 @@ export default function Trade({
           <div className="mt-2 grid grid-cols-2 gap-2">
             <button
               type="button"
-              disabled={realBlocked}
+              disabled={realBlocked || accountBanned}
               onClick={() => void placeTrade('UP')}
               className="flex items-center justify-center gap-1 rounded-lg bg-up px-3 py-1.5 text-xs font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -4763,7 +4817,7 @@ export default function Trade({
             </button>
             <button
               type="button"
-              disabled={realBlocked}
+              disabled={realBlocked || accountBanned}
               onClick={() => void placeTrade('DOWN')}
               className="flex items-center justify-center gap-1 rounded-lg bg-down px-3 py-1.5 text-xs font-bold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -5082,7 +5136,7 @@ export default function Trade({
                     </div>
                   )}
                 </div>
-                {/* Candle countdown — "Candle closes mm:ss", pinned
+                {/* Candle countdown — small mm:ss pill, pinned
                     beside the live candle on the current-price line
                     (see `candleCloseChipPosition`), not in the
                     top-right corner. Panned off-screen it stays on
@@ -5095,7 +5149,7 @@ export default function Trade({
                       top: desktopChipPos.top,
                       transform: 'translateY(-50%)',
                     }}
-                    aria-label={`${candleCloseChipLabel} Dhaka time`}
+                    aria-label={`Candle closes in ${candleCloseChipLabel}`}
                   >
                     <Clock className="h-3 w-3" /> {candleCloseChipLabel}
                   </span>
@@ -5465,6 +5519,12 @@ export default function Trade({
                 slot as other trade errors, so it appears in both the
                 desktop and the phone panel); Buy/Sell stay disabled
                 below while it is shown. */}
+            {multipleLogin && (
+              <p role="alert" className="mt-4 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2.5 text-sm font-medium text-amber-300">
+                Multiple login detected: this account is active on {activeDeviceCount} devices
+                (limit 4).
+              </p>
+            )}
             {(realBlockedMessageText ?? error) && (
               <p role="alert" className="mt-4 rounded-lg border border-down/40 bg-down/10 px-3 py-2.5 text-sm font-medium text-down">
                 {realBlockedMessageText ?? error}
@@ -5474,7 +5534,7 @@ export default function Trade({
             <div className="mt-4 grid grid-cols-2 gap-3">
               <button
                 type="button"
-                disabled={realBlocked}
+                disabled={realBlocked || accountBanned}
                 onClick={() => void placeTrade('UP')}
                 className="flex items-center justify-center gap-2 rounded-xl bg-up px-4 py-3 text-base font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -5482,7 +5542,7 @@ export default function Trade({
               </button>
               <button
                 type="button"
-                disabled={realBlocked}
+                disabled={realBlocked || accountBanned}
                 onClick={() => void placeTrade('DOWN')}
                 className="flex items-center justify-center gap-2 rounded-xl bg-down px-4 py-3 text-base font-bold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -5682,7 +5742,8 @@ export default function Trade({
           uid={user?.uid ?? ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
           email={profile?.email || user?.email || ''}
-          canWithdraw={!isLocalGuest && !isAnonymous}
+          canWithdraw={!isLocalGuest && !isAnonymous && !accountBanned}
+          banned={accountBanned}
           authResolved={authResolved}
           realBalanceUsd={realBalance}
           onClose={() => setPanel(null)}
@@ -5757,7 +5818,8 @@ export default function Trade({
           uid={user?.uid ?? ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
           email={profile?.email || user?.email || ''}
-          canDeposit={!isLocalGuest && !isAnonymous}
+          canDeposit={!isLocalGuest && !isAnonymous && !accountBanned}
+          banned={accountBanned}
           authResolved={authResolved}
           onClose={() => setShowDepositModal(false)}
           onGoSignIn={() => {

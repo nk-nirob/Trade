@@ -165,6 +165,9 @@ export async function createWithdrawRequest(
   const { db } = getFirebase()
   const profileSnap = await getDoc(doc(db, 'users', user.uid))
   if (!profileSnap.exists()) throw new Error('Account profile not found.')
+  if (profileSnap.data().banned === true) {
+    throw new Error('Your account is banned. Withdraw is disabled. Contact support.')
+  }
   const stored = profileSnap.data().realBalanceUsd
   const liveBalanceUsd =
     typeof stored === 'number' && Number.isFinite(stored) ? stored : 0

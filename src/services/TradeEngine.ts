@@ -61,6 +61,12 @@ import { OTC_PAIRS } from './otcPairs'
 import { findLatestMarket } from './marketControl'
 import { formatUsd } from '../lib/format'
 import { serverNowMs } from './serverClock'
+import {
+  accountSyncVersion,
+  getOrCreateDeviceId,
+  mergeConcurrentAccounts,
+  shouldAdoptRemoteAccount,
+} from './accountSync'
 
 /** Bounds for the demo-balance editor ($0–$100,000). */
 export const DEMO_BALANCE_MIN_USD = 0
@@ -159,6 +165,13 @@ export class TradeEngine {
   private startingBalanceUsd: number
   private activePairSymbols: string[] | null = null
   private listeners = new Set<() => void>()
+  /** Cross-device sync version of the state this engine holds. */
+  private syncVersion = 0
+  /** Last server sync version this device adopted (edit base). */
+  private baseSyncVersion = 0
+  private readonly syncWriterId = getOrCreateDeviceId()
+  /** Banned accounts cannot place trades (admin ban, 2026-12-26). */
+  private banned = false
 
   constructor(
     userId: string,
@@ -203,6 +216,8 @@ export class TradeEngine {
       )
     }
     this.activePairSymbols = saved.activePairSymbols ?? null
+    this.syncVersion = accountSyncVersion(saved)
+    this.baseSyncVersion = this.syncVersion
     this.trading.restore({ positions: saved.positions, history: saved.history })
     /**
      * One-time $10,000 seeding for pre-existing $0 demo accounts
@@ -228,9 +243,9 @@ export class TradeEngine {
     }
   }
 
-  private persist(): void {
+  private buildAccount(syncVersion: number): PersistedAccount {
     const { positions, history } = this.trading.snapshot()
-    const account: PersistedAccount = {
+    return {
       version: 1,
       userId: this.userId,
       balanceUsd: this.demoBalanceUsd,
@@ -242,8 +257,84 @@ export class TradeEngine {
       activePairSymbols: this.activePairSymbols ?? undefined,
       startingBalanceUsd: this.startingBalanceUsd,
       updatedAt: serverNowMs(),
+      syncVersion,
+      baseSyncVersion: this.baseSyncVersion,
+      syncWriterId: this.syncWriterId,
     }
-    this.persistence.saveAccount(account)
+  }
+
+  private persist(): void {
+    this.syncVersion += 1
+    this.persistence.saveAccount(this.buildAccount(this.syncVersion))
+  }
+
+  /** Current cross-device sync version (tests/diagnostics). */
+  getSyncVersion(): number {
+    return this.syncVersion
+  }
+
+  /** Mark the account banned/unbanned (profile live subscription). */
+  setBanned(banned: boolean): void {
+    this.banned = banned
+  }
+
+  isBanned(): boolean {
+    return this.banned
+  }
+
+  /**
+   * Adopt a newer server account state (another device traded,
+   * settled, deposited or an admin adjusted the balance): every
+   * device converges on the same balance/positions/history without
+   * a refresh. When this device also has unsynced edits, they are
+   * merged into the remote state and persisted back so no trade is
+   * lost. Returns true when state changed.
+   */
+  applyRemoteAccount(remote: PersistedAccount): boolean {
+    if (remote.userId !== this.userId) return false
+    if (!shouldAdoptRemoteAccount(remote, this.syncVersion, this.syncWriterId)) {
+      // Still advance the edit base when the server confirms our
+      // own latest version, so the next save is not a false conflict.
+      if (accountSyncVersion(remote) >= this.syncVersion) {
+        this.baseSyncVersion = Math.max(this.baseSyncVersion, accountSyncVersion(remote))
+      }
+      return false
+    }
+    const hasUnsyncedEdits = this.syncVersion > this.baseSyncVersion
+    const next = hasUnsyncedEdits
+      ? mergeConcurrentAccounts(remote, this.buildAccount(this.syncVersion), serverNowMs())
+      : remote
+    this.demoBalanceUsd = Number.isFinite(next.demoBalanceUsd)
+      ? (next.demoBalanceUsd as number)
+      : next.balanceUsd
+    this.realBalanceUsd =
+      typeof next.realBalanceUsd === 'number' && Number.isFinite(next.realBalanceUsd)
+        ? Math.max(0, next.realBalanceUsd)
+        : 0
+    this.lastAdoptedProfileRealBalanceUsd = next.profileRealBalanceUsd
+    if (
+      typeof next.startingBalanceUsd === 'number' &&
+      Number.isFinite(next.startingBalanceUsd)
+    ) {
+      this.startingBalanceUsd = next.startingBalanceUsd
+    }
+    this.activePairSymbols = next.activePairSymbols ?? this.activePairSymbols
+    this.trading.restore({ positions: next.positions, history: next.history })
+    this.syncVersion = accountSyncVersion(next)
+    this.baseSyncVersion = this.syncVersion
+    if (hasUnsyncedEdits) {
+      // Persist the merged state so the other devices adopt it too.
+      this.syncVersion += 1
+      this.persistence.saveAccount({
+        ...next,
+        syncVersion: this.syncVersion,
+        baseSyncVersion: this.baseSyncVersion,
+        syncWriterId: this.syncWriterId,
+        updatedAt: serverNowMs(),
+      })
+    }
+    this.emit()
+    return true
   }
 
   private emit(): void {
@@ -352,6 +443,9 @@ export class TradeEngine {
    * balance only.
    */
   async placeTrade(input: PlaceTradeInput): Promise<Position> {
+    if (this.banned) {
+      throw new Error('Your account is banned. Trading is disabled. Contact support.')
+    }
     const mode = input.accountMode ?? 'demo'
     if (mode === 'real') {
       const pair = findLatestMarket(input.symbol) ?? OTC_PAIRS.find((p) => p.symbol === input.symbol)

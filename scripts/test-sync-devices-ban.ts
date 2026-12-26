@@ -1,0 +1,303 @@
+/**
+ * Tests for the 2026-12-26 batch: bot signal feed, fewer same-colour
+ * candles (bounds live in test-deterministic-price), cross-device
+ * balance sync, device registry / multiple login, account ban.
+ * Run: npm run test:sync-devices-ban
+ */
+import { readFileSync } from 'node:fs'
+import {
+  appendBotSignals,
+  signalSlotAt,
+  SIGNAL_TIMEFRAMES_SECONDS,
+  type BotSignal,
+  type SignalSlot,
+} from '../src/services/botSignalFeed.ts'
+import {
+  mergeConcurrentAccounts,
+  shouldAdoptRemoteAccount,
+} from '../src/services/accountSync.ts'
+import {
+  countActiveDevices,
+  detectDeviceType,
+  deviceLabel,
+  isMultipleLogin,
+  MAX_ACTIVE_DEVICES,
+  type DeviceSession,
+} from '../src/services/deviceSessionRules.ts'
+import { TradeEngine } from '../src/services/TradeEngine.ts'
+import type { AccountPersistence, PersistedAccount } from '../src/services/persistence.ts'
+
+let failures = 0
+function assert(condition: boolean, message: string): void {
+  if (condition) console.log(`ok   - ${message}`)
+  else {
+    console.error(`FAIL - ${message}`)
+    failures++
+  }
+}
+const approx = (a: number, b: number) => Math.abs(a - b) < 0.001
+
+async function main(): Promise<void> {
+// ------------------------------------------- one-signal bot rotation
+{
+  const marketIds = ['usd-bdt', 'eur-usd', 'nkb']
+  const dayStart = Date.UTC(2026, 11, 25, 18, 0) // Dhaka midnight 2026-12-26
+  const slots: SignalSlot[] = []
+  let t = dayStart
+  while (t < dayStart + 12 * 3600_000) {
+    const slot = signalSlotAt(marketIds, t)
+    if (!slot) break
+    slots.push(slot)
+    t = slot.expiryMs
+  }
+  assert(slots.length > 50, `bot rotation produces signals all day (${slots.length} in 12h)`)
+  assert(
+    slots.every((s) => (SIGNAL_TIMEFRAMES_SECONDS as readonly number[]).includes(s.timeframeSeconds)),
+    'signal timeframe always 1m-15m set',
+  )
+  assert(
+    slots.every((s) => s.expiryMs - s.startMs === s.timeframeSeconds * 1000),
+    'signal duration equals its timeframe (min 1m, max 15m)',
+  )
+  assert(
+    slots.every((s, i) => i === 0 || s.marketId !== slots[i - 1].marketId),
+    'next signal is always a different market',
+  )
+  assert(
+    slots.every((s, i) => i === 0 || s.startMs === slots[i - 1].expiryMs),
+    'one signal at a time: next starts exactly when previous expires',
+  )
+  assert(
+    new Set(slots.map((s) => s.marketId)).size === 3,
+    'rotation covers every market',
+  )
+  assert(
+    new Set(slots.map((s) => s.timeframeSeconds)).size >= 3,
+    'rotation uses varied timeframes',
+  )
+  const probe = dayStart + 3 * 3600_000 + 123_000
+  const a = signalSlotAt(marketIds, probe)
+  const b = signalSlotAt([...marketIds].reverse(), probe)
+  assert(
+    a !== null && b !== null && a.id === b.id,
+    'same time = same signal for every user (deterministic)',
+  )
+  assert(
+    a !== null && a.startMs <= probe && probe < a.expiryMs,
+    'active slot contains now, entry in past, expiry in future',
+  )
+  assert(signalSlotAt([], probe) === null, 'no markets = no signal')
+  const mk = (id: string): BotSignal => ({
+    id, botName: 'Auto Signal Bot 1', generatedAtMs: 1, entryMs: 1,
+    marketId: 'nkb', symbol: 'NKB', timeframeSeconds: 60,
+    direction: 'UP', source: 'trend', strength: 60, expiryMs: 61000,
+  })
+  const history = appendBotSignals([mk('a'), mk('b')], [mk('c')], 2)
+  assert(history.length === 2 && history[0].id === 'c', 'signal history newest-first and capped')
+  assert(appendBotSignals(history, [mk('c')]).filter((s) => s.id === 'c').length === 1, 'signal history dedupes by id')
+}
+
+// ------------------------------------------------- cross-device merge
+function account(partial: Partial<PersistedAccount>): PersistedAccount {
+  return {
+    version: 1,
+    userId: 'u1',
+    balanceUsd: 10000,
+    demoBalanceUsd: 10000,
+    realBalanceUsd: 100,
+    profileRealBalanceUsd: 100,
+    positions: [],
+    history: [],
+    startingBalanceUsd: 10000,
+    updatedAt: 1000,
+    syncVersion: 10,
+    baseSyncVersion: 10,
+    syncWriterId: 'pc',
+    ...partial,
+  }
+}
+function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
+  return {
+    id, userId: 'u1', symbol: 'NKB', direction: 'UP' as const,
+    entryPriceUsd: 100, amountUsd, status: 'OPEN' as const,
+    createdAt: 2000, accountMode: mode,
+  }
+}
+{
+  // PC and phone both trade from the same base version.
+  const server = account({
+    demoBalanceUsd: 9900, balanceUsd: 9900,
+    positions: [pos('pc-trade', 100)], syncVersion: 11, syncWriterId: 'pc',
+  })
+  const phone = account({
+    demoBalanceUsd: 9950, balanceUsd: 9950,
+    positions: [pos('phone-trade', 50)], syncVersion: 11,
+    baseSyncVersion: 10, syncWriterId: 'phone',
+  })
+  const merged = mergeConcurrentAccounts(server, phone, 3000)
+  assert(merged.positions.length === 2, 'concurrent trades from two devices both survive')
+  assert(approx(merged.demoBalanceUsd ?? 0, 9850), `merged demo balance deducts both stakes (${merged.demoBalanceUsd})`)
+  assert((merged.syncVersion ?? 0) > 11, 'merged state is a newer version both devices adopt')
+
+  // Deposit adopted on both devices must credit once, not twice.
+  const serverDeposit = account({
+    realBalanceUsd: 150, profileRealBalanceUsd: 150, syncVersion: 11,
+  })
+  const phoneDeposit = account({
+    realBalanceUsd: 150, profileRealBalanceUsd: 150,
+    syncVersion: 11, baseSyncVersion: 10, syncWriterId: 'phone',
+  })
+  const mergedDeposit = mergeConcurrentAccounts(serverDeposit, phoneDeposit, 3000)
+  assert(approx(mergedDeposit.realBalanceUsd ?? 0, 150), 'same deposit adopted on two devices credits once')
+
+  // Deposit adopted only on the incoming device is added once.
+  const mergedGrant = mergeConcurrentAccounts(
+    account({ syncVersion: 11 }),
+    account({
+      realBalanceUsd: 150, profileRealBalanceUsd: 150,
+      syncVersion: 11, baseSyncVersion: 10, syncWriterId: 'phone',
+    }),
+    3000,
+  )
+  assert(approx(mergedGrant.realBalanceUsd ?? 0, 150), 'grant adopted on one device reaches the merged balance')
+
+  // Settlement on phone for a trade the server still holds open.
+  const settled = mergeConcurrentAccounts(
+    account({
+      demoBalanceUsd: 9900, balanceUsd: 9900,
+      positions: [pos('t1', 100)], syncVersion: 11,
+    }),
+    account({
+      demoBalanceUsd: 10090, balanceUsd: 10090,
+      history: [{
+        id: 't1', userId: 'u1', symbol: 'NKB', side: 'BUY' as const,
+        direction: 'UP' as const, amountUsd: 100, priceUsd: 100,
+        status: 'CLOSED' as const, pnlUsd: 90, createdAt: 2000,
+        accountMode: 'demo' as const,
+      }],
+      syncVersion: 11, baseSyncVersion: 10, syncWriterId: 'phone',
+    }),
+    3000,
+  )
+  assert(settled.positions.length === 0 && settled.history.length === 1, 'settled trade closes in the merge')
+  assert(approx(settled.demoBalanceUsd ?? 0, 10090), 'settlement credit applied exactly once')
+
+  assert(shouldAdoptRemoteAccount(account({ syncVersion: 12 }), 11, 'pc'), 'newer remote version is adopted')
+  assert(!shouldAdoptRemoteAccount(account({ syncVersion: 11, syncWriterId: 'pc' }), 11, 'pc'), 'own echo is not re-adopted')
+  assert(shouldAdoptRemoteAccount(account({ syncVersion: 11, syncWriterId: 'phone' }), 11, 'pc'), 'same-version merged state from another device is adopted')
+  assert(!shouldAdoptRemoteAccount(account({ syncVersion: 9 }), 11, 'pc'), 'stale remote never overwrites newer local state')
+}
+
+// ------------------------------------------------------- engine sync
+{
+  class MemoryPersistence implements AccountPersistence {
+    saved: PersistedAccount | null = null
+    loadAccount(): PersistedAccount | null { return this.saved }
+    saveAccount(a: PersistedAccount): void { this.saved = a }
+    clearAccount(): void { this.saved = null }
+  }
+  const pcPersistence = new MemoryPersistence()
+  pcPersistence.saved = account({ syncWriterId: 'pc' })
+  const pc = new TradeEngine('u1', pcPersistence)
+  const phonePersistence = new MemoryPersistence()
+  phonePersistence.saved = account({ syncWriterId: 'phone' })
+  const phone = new TradeEngine('u1', phonePersistence)
+
+  await pc.placeTrade({
+    symbol: 'NKB', direction: 'UP', amountUsd: 100,
+    entryPriceUsd: 100, durationSeconds: 60, payoutPercent: 90,
+  })
+  await phone.placeTrade({
+    symbol: 'NKB', direction: 'DOWN', amountUsd: 50,
+    entryPriceUsd: 100, durationSeconds: 60, payoutPercent: 90,
+  })
+  // Server took the PC write first; the phone write merges into it.
+  const merged = mergeConcurrentAccounts(
+    pcPersistence.saved as PersistedAccount,
+    phonePersistence.saved as PersistedAccount,
+    Date.now(),
+  )
+  assert(pc.applyRemoteAccount(merged), 'PC adopts merged state')
+  assert(phone.applyRemoteAccount(merged), 'phone adopts merged state')
+  assert(
+    approx(pc.getDemoBalance(), phone.getDemoBalance()) &&
+      approx(pc.getDemoBalance(), 9850),
+    `both devices show the same balance (${pc.getDemoBalance()} / ${phone.getDemoBalance()})`,
+  )
+  const pcSnap = await pc.getSnapshot()
+  const phoneSnap = await phone.getSnapshot()
+  assert(
+    pcSnap.openPositions.length === 2 && phoneSnap.openPositions.length === 2,
+    `both devices show both open trades (pc=${pcSnap.openPositions.map((p) => p.id).join(',')} phone=${phoneSnap.openPositions.map((p) => p.id).join(',')} merged=${merged.positions.map((p) => p.id).join(',')})`,
+  )
+
+  // Banned engine cannot trade.
+  pc.setBanned(true)
+  let bannedThrew = false
+  try {
+    await pc.placeTrade({
+      symbol: 'NKB', direction: 'UP', amountUsd: 10,
+      entryPriceUsd: 100, durationSeconds: 60, payoutPercent: 90,
+    })
+  } catch {
+    bannedThrew = true
+  }
+  assert(bannedThrew && pc.isBanned(), 'banned account cannot place a trade')
+  pc.setBanned(false)
+  assert(!pc.isBanned(), 'unban restores trading flag')
+}
+
+// ------------------------------------------------------ device registry
+{
+  assert(detectDeviceType('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)', 5, 390) === 'phone', 'iPhone detected as phone')
+  assert(detectDeviceType('Mozilla/5.0 (iPad; CPU OS 17_0)', 5, 820) === 'tablet', 'iPad detected as tablet')
+  assert(detectDeviceType('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120', 0, 1920) === 'desktop', 'Windows Chrome detected as desktop')
+  assert(deviceLabel('Mozilla/5.0 (Windows NT 10.0) Chrome/120 Safari/537') === 'Chrome on Windows', 'device label is human readable')
+  const now = 1_000_000
+  const sessions: DeviceSession[] = Array.from({ length: 5 }, (_, i) => ({
+    deviceId: `device-${i}`, deviceType: 'desktop' as const,
+    label: 'Chrome on Windows', firstSeenMs: now - 1000,
+    lastSeenMs: now - 1000, active: true,
+  }))
+  assert(countActiveDevices(sessions, now) === 5, 'active devices counted')
+  assert(MAX_ACTIVE_DEVICES === 4 && isMultipleLogin(5) && !isMultipleLogin(4),
+    'multiple login trips above 4 active devices (5th device)')
+  sessions[4].lastSeenMs = now - 10 * 60_000
+  assert(countActiveDevices(sessions, now) === 4, 'stale heartbeat device is not active')
+}
+
+// ------------------------------------------------------------ wiring
+{
+  const rules = readFileSync('firestore.rules', 'utf8')
+  assert(rules.includes('match /devices/{deviceId}'), 'rules: device registry match exists')
+  assert(rules.includes('validDeviceSession(uid, deviceId)'), 'rules: device session shape validated')
+  assert(rules.includes('validAdminBanUpdate()'), 'rules: admin ban update allowed, owner excluded')
+  assert(rules.includes('function isNotBanned()'), 'rules: banned check helper exists')
+  assert((rules.match(/isNotBanned\(\)/g) ?? []).length >= 3, 'rules: banned blocked from deposit + live trades')
+  assert(rules.includes("profile.get('banned', false) != true"), 'rules: banned blocked from withdraw')
+  assert(rules.includes("'account_ban'") && rules.includes("'account_unban'"), 'rules: ban audit types allowed')
+  assert(rules.includes("'demoBalanceUsd', 'updatedAt', 'syncVersion'"), 'rules: admin balance writes sync fields')
+
+  const panel = readFileSync('src/components/SignalsPanel.tsx', 'utf8')
+  assert(panel.includes('Active auto signal') && panel.includes('signalSlotAt') && panel.includes('Recent signals'),
+    'signals panel shows one active signal + history')
+  const detail = readFileSync('src/components/admin/UserDetailPanel.tsx', 'utf8')
+  assert(detail.includes('Ban account') && detail.includes('Unban account') && detail.includes('Multiple login'),
+    'admin details show devices, multiple login and ban/unban')
+  const trade = readFileSync('src/pages/Trade.tsx', 'utf8')
+  assert(trade.includes('Multiple login detected') && trade.includes('Your account is banned'),
+    'user panel warns on multiple login and banned account')
+  assert(trade.includes('subscribeAccount(user.uid'), 'trade page live-subscribes account state')
+  assert(!trade.includes('Candle closes at ${') && trade.includes('const candleCloseChipLabel = formatCountdown(candleCloseRemainingMs)'), 'user chart chip is small countdown only')
+}
+
+}
+
+void main().then(() => {
+if (failures > 0) {
+  console.error(`\n${failures} test(s) FAILED`)
+  process.exitCode = 1
+} else {
+  console.log('\nAll sync/devices/ban tests passed.')
+}
+})

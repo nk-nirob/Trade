@@ -32,10 +32,11 @@
  * their balance. The seed's `updatedAt` is 0 on purpose: a real server
  * state is always newer and wins on the next hydrate.
  */
-import { doc, getDoc, setDoc } from 'firebase/firestore'
+import { doc, getDoc, onSnapshot, runTransaction, setDoc } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { AccountPersistence, PersistedAccount } from './persistence'
 import { serverNowMs } from './serverClock'
+import { accountSyncVersion, mergeConcurrentAccounts } from './accountSync'
 
 const STATE_DOC_ID = 'state'
 
@@ -59,35 +60,91 @@ function readMirror(userId: string): PersistedAccount | null {
 
 function writeMirror(account: PersistedAccount): void {
   try {
+    // Never let a stale state overwrite a newer mirror (another tab
+    // or a just-adopted server state may already be ahead).
+    const existing = readMirror(account.userId)
+    if (
+      existing &&
+      accountSyncVersion(existing) > accountSyncVersion(account) &&
+      existing.updatedAt >= account.updatedAt
+    ) {
+      return
+    }
     localStorage.setItem(mirrorKey(account.userId), JSON.stringify(account))
   } catch {
     // Storage full / unavailable: the in-memory session keeps working.
   }
 }
 
+function validPersistedAccount(data: unknown, userId: string): PersistedAccount | null {
+  if (!data || typeof data !== 'object') return null
+  const account = data as PersistedAccount
+  if (account.version !== 1 || account.userId !== userId) return null
+  if (!Array.isArray(account.positions) || !Array.isArray(account.history)) return null
+  if (!Number.isFinite(account.balanceUsd)) return null
+  return account
+}
+
+function firestorePayload(account: PersistedAccount): Record<string, unknown> {
+  // Firestore cannot store `undefined`; strip optional fields.
+  const payload: Record<string, unknown> = { ...account }
+  for (const key of Object.keys(payload)) {
+    if (payload[key] === undefined) delete payload[key]
+  }
+  return payload
+}
+
 export class FirestoreAccountPersistence implements AccountPersistence {
+  /** Serialises saves per user so transactions land in order. */
+  private saveQueue: Promise<void> = Promise.resolve()
+
   loadAccount(userId: string): PersistedAccount | null {
     return readMirror(userId)
   }
 
   saveAccount(account: PersistedAccount): void {
     writeMirror(account)
-    // Fire-and-forget Firestore write — a failed sync must never break
-    // trading. The mirror is the source of truth until hydrate() runs.
-    void (async () => {
+    // Transactional server write (2026-12-26 cross-device fix): if
+    // another device saved a newer version than this edit was built
+    // on, merge instead of overwriting — a stale phone can never
+    // clobber the balance/trades from the PC, and vice versa. The
+    // merged state comes back through subscribeAccount and every
+    // device adopts it, so all devices converge on one balance.
+    this.saveQueue = this.saveQueue.then(async () => {
       try {
         const { db } = getFirebase()
-        await setDoc(doc(db, 'users', account.userId, 'demoAccount', STATE_DOC_ID), {
-          ...account,
-          // Firestore cannot store `undefined`; strip optional fields.
-          ...(account.activePairSymbols === undefined
-            ? {}
-            : { activePairSymbols: account.activePairSymbols }),
+        const ref = doc(db, 'users', account.userId, 'demoAccount', STATE_DOC_ID)
+        const written = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref)
+          const server = snap.exists()
+            ? validPersistedAccount(snap.data(), account.userId)
+            : null
+          const baseVersion =
+            typeof account.baseSyncVersion === 'number' ? account.baseSyncVersion : 0
+          if (server && accountSyncVersion(server) > baseVersion) {
+            const merged = mergeConcurrentAccounts(server, account, serverNowMs())
+            tx.set(ref, firestorePayload(merged))
+            return merged
+          }
+          const next: PersistedAccount = {
+            ...account,
+            syncVersion: Math.max(
+              accountSyncVersion(account),
+              accountSyncVersion(server) + 1,
+            ),
+            baseSyncVersion: Math.max(
+              accountSyncVersion(account),
+              accountSyncVersion(server) + 1,
+            ),
+          }
+          tx.set(ref, firestorePayload(next))
+          return next
         })
+        writeMirror(written)
       } catch (err) {
         console.warn('[nk-trader] Firestore account sync failed:', err)
       }
-    })()
+    })
   }
 
   /**
@@ -102,21 +159,57 @@ export class FirestoreAccountPersistence implements AccountPersistence {
   }
 
   /**
+   * Live-subscribe the server account state: trades, settlements,
+   * deposits and balance changes made on ANY device arrive here and
+   * the Trade engine adopts newer versions, so every device shows
+   * the same balance without a refresh.
+   */
+  subscribeAccount(
+    userId: string,
+    onRemote: (account: PersistedAccount) => void,
+  ): () => void {
+    try {
+      const { db } = getFirebase()
+      return onSnapshot(
+        doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID),
+        (snap) => {
+          if (!snap.exists()) return
+          const account = validPersistedAccount(snap.data(), userId)
+          if (!account) return
+          writeMirror(account)
+          onRemote(account)
+        },
+        () => {
+          // Offline/rules: mirror keeps working; next save retries.
+        },
+      )
+    } catch {
+      return () => {}
+    }
+  }
+
+  /**
    * Pull the server state and adopt it when it is newer than the
-   * local mirror. Returns true when the mirror was replaced.
-   * Call once after sign-in, before (re)loading the engine.
+   * local mirror (sync version first, then updatedAt). Returns true
+   * when the mirror was replaced. Call once after sign-in, before
+   * (re)loading the engine.
    */
   async hydrate(userId: string): Promise<boolean> {
     try {
       const { db } = getFirebase()
       const snap = await getDoc(doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID))
       if (!snap.exists()) return false
-      const data = snap.data() as PersistedAccount
-      if (data.version !== 1 || data.userId !== userId) return false
-      if (!Array.isArray(data.positions) || !Array.isArray(data.history)) return false
-      if (!Number.isFinite(data.balanceUsd)) return false
+      const data = validPersistedAccount(snap.data(), userId)
+      if (!data) return false
       const local = readMirror(userId)
-      if (local && local.updatedAt >= data.updatedAt) return false
+      if (local) {
+        const localVersion = accountSyncVersion(local)
+        const serverVersion = accountSyncVersion(data)
+        if (localVersion > serverVersion) return false
+        if (localVersion === serverVersion && local.updatedAt >= data.updatedAt) {
+          return false
+        }
+      }
       writeMirror(data)
       return true
     } catch (err) {
@@ -207,21 +300,27 @@ export function seedTradingAccountMirrorIfNeeded(
  * freshly mounted Trade page reads.
  */
 export async function resetTradingAccount(userId: string, balanceUsd: number): Promise<void> {
+  const existing = readMirror(userId)
+  const version = accountSyncVersion(existing) + 1
   const account: PersistedAccount = {
     version: 1,
     userId,
     balanceUsd,
+    demoBalanceUsd: balanceUsd,
     positions: [],
     history: [],
     startingBalanceUsd: balanceUsd,
     updatedAt: serverNowMs(),
+    syncVersion: version,
+    baseSyncVersion: version,
   }
   writeMirror(account)
   try {
     const { db } = getFirebase()
-    await setDoc(doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID), {
-      ...account,
-    })
+    await setDoc(
+      doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID),
+      firestorePayload(account),
+    )
   } catch (err) {
     console.warn('[nk-trader] Firestore account reset failed:', err)
   }

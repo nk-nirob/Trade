@@ -107,6 +107,16 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
+    // True when the caller's account is not banned (admin ban,
+    // 2026-12-26). Banned accounts cannot create deposit/withdraw
+    // requests or publish live trades; the user panel also blocks
+    // trading/deposit/withdraw with a clear banned message.
+    function isNotBanned() {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+            .get('banned', false) != true;
+    }
+
     // ---- Profiles -------------------------------------------------
 
     // Registered signup shape: the owner's uid, role 'user', the
@@ -219,6 +229,21 @@ service cloud.firestore {
     }
 
 
+    // An admin ban/unban: only banned/bannedAtMs/banReason may
+    // change. Owners can never write these fields.
+    function validAdminBanUpdate() {
+      let d = request.resource.data;
+      let changed = d.diff(resource.data).changedKeys();
+      return changed.hasOnly(['banned', 'bannedAtMs', 'banReason'])
+        && changed.size() > 0
+        && d.banned is bool
+        && (!changed.hasAny(['bannedAtMs'])
+          || d.bannedAtMs == null
+          || d.bannedAtMs is number)
+        && (!changed.hasAny(['banReason'])
+          || (d.banReason is string && d.banReason.size() <= 200));
+    }
+
     // ---- Public UID + affiliate (2026-12-26) ----------------------
     // Every account has an 8-character public UID (Crockford base32,
     // also its referral code), derived deterministically from the
@@ -305,10 +330,20 @@ service cloud.firestore {
     // number in range) and `updatedAt`.
     function validAdminBalanceUpdate() {
       let d = request.resource.data;
-      return d.diff(resource.data).changedKeys().hasOnly(['balanceUsd', 'updatedAt'])
+      return d.diff(resource.data).changedKeys().hasOnly(['balanceUsd',
+            'demoBalanceUsd', 'updatedAt', 'syncVersion',
+            'baseSyncVersion', 'syncWriterId'])
         && d.balanceUsd is number
         && d.balanceUsd >= 0
-        && d.balanceUsd <= 1000000;
+        && d.balanceUsd <= 1000000
+        && (!d.keys().hasAny(['demoBalanceUsd'])
+          || d.demoBalanceUsd == d.balanceUsd)
+        && (!d.keys().hasAny(['syncVersion'])
+          || (d.syncVersion is int && d.syncVersion >= 0))
+        && (!d.keys().hasAny(['baseSyncVersion'])
+          || (d.baseSyncVersion is int && d.baseSyncVersion >= 0))
+        && (!d.keys().hasAny(['syncWriterId'])
+          || (d.syncWriterId is string && d.syncWriterId.size() <= 80));
     }
 
     // An admin creating a missing live-balance doc (a user who has
@@ -316,10 +351,36 @@ service cloud.firestore {
     // balance fields, for that user's own document.
     function validAdminBalanceCreate(uid) {
       let d = request.resource.data;
-      return d.keys().hasOnly(['balanceUsd', 'updatedAt'])
+      return d.keys().hasOnly(['balanceUsd', 'demoBalanceUsd', 'updatedAt',
+            'syncVersion', 'baseSyncVersion', 'syncWriterId'])
         && d.balanceUsd is number
         && d.balanceUsd >= 0
-        && d.balanceUsd <= 1000000;
+        && d.balanceUsd <= 1000000
+        && (!d.keys().hasAny(['demoBalanceUsd'])
+          || d.demoBalanceUsd == d.balanceUsd);
+    }
+
+    // Device session registry (2026-12-26): one doc per signed-in
+    // device under users/{uid}/devices/{deviceId}, heartbeat-updated
+    // by its owner, read by the owner (multiple-login warning) and
+    // admins (user list/details). Exact shape.
+    function validDeviceSession(uid, deviceId) {
+      let d = request.resource.data;
+      return d.uid == uid
+        && d.deviceId == deviceId
+        && deviceId.size() >= 8
+        && deviceId.size() <= 80
+        && (d.deviceType == 'phone' || d.deviceType == 'tablet'
+          || d.deviceType == 'desktop')
+        && d.label is string
+        && d.label.size() > 0
+        && d.label.size() <= 60
+        && d.firstSeenMs is number
+        && d.lastSeenMs is number
+        && d.active is bool
+        && d.updatedAt == request.time
+        && d.keys().hasOnly(['uid', 'deviceId', 'deviceType', 'label',
+            'firstSeenMs', 'lastSeenMs', 'active', 'updatedAt']);
     }
 
     // ---- Audit log ------------------------------------------------
@@ -332,7 +393,8 @@ service cloud.firestore {
           || d.type == 'indicator_change'
           || d.type == 'deposit_approve' || d.type == 'deposit_reject'
           || d.type == 'withdraw_approve' || d.type == 'withdraw_reject'
-          || d.type == 'affiliate_credit')
+          || d.type == 'affiliate_credit'
+          || d.type == 'account_ban' || d.type == 'account_unban')
         && d.keys().hasAll(['type', 'targetUid', 'adminUid', 'createdAt']);
     }
 
@@ -449,6 +511,7 @@ service cloud.firestore {
       let d = request.resource.data;
       let s = get(/databases/$(database)/documents/settings/payments).data;
       return isSignedIn()
+        && isNotBanned()
         && request.auth.token.firebase.sign_in_provider != 'anonymous'
         && d.uid == request.auth.uid
         && d.displayName is string
@@ -559,6 +622,7 @@ service cloud.firestore {
         && d.amountUsd >= 1
         && d.amountUsd <= 1000000
         && profile.realBalanceUsd is number
+        && profile.get('banned', false) != true
         && d.amountUsd <= profile.realBalanceUsd
         && d.account is string
         && (
@@ -740,7 +804,7 @@ service cloud.firestore {
       // role edits happen only in the Firebase console.
       allow update: if (isOwner(uid) && (validOwnerProfileUpdate(uid)
           || validGuestUpgradeUpdate(uid) || validAffiliateClaimCredit(uid)))
-        || (isAdmin() && validAdminRealBalanceUpdate());
+        || (isAdmin() && (validAdminRealBalanceUpdate() || validAdminBanUpdate()));
       allow delete: if false;
 
       // Live demo trading state (balance, open positions, history,
@@ -752,6 +816,14 @@ service cloud.firestore {
         allow update: if isOwner(uid) || (isAdmin() && validAdminBalanceUpdate());
         allow create: if isOwner(uid) || (isAdmin() && validAdminBalanceCreate(uid));
         allow delete: if false;
+      }
+
+      // Device sessions: owner registers/heartbeats own devices;
+      // admins read them for multiple-login detection.
+      match /devices/{deviceId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create, update: if isOwner(uid) && validDeviceSession(uid, deviceId);
+        allow delete: if isOwner(uid) || isAdmin();
       }
 
       // Saved withdrawal payment method: owner only, never admin.
@@ -960,7 +1032,7 @@ service cloud.firestore {
     // own docs; admins may delete stale docs.
     match /liveTrades/{tradeId} {
       allow read: if isAdmin();
-      allow create, update: if isSignedIn() && validLiveTradeDoc()
+      allow create, update: if isSignedIn() && isNotBanned() && validLiveTradeDoc()
         && (resource == null || resource.data.uid == request.auth.uid);
       allow delete: if isOwner(resource.data.uid) || isAdmin();
     }

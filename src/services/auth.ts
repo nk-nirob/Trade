@@ -142,6 +142,9 @@ function toUserProfile(uid: string, data: DocumentData): UserProfile {
       data.totalDepositsUsd >= 0
         ? data.totalDepositsUsd
         : 0,
+    banned: data.banned === true,
+    bannedAtMs: typeof data.bannedAtMs === 'number' ? data.bannedAtMs : undefined,
+    banReason: typeof data.banReason === 'string' ? data.banReason : undefined,
   }
 }
 

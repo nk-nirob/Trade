@@ -48,6 +48,16 @@ function UserCard({
                 Admin
               </span>
             )}
+            {user.banned && (
+              <span className="ml-2 rounded-full bg-down/15 px-2 py-0.5 text-[11px] font-semibold text-down">
+                Banned
+              </span>
+            )}
+            {user.multipleLogin && (
+              <span className="ml-2 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                Multiple login · {user.activeDeviceCount} devices
+              </span>
+            )}
           </div>
           <div className="mt-0.5 truncate text-xs text-slate-400">{user.email || '—'}</div>
           <div className="mt-0.5 font-mono text-xs text-slate-500">UID {user.publicUid}</div>
@@ -57,6 +67,7 @@ function UserCard({
       <div className="mt-3 flex items-center justify-between text-sm">
         <span className="font-mono font-bold text-white">{formatUsd(user.liveBalanceUsd)}</span>
         <span className="text-xs text-slate-400" title={formatExactTime(user.lastSeenMs)}>
+          {user.activeDeviceCount} active device{user.activeDeviceCount === 1 ? '' : 's'} ·
           Last seen {formatRelativeTime(user.lastSeenMs)}
         </span>
       </div>
@@ -123,6 +134,16 @@ export default function UserTable({
                         Admin
                       </span>
                     )}
+                    {user.banned && (
+                      <span className="ml-2 rounded-full bg-down/15 px-2 py-0.5 text-[11px] font-semibold text-down">
+                        Banned
+                      </span>
+                    )}
+                    {user.multipleLogin && (
+                      <span className="ml-2 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                        Multiple login · {user.activeDeviceCount} devices
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-slate-400">
                     {user.email || '—'}
@@ -135,6 +156,10 @@ export default function UserTable({
                 </td>
                 <td className="px-4 py-3">
                   <StatusPill online={user.isOnline} />
+                  <div className="mt-1 text-xs text-slate-500">
+                    {user.activeDeviceCount} active device
+                    {user.activeDeviceCount === 1 ? '' : 's'}
+                  </div>
                 </td>
                 <td className="px-4 py-3 text-slate-300" title={formatExactTime(user.lastSeenMs)}>
                   {formatRelativeTime(user.lastSeenMs)}

@@ -35,7 +35,11 @@ function actionBadge(record: AdminAuditRecord) {
                     ? 'Withdrawal rejected'
                     : record.type === 'affiliate_credit'
                       ? 'Affiliate credit'
-                      : 'Role change'}
+                      : record.type === 'account_ban'
+                        ? 'Account banned'
+                        : record.type === 'account_unban'
+                          ? 'Account unbanned'
+                          : 'Role change'}
     </span>
   )
 }

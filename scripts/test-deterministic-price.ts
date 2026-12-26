@@ -196,31 +196,45 @@ const BASE_EURUSD = 1.085
 }
 
 // ---------------------------------------------------------------- trend runs
-// NIrob (2026-12-26): candles trend gently, but NOT so many same
-// candles in a row (screenshot complaint). Same-direction
-// neighbours stay well above the old step-constant chop (~36% at
-// 1m) yet below the too-streaky ~56-57%: mean run ~2-2.2 at
-// 1m/5m, capped under 2.35 on every market.
+// NIrob (2026-12-26): "aksathe 4/5 bar same candle hote parbe
+// highest, r onekkhon por por aksathe same candle hobe tao beshi
+// na 12 ta highest" + market up but candles must not staircase:
+// mixed pullback candles, varied body sizes, trend preserved.
+// Run-length control caps typical runs at 4-5, rare runs to 12 max.
 {
   for (const [symbol, base] of [
     [USD_BDT, BASE_BDT],
     [EUR_USD, BASE_EURUSD],
     ['NKB', 100],
   ] as const) {
-    for (const tf of [60, 300]) {
-      const candles = closedCandles(symbol, base, tf, T0, 2000)
+    for (const tf of [5, 30, 60, 300, 900]) {
+      const candles = closedCandles(symbol, base, tf, T0, tf <= 60 ? 4000 : 2000)
       const dirs = candles
         .map((c) => Math.sign(c.close - c.open))
         .filter((d) => d !== 0)
-      let same = 0
-      for (let i = 1; i < dirs.length; i++) if (dirs[i] === dirs[i - 1]) same++
-      const samePct = (100 * same) / (dirs.length - 1)
-      let runs = 1
-      for (let i = 1; i < dirs.length; i++) if (dirs[i] !== dirs[i - 1]) runs++
-      const meanRun = dirs.length / runs
+      const runLengths: number[] = []
+      let current = 1
+      for (let i = 1; i < dirs.length; i++) {
+        if (dirs[i] === dirs[i - 1]) current++
+        else {
+          runLengths.push(current)
+          current = 1
+        }
+      }
+      runLengths.push(current)
+      const maxRun = Math.max(...runLengths)
+      const meanRun = dirs.length / runLengths.length
+      const longPct =
+        (100 * runLengths.filter((r) => r > 5).length) / runLengths.length
+      const bodies = candles.map((c) => Math.abs(Math.log(c.close / c.open)))
+      const bodyMean = bodies.reduce((a, b) => a + b, 0) / bodies.length
+      const bodySd = Math.sqrt(
+        bodies.reduce((a, b) => a + (b - bodyMean) ** 2, 0) / bodies.length,
+      )
+      const bodyCv = bodySd / bodyMean
       assert(
-        samePct > 46 && samePct < 58 && meanRun > 1.85 && meanRun < 2.35,
-        `trend runs ${symbol} ${tf}s: same-direction ${samePct.toFixed(1)}%, mean run ${meanRun.toFixed(2)}`,
+        maxRun <= 12 && meanRun > 1.4 && meanRun < 1.95 && longPct < 3 && bodyCv > 0.55,
+        `run control ${symbol} ${tf}s: mean run ${meanRun.toFixed(2)}, max ${maxRun}, >5 ${longPct.toFixed(2)}% of runs, body CV ${bodyCv.toFixed(2)}`,
       )
     }
   }

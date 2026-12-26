@@ -31,11 +31,11 @@
  *      sign for a long stretch, biasing whole runs of candles the
  *      same way, plus small smooth value-noise (hash values pinned
  *      at block boundaries, smoothstep-interpolated) so the path is
- *      not a clean sine. Measured over 3000 candles (2026-12-26
- *      retune — NIrob: not so many same candles in a row):
- *      same-direction neighbours ~50-51% at 1m, ~54-55% at 5m,
- *      ~55-56% at 30s, ~46-48% at 15s/15m (mean run ~2-2.2
- *      candles at 1m/5m, down from ~2.3) instead of the old step-constant
+ *      not a clean sine. Run-length control (below) then caps
+ *      same-colour runs: normally max 4-5, rare longer runs to a
+ *      hard maximum of 12, mean run ~1.6-1.9, body-size CV ~0.73
+ *      (varied bodies, pullbacks inside the trend) instead of
+ *      the old step-constant
  *      components, which jumped at block boundaries and chopped
  *      (~36% same-direction). Identical on every device/timeframe
  *      because it is still one pure function of (symbol, knot). The sum is bounded, so prices stay near
@@ -94,10 +94,10 @@ export const KNOT_SECONDS = 5
  * timeframe). Phases are hashed per market.
  */
 const TREND_SINES: ReadonlyArray<{ readonly periodSeconds: number; readonly amp: number }> = [
-  { periodSeconds: 23 * 60, amp: 0.002 },
-  { periodSeconds: 83 * 60, amp: 0.0026 },
-  { periodSeconds: 4.7 * 3600, amp: 0.0056 },
-  { periodSeconds: 19 * 3600, amp: 0.0076 },
+  { periodSeconds: 23 * 60, amp: 0.0012 },
+  { periodSeconds: 83 * 60, amp: 0.0016 },
+  { periodSeconds: 4.7 * 3600, amp: 0.0035 },
+  { periodSeconds: 19 * 3600, amp: 0.0047 },
 ]
 
 /**
@@ -108,10 +108,12 @@ const TREND_SINES: ReadonlyArray<{ readonly periodSeconds: number; readonly amp:
  * prices stay within a few percent of the base price.
  */
 const NOISE_SCALES: ReadonlyArray<{ readonly blockKnots: number; readonly amp: number }> = [
-  { blockKnots: 360, amp: 0.0015 }, // 30m
-  { blockKnots: 60, amp: 0.0013 }, // 5m
-  { blockKnots: 12, amp: 0.0007 }, // 1m
-  { blockKnots: 1, amp: 0.00035 }, // 5s life (tiny on purpose)
+  { blockKnots: 360, amp: 0.0017 }, // 30m
+  { blockKnots: 60, amp: 0.0015 }, // 5m
+  { blockKnots: 12, amp: 0.001 }, // 1m
+  { blockKnots: 6, amp: 0.0007 }, // 30s mixing (breaks same-colour runs, pullbacks)
+  { blockKnots: 3, amp: 0.0003 }, // 15s mixing
+  { blockKnots: 1, amp: 0.0005 }, // 5s life (tiny on purpose)
 ]
 
 const CANDLE_CACHE_MAX = 10000
@@ -189,31 +191,432 @@ function trendPhases(symbol: string, seed: number): number[] {
   return phases
 }
 
-export function knotLogPrice(symbol: string, knotIndex: number): number {
-  const seed = symbolSeed(symbol)
-  const phases = trendPhases(symbol, seed)
+const TREND_INV_PERIOD = TREND_SINES.map((s) => 1 / s.periodSeconds)
+const NOISE_INV_BLOCK = NOISE_SCALES.map((s) => 1 / s.blockKnots)
+
+/** Last-symbol cache: history seeding evaluates one market millions
+ * of times in a row, so map lookups per knot are worth avoiding. */
+let lastBaseSymbol = ''
+let lastBasePhases: number[] = []
+let lastBaseScaleSeeds: number[] = []
+
+function baseKnotLogPrice(symbol: string, knotIndex: number): number {
+  if (symbol !== lastBaseSymbol) {
+    const seed = symbolSeed(symbol)
+    lastBaseSymbol = symbol
+    lastBasePhases = trendPhases(symbol, seed)
+    lastBaseScaleSeeds = NOISE_SCALES.map(
+      (_, i) => (seed ^ Math.imul(i + 1, 0x85ebca6b)) >>> 0,
+    )
+  }
+  const phases = lastBasePhases
   const tSeconds = knotIndex * KNOT_SECONDS
   let w = 0
   // Trend sines: persistent slope = trending candle runs.
   for (let i = 0; i < TREND_SINES.length; i++) {
-    const s = TREND_SINES[i]
-    w += s.amp * sinCycles(tSeconds / s.periodSeconds + phases[i])
+    w += TREND_SINES[i].amp * sinCycles(tSeconds * TREND_INV_PERIOD[i] + phases[i])
   }
   // Smooth value noise: hash values pinned at block boundaries,
   // smoothstep-interpolated across the block. A per-scale seed
   // offset decorrelates scales whose block indices coincide.
   for (let i = 0; i < NOISE_SCALES.length; i++) {
-    const s = NOISE_SCALES[i]
-    const pos = knotIndex / s.blockKnots
+    const pos = knotIndex * NOISE_INV_BLOCK[i]
     const block = Math.floor(pos)
     const frac = pos - block
     const smooth = frac * frac * (3 - 2 * frac)
-    const scaleSeed = (seed ^ Math.imul(i + 1, 0x85ebca6b)) >>> 0
+    const scaleSeed = lastBaseScaleSeeds[i]
     const u0 = hash01(scaleSeed, block) * 2 - 1
     const u1 = hash01(scaleSeed, block + 1) * 2 - 1
-    w += s.amp * (u0 + (u1 - u0) * smooth)
+    w += NOISE_SCALES[i].amp * (u0 + (u1 - u0) * smooth)
   }
   return w
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Run-length control (NIrob, 2026-12-26)                              */
+/*                                                                     */
+/* "aksathe 4/5 bar same candle hote parbe highest, r onekkhon por     */
+/* por aksathe same candle hobe tao beshi na 12 ta highest" —          */
+/* normally at most 4-5 same-colour candles in a row; only after a     */
+/* long gap may a longer run happen, maximum 12, never more. The       */
+/* trend itself is fine; the staircase texture is not — candles must   */
+/* mix up/down with pullbacks inside the trend.                        */
+/*                                                                     */
+/* Mechanism: a deterministic correction offset added to the base      */
+/* log-price. For every timeframe scale, buckets are planned in        */
+/* blocks of 256 (with a 64-bucket warm-up so run state at the block   */
+/* boundary is accurate). Each run gets a hashed allowance: 4 or 5     */
+/* for ~85% of runs, 6-12 rarely (12 for ~0.2%). When the next         */
+/* bucket would extend a run past its allowance, a correction event    */
+/* ramps over that bucket to flip its close against the run (a         */
+/* pullback candle), then decays back over the next 16 buckets so      */
+/* the price level does not drift. Planning accounts for the base      */
+/* move, larger-scale corrections and own decay; smaller-scale         */
+/* corrections mostly assist (they flip against small runs inside      */
+/* the bucket). Identical on every device: pure function of            */
+/* (symbol, bucket). Uploaded-chart series are exempt (they follow     */
+/* the uploaded picture — see marketControl.basePriceAtMs), and        */
+/* Admin Confirm/Auto/Drift/GAP events apply on top and may extend     */
+/* a run when NIrob or Auto Mode decides a colour.                     */
+/* ------------------------------------------------------------------ */
+
+const RUN_SCALES_SECONDS = [
+  5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 43200,
+  86400,
+] as const
+const RUN_BLOCK_BUCKETS = 256
+const RUN_WARMUP_BUCKETS = 64
+const RUN_DECAY_BUCKETS = 16
+/** Dhaka offset: candle buckets anchor to the Asia/Dhaka wall clock. */
+const DHAKA_OFFSET_SECONDS = 6 * 3600
+/** Cumulative allowance distribution: cap 4 (40%), 5 (45%), then rare. */
+const RUN_CAP_CUMULATIVE: ReadonlyArray<readonly [number, number]> = [
+  [4, 0.4],
+  [5, 0.85],
+  [6, 0.92],
+  [7, 0.96],
+  [8, 0.98],
+  [9, 0.99],
+  [10, 0.995],
+  [11, 0.998],
+  [12, 1],
+]
+
+interface RunEvent {
+  bucket: number
+  delta: number
+}
+
+interface RunScaleState {
+  byBlock: Map<number, RunEvent[]>
+  bySecond: Map<number, number>
+}
+interface RunSymbolState {
+  scales: RunScaleState[]
+  correctionBySecond: Map<number, number>
+}
+const runStateCache = new Map<string, RunSymbolState>()
+
+function runState(symbol: string): RunSymbolState {
+  let state = runStateCache.get(symbol)
+  if (!state) {
+    state = {
+      scales: RUN_SCALES_SECONDS.map(() => ({
+        byBlock: new Map(),
+        bySecond: new Map(),
+      })),
+      correctionBySecond: new Map(),
+    }
+    runStateCache.set(symbol, state)
+  }
+  return state
+}
+
+function bucketIndexAt(second: number, timeframeSeconds: number): number {
+  return Math.floor((second + DHAKA_OFFSET_SECONDS) / timeframeSeconds)
+}
+
+function bucketStartSecond(bucket: number, timeframeSeconds: number): number {
+  return bucket * timeframeSeconds - DHAKA_OFFSET_SECONDS
+}
+
+function runAllowance(seed: number, timeframeSeconds: number, runStartBucket: number): number {
+  const u = hash01(
+    (seed ^ Math.imul(timeframeSeconds, 2654435761)) >>> 0,
+    runStartBucket,
+  )
+  for (const [cap, cumulative] of RUN_CAP_CUMULATIVE) {
+    if (u < cumulative) return cap
+  }
+  return 12
+}
+
+function planRunBlock(
+  symbol: string,
+  scaleIndex: number,
+  blockIndex: number,
+): RunEvent[] {
+  const timeframeSeconds = RUN_SCALES_SECONDS[scaleIndex]
+  const byBlock = runState(symbol).scales[scaleIndex].byBlock
+  const cached = byBlock.get(blockIndex)
+  if (cached) return cached
+
+  const seed = symbolSeed(symbol)
+  const blockStartBucket = blockIndex * RUN_BLOCK_BUCKETS
+  const firstBucket = blockStartBucket - RUN_WARMUP_BUCKETS
+  const endBucket = blockStartBucket + RUN_BLOCK_BUCKETS
+  const knotsPerBucket = timeframeSeconds / KNOT_SECONDS
+
+  const baseChanges: number[] = []
+  const firstKnot = bucketStartSecond(firstBucket, timeframeSeconds) / KNOT_SECONDS
+  let prevKnotLog = baseKnotLogPrice(symbol, firstKnot)
+  for (let b = firstBucket; b < endBucket; b++) {
+    const endKnotLog = baseKnotLogPrice(
+      symbol,
+      firstKnot + (b - firstBucket + 1) * knotsPerBucket,
+    )
+    baseChanges.push(endKnotLog - prevKnotLog)
+    prevKnotLog = endKnotLog
+  }
+  const sortedAbs = baseChanges.map((c) => Math.abs(c)).sort((a, b) => a - b)
+  const typical = sortedAbs[Math.floor(sortedAbs.length / 2)] || 0.0005
+  // Larger-scale correction change per bucket, swept from the larger
+  // scales' events (few) instead of evaluating offsets per boundary.
+  const bucketCount = endBucket - firstBucket
+  const largerChange = new Float64Array(bucketCount)
+  const firstStartSec = bucketStartSecond(firstBucket, timeframeSeconds)
+  for (let i = scaleIndex + 1; i < RUN_SCALES_SECONDS.length; i++) {
+    const largerTf = RUN_SCALES_SECONDS[i]
+    if (largerTf > timeframeSeconds * 16) break
+    const bucketFrom = bucketIndexAt(firstStartSec, largerTf) - RUN_DECAY_BUCKETS
+    const bucketTo = bucketIndexAt(
+      firstStartSec + bucketCount * timeframeSeconds,
+      largerTf,
+    )
+    const largerEvents: Array<{ startSec: number; delta: number }> = []
+    for (
+      let block = Math.floor(bucketFrom / RUN_BLOCK_BUCKETS);
+      block <= Math.floor(bucketTo / RUN_BLOCK_BUCKETS);
+      block++
+    ) {
+      for (const event of planRunBlock(symbol, i, block)) {
+        if (event.bucket < bucketFrom || event.bucket > bucketTo) continue
+        largerEvents.push({
+          startSec: bucketStartSecond(event.bucket, largerTf),
+          delta: event.delta,
+        })
+      }
+    }
+    if (largerEvents.length === 0) continue
+    largerEvents.sort((x, y) => x.startSec - y.startSec)
+    let nextEvent = 0
+    const active: Array<{ startSec: number; delta: number }> = []
+    let prevOffset = 0
+    for (let boundary = 0; boundary <= bucketCount; boundary++) {
+      const sec = firstStartSec + boundary * timeframeSeconds
+      while (
+        nextEvent < largerEvents.length &&
+        largerEvents[nextEvent].startSec <= sec
+      ) {
+        active.push(largerEvents[nextEvent])
+        nextEvent++
+      }
+      let offset = 0
+      for (let ai = active.length - 1; ai >= 0; ai--) {
+        const event = active[ai]
+        if (sec >= event.startSec + (RUN_DECAY_BUCKETS + 1) * largerTf) {
+          active.splice(ai, 1)
+          continue
+        }
+        if (sec < event.startSec + largerTf) {
+          const f = Math.min(1, (sec - event.startSec + 1) / largerTf)
+          offset += event.delta * f * f * (3 - 2 * f)
+        } else {
+          const decayed =
+            1 - (sec - event.startSec - largerTf) / (RUN_DECAY_BUCKETS * largerTf)
+          if (decayed > 0) offset += event.delta * decayed
+        }
+      }
+      if (boundary > 0) largerChange[boundary - 1] += offset - prevOffset
+      prevOffset = offset
+    }
+  }
+
+  const events: RunEvent[] = []
+  const queue: RunEvent[] = []
+  let queueHead = 0
+  let activeDeltaSum = 0
+  let runDir = 0
+  let runLen = 0
+  let allowance = 5
+  for (let b = firstBucket; b < endBucket; b++) {
+    while (
+      queueHead < queue.length &&
+      b - queue[queueHead].bucket > RUN_DECAY_BUCKETS
+    ) {
+      activeDeltaSum -= queue[queueHead].delta
+      queueHead++
+    }
+    let change =
+      baseChanges[b - firstBucket] +
+      largerChange[b - firstBucket] -
+      activeDeltaSum / RUN_DECAY_BUCKETS
+    let dir = change >= 0 ? 1 : -1
+    if (runLen > 0 && dir === runDir && runLen >= allowance) {
+      // Flip this bucket against the run: a pullback candle whose
+      // body is a natural fraction of a typical bucket move.
+      const desired = -runDir * Math.max(0.5 * typical, 0.35 * Math.abs(change))
+      const delta = desired - change
+      change = desired
+      dir = -runDir
+      queue.push({ bucket: b, delta })
+      activeDeltaSum += delta
+      if (b >= blockStartBucket) events.push({ bucket: b, delta })
+    }
+    if (dir === runDir) {
+      runLen++
+    } else {
+      runDir = dir
+      runLen = 1
+      allowance = runAllowance(seed, timeframeSeconds, b)
+    }
+  }
+
+  if (byBlock.size >= 2000) {
+    const oldest = byBlock.keys().next()
+    if (!oldest.done) byBlock.delete(oldest.value)
+  }
+  byBlock.set(blockIndex, events)
+  return events
+}
+
+function scaleOffsetAtSecond(
+  symbol: string,
+  scaleIndex: number,
+  second: number,
+): number {
+  const timeframeSeconds = RUN_SCALES_SECONDS[scaleIndex]
+  const bySecond = runState(symbol).scales[scaleIndex].bySecond
+  const cached = bySecond.get(second)
+  if (cached !== undefined) return cached
+
+  const bucket = bucketIndexAt(second, timeframeSeconds)
+  const blockIndex = Math.floor(bucket / RUN_BLOCK_BUCKETS)
+  let offset = 0
+  for (let block = blockIndex - 1; block <= blockIndex; block++) {
+    if (block === blockIndex - 1 && bucket % RUN_BLOCK_BUCKETS > RUN_DECAY_BUCKETS) {
+      continue
+    }
+    const blockEvents = planRunBlock(symbol, scaleIndex, block)
+    // Events are bucket-sorted; only those in [bucket-16, bucket] can
+    // be active — binary-search to the first candidate.
+    let lo = 0
+    let hi = blockEvents.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (blockEvents[mid].bucket < bucket - RUN_DECAY_BUCKETS) lo = mid + 1
+      else hi = mid
+    }
+    for (let ei = lo; ei < blockEvents.length; ei++) {
+      const event = blockEvents[ei]
+      if (event.bucket > bucket) break
+      const startSec = bucketStartSecond(event.bucket, timeframeSeconds)
+      if (second < startSec) continue
+      if (second < startSec + timeframeSeconds) {
+        const f = Math.min(1, (second - startSec + 1) / timeframeSeconds)
+        offset += event.delta * f * f * (3 - 2 * f)
+      } else {
+        const decayed =
+          1 - (second - startSec - timeframeSeconds) / (RUN_DECAY_BUCKETS * timeframeSeconds)
+        if (decayed > 0) offset += event.delta * decayed
+      }
+    }
+  }
+  if (bySecond.size >= 50000) bySecond.clear()
+  bySecond.set(second, offset)
+  return offset
+}
+
+/** Total run-control correction offset at a second (log space). */
+export function runCorrectionOffsetAtSecond(symbol: string, second: number): number {
+  const bySecond = runState(symbol).correctionBySecond
+  const cached = bySecond.get(second)
+  if (cached !== undefined) return cached
+  let offset = 0
+  for (let i = 0; i < RUN_SCALES_SECONDS.length; i++) {
+    offset += scaleOffsetAtSecond(symbol, i, second)
+  }
+  if (bySecond.size >= 100000) bySecond.clear()
+  bySecond.set(second, offset)
+  return offset
+}
+
+/**
+ * Log-price of the 5-second knot `knotIndex`, relative to
+ * log(basePrice): base series plus the run-control correction.
+ * Pure function of (symbol, knot) — same candle on every device.
+ */
+export function knotLogPrice(symbol: string, knotIndex: number): number {
+  return (
+    baseKnotLogPrice(symbol, knotIndex) +
+    runCorrectionOffsetAtSecond(symbol, knotIndex * KNOT_SECONDS)
+  )
+}
+
+
+/**
+ * Max/min corrected knot log-price over knots [a, bExclusive) — the
+ * candle range input. Sweeps correction events once instead of
+ * evaluating every scale at every knot (a 1d candle has 17280
+ * knots; per-knot scale evaluation made low-end seeding crawl).
+ * Exact: same values as knotLogPrice at each knot.
+ */
+export function correctedKnotRange(
+  symbol: string,
+  a: number,
+  bExclusive: number,
+): { wMax: number; wMin: number } {
+  interface ActiveEvent {
+    startSec: number
+    endSec: number
+    timeframeSeconds: number
+    delta: number
+  }
+  const events: ActiveEvent[] = []
+  const firstSec = a * KNOT_SECONDS
+  const lastSec = (bExclusive - 1) * KNOT_SECONDS
+  for (let scaleIndex = 0; scaleIndex < RUN_SCALES_SECONDS.length; scaleIndex++) {
+    const tf = RUN_SCALES_SECONDS[scaleIndex]
+    const bucketFrom = bucketIndexAt(firstSec, tf) - RUN_DECAY_BUCKETS
+    const bucketTo = bucketIndexAt(lastSec, tf)
+    const blockFrom = Math.floor(bucketFrom / RUN_BLOCK_BUCKETS)
+    const blockTo = Math.floor(bucketTo / RUN_BLOCK_BUCKETS)
+    for (let block = blockFrom; block <= blockTo; block++) {
+      for (const event of planRunBlock(symbol, scaleIndex, block)) {
+        if (event.bucket < bucketFrom || event.bucket > bucketTo) continue
+        const startSec = bucketStartSecond(event.bucket, tf)
+        events.push({
+          startSec,
+          endSec: startSec + (RUN_DECAY_BUCKETS + 1) * tf,
+          timeframeSeconds: tf,
+          delta: event.delta,
+        })
+      }
+    }
+  }
+  events.sort((x, y) => x.startSec - y.startSec)
+  let wMax = -Infinity
+  let wMin = Infinity
+  let nextEvent = 0
+  const active: ActiveEvent[] = []
+  for (let n = a; n < bExclusive; n++) {
+    const sec = n * KNOT_SECONDS
+    while (nextEvent < events.length && events[nextEvent].startSec <= sec) {
+      active.push(events[nextEvent])
+      nextEvent++
+    }
+    let offset = 0
+    for (let i = active.length - 1; i >= 0; i--) {
+      const event = active[i]
+      if (sec >= event.endSec) {
+        active.splice(i, 1)
+        continue
+      }
+      const tf = event.timeframeSeconds
+      if (sec < event.startSec + tf) {
+        const f = Math.min(1, (sec - event.startSec + 1) / tf)
+        offset += event.delta * f * f * (3 - 2 * f)
+      } else {
+        const decayed = 1 - (sec - event.startSec - tf) / (RUN_DECAY_BUCKETS * tf)
+        if (decayed > 0) offset += event.delta * decayed
+      }
+    }
+    const w = baseKnotLogPrice(symbol, n) + offset
+    if (w > wMax) wMax = w
+    if (w < wMin) wMin = w
+  }
+  return { wMax, wMin }
 }
 
 /** Price of one 5-second knot (its opening second). */
@@ -230,9 +633,12 @@ function knotPrice(symbol: string, basePrice: number, knotIndex: number): number
 export function priceAtSecond(symbol: string, basePrice: number, secondEpoch: number): number {
   const n = Math.floor(secondEpoch / KNOT_SECONDS)
   const frac = (secondEpoch - n * KNOT_SECONDS) / KNOT_SECONDS
-  const w0 = knotLogPrice(symbol, n)
-  const w1 = knotLogPrice(symbol, n + 1)
-  return basePrice * Math.exp(w0 + (w1 - w0) * frac)
+  const w0 = baseKnotLogPrice(symbol, n)
+  const w1 = baseKnotLogPrice(symbol, n + 1)
+  return (
+    basePrice *
+    Math.exp(w0 + (w1 - w0) * frac + runCorrectionOffsetAtSecond(symbol, secondEpoch))
+  )
 }
 
 /**
@@ -327,13 +733,7 @@ export function closedCandle(
     const b = a + Math.floor(bucketSeconds / KNOT_SECONDS)
     // Range over the knots sampled inside the bucket (a..b-1) plus the
     // close (last sampled second). See the doc comment above.
-    let wMax = -Infinity
-    let wMin = Infinity
-    for (let n = a; n <= b - 1; n++) {
-      const w = knotLogPrice(symbol, n)
-      if (w > wMax) wMax = w
-      if (w < wMin) wMin = w
-    }
+    const { wMax, wMin } = correctedKnotRange(symbol, a, b)
     // Open is the exact bucket-start price — the same value Admin
     // candle control targets (adjustedPriceAtMs at bucket start).
     const open = priceAtSecond(symbol, basePrice, bucketStartSec)
@@ -376,13 +776,7 @@ export function liveCandle(
   }
   const a = Math.floor(bucketStartSec / KNOT_SECONDS)
   const m = Math.floor(nowSec / KNOT_SECONDS)
-  let wMax = -Infinity
-  let wMin = Infinity
-  for (let n = a; n <= m; n++) {
-    const w = knotLogPrice(symbol, n)
-    if (w > wMax) wMax = w
-    if (w < wMin) wMin = w
-  }
+  const { wMax, wMin } = correctedKnotRange(symbol, a, m + 1)
   const open = priceAtSecond(symbol, basePrice, bucketStartSec)
   const close = priceAtSecond(symbol, basePrice, nowSec)
   return {

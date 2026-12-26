@@ -66,6 +66,7 @@ export default function WithdrawModal({
   displayName,
   email,
   canWithdraw,
+  banned = false,
   authResolved,
   realBalanceUsd,
   onClose,
@@ -77,6 +78,8 @@ export default function WithdrawModal({
   email: string
   /** False for anonymous/local guests — they get a sign-in prompt. */
   canWithdraw: boolean
+  /** Banned account: show the banned message, not sign-in prompt. */
+  banned?: boolean
   authResolved: boolean
   /** Current Live balance from the Trade snapshot (display + preview). */
   realBalanceUsd: number
@@ -271,7 +274,18 @@ export default function WithdrawModal({
 
         {!canWithdraw ? (
           <div className="rounded-2xl border border-ink-700 bg-ink-950 px-4 py-8 text-center">
-            {!authResolved ? (
+            {banned ? (
+              <>
+                <Wallet className="mx-auto h-10 w-10 text-down" />
+                <h4 className="mt-4 text-base font-bold text-white">
+                  Your account is banned
+                </h4>
+                <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-slate-400">
+                  Withdraw is disabled for banned accounts. Contact
+                  support if you think this is a mistake.
+                </p>
+              </>
+            ) : !authResolved ? (
               <p className="text-sm text-slate-400">Checking your account…</p>
             ) : (
               <>

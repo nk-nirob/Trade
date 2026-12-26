@@ -485,6 +485,11 @@ export async function createDepositRequest(
   input: CreateDepositInput,
 ): Promise<{ id: string; amountUsd: number }> {
   if (!user.uid) throw new Error('Sign in to make a deposit.')
+  const { db: profileDb } = getFirebase()
+  const profileSnap = await getDoc(doc(profileDb, 'users', user.uid))
+  if (profileSnap.exists() && profileSnap.data().banned === true) {
+    throw new Error('Your account is banned. Deposit is disabled. Contact support.')
+  }
   const settings = await fetchPaymentSettings()
   if (!settings.depositsEnabled) {
     throw new Error('Deposits are currently unavailable.')

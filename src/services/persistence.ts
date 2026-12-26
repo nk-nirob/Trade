@@ -51,6 +51,16 @@ export interface PersistedAccount {
    */
   startingBalanceUsd?: number
   updatedAt: number
+  /**
+   * Cross-device sync (2026-12-26): monotonic version of this state,
+   * the server version it was built on, and the writer device id.
+   * Saves are transactional — a stale device merges instead of
+   * overwriting a newer balance (see accountSync.ts). Absent on
+   * older accounts = version 0.
+   */
+  syncVersion?: number
+  baseSyncVersion?: number
+  syncWriterId?: string
 }
 
 export interface AccountPersistence {

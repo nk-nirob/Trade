@@ -83,6 +83,7 @@ export default function DepositModal({
   displayName,
   email,
   canDeposit,
+  banned = false,
   authResolved,
   onClose,
   onGoSignIn,
@@ -93,6 +94,8 @@ export default function DepositModal({
   email: string
   /** False for anonymous/local guests — they get a sign-in prompt. */
   canDeposit: boolean
+  /** Banned account: show the banned message, not sign-in prompt. */
+  banned?: boolean
   authResolved: boolean
   onClose: () => void
   onGoSignIn: () => void
@@ -224,7 +227,18 @@ export default function DepositModal({
 
         {!canDeposit ? (
           <div className="rounded-2xl border border-ink-700 bg-ink-950 px-4 py-8 text-center">
-            {!authResolved ? (
+            {banned ? (
+              <>
+                <Wallet className="mx-auto h-10 w-10 text-down" />
+                <h4 className="mt-4 text-base font-bold text-white">
+                  Your account is banned
+                </h4>
+                <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-slate-400">
+                  Deposit is disabled for banned accounts. Contact
+                  support if you think this is a mistake.
+                </p>
+              </>
+            ) : !authResolved ? (
               <p className="text-sm text-slate-400">Checking your account…</p>
             ) : (
               <>

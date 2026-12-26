@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Users, Wallet, X } from 'lucide-react'
+import { Ban, MonitorSmartphone, Users, Wallet, X } from 'lucide-react'
 import { formatUsd } from '../../lib/format'
-import { adjustRealBalance, adjustUserBalance, type AdminUserRow } from '../../services/admin'
+import {
+  adjustRealBalance,
+  adjustUserBalance,
+  setAccountBanned,
+  type AdminUserRow,
+} from '../../services/admin'
+import { isDeviceActive } from '../../services/deviceSessions'
+import { serverNowMs } from '../../services/serverClock'
 import {
   adminCreditPendingEarnings,
   fetchAffiliateData,
@@ -40,6 +47,11 @@ export default function UserDetailPanel({
   const [realBalanceMsg, setRealBalanceMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null,
   )
+
+  const [banReason, setBanReason] = useState('')
+  const [confirmBan, setConfirmBan] = useState(false)
+  const [banBusy, setBanBusy] = useState(false)
+  const [banMsg, setBanMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
   const [affiliate, setAffiliate] = useState<AffiliateData | null>(null)
   const [affiliateBusy, setAffiliateBusy] = useState(false)
@@ -90,6 +102,9 @@ export default function UserDetailPanel({
     setRealReason('')
     setConfirmRealBalance(false)
     setRealBalanceMsg(null)
+    setBanReason('')
+    setConfirmBan(false)
+    setBanMsg(null)
   }, [user.uid, user.liveBalanceUsd, user.realBalanceUsd])
 
   const submitBalance = async () => {
@@ -151,6 +166,31 @@ export default function UserDetailPanel({
   }
 
 
+  const submitBan = async () => {
+    if (banBusy) return
+    setBanBusy(true)
+    setBanMsg(null)
+    try {
+      await setAccountBanned(user.uid, !user.banned, banReason, adminUid)
+      setBanMsg({
+        kind: 'ok',
+        text: user.banned
+          ? 'Account unbanned. Trading, deposit and withdraw are enabled again.'
+          : 'Account banned. Trading, deposit and withdraw are disabled.',
+      })
+      setConfirmBan(false)
+      setBanReason('')
+      onChanged()
+    } catch (err) {
+      setBanMsg({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Ban update failed.',
+      })
+    } finally {
+      setBanBusy(false)
+    }
+  }
+
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900 p-4 sm:p-5">
       <div className="flex items-start justify-between gap-3">
@@ -166,6 +206,16 @@ export default function UserDetailPanel({
             >
               {user.role}
             </span>
+            {user.banned && (
+              <span className="rounded-full bg-down/15 px-2.5 py-0.5 text-xs font-bold text-down">
+                Banned
+              </span>
+            )}
+            {user.multipleLogin && (
+              <span className="rounded-full bg-amber-400/15 px-2.5 py-0.5 text-xs font-bold text-amber-300">
+                Multiple login · {user.activeDeviceCount} devices
+              </span>
+            )}
           </h3>
           <p className="mt-1 text-xs text-slate-500">
             Role is read-only here — it can only be changed in the Firebase
@@ -395,6 +445,125 @@ export default function UserDetailPanel({
             >
               Update real balance
             </button>
+          )}
+        </div>
+      </div>
+
+      {/* Devices + multiple login */}
+      <div className="mt-5 border-t border-ink-700 pt-4">
+        <h4 className="flex items-center gap-2 text-sm font-bold text-white">
+          <MonitorSmartphone className="h-4 w-4 text-accent" /> Devices
+          <span className="text-xs font-semibold text-slate-400">
+            {user.activeDeviceCount} active / {user.deviceCount} registered (limit 4)
+          </span>
+        </h4>
+        {user.multipleLogin && (
+          <p className="mt-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-300">
+            Multiple login detected: this account is active on more than 4 devices.
+          </p>
+        )}
+        {user.devices.length === 0 ? (
+          <p className="mt-2 text-xs text-slate-400">
+            No registered devices yet (registry starts after the updated rules are
+            published and the user opens the app).
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-2">
+            {user.devices.map((device) => {
+              const active = isDeviceActive(device, serverNowMs())
+              return (
+                <li
+                  key={device.deviceId}
+                  className="flex items-center justify-between gap-3 rounded-xl bg-ink-950 px-3 py-2.5 text-xs"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-bold text-white">
+                      {device.label}
+                      <span className="ml-2 font-semibold capitalize text-slate-400">
+                        {device.deviceType}
+                      </span>
+                    </span>
+                    <span className="block text-slate-500">
+                      First seen {formatRelativeTime(device.firstSeenMs)} · Last seen{' '}
+                      {formatRelativeTime(device.lastSeenMs)}
+                    </span>
+                  </span>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 font-semibold ${
+                      active ? 'bg-up/15 text-up' : 'bg-ink-700 text-slate-400'
+                    }`}
+                  >
+                    {active ? 'Active' : 'Inactive'}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+
+      {/* Ban / unban */}
+      <div className="mt-5 border-t border-ink-700 pt-4">
+        <h4 className="flex items-center gap-2 text-sm font-bold text-white">
+          <Ban className="h-4 w-4 text-down" /> {user.banned ? 'Unban account' : 'Ban account'}
+        </h4>
+        <p className="mt-1 text-xs text-slate-400">
+          {user.banned
+            ? 'This account is banned: trading, deposit and withdraw are disabled. Unban to restore access.'
+            : 'Banning disables trading, deposit and withdraw for this account until you unban it. The change is recorded in the audit log.'}
+          {user.banned && user.banReason ? ` Reason: ${user.banReason}` : ''}
+        </p>
+        <div className="mt-3 space-y-3">
+          {!user.banned && (
+            <input
+              type="text"
+              placeholder="Ban reason (optional)"
+              value={banReason}
+              onChange={(e) => setBanReason(e.target.value)}
+              disabled={banBusy}
+              className={inputClassName}
+            />
+          )}
+          {banMsg && (
+            <p className={`text-xs font-semibold ${banMsg.kind === 'ok' ? 'text-up' : 'text-down'}`}>
+              {banMsg.text}
+            </p>
+          )}
+          {confirmBan ? (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void submitBan()}
+                disabled={banBusy}
+                className={`rounded-xl px-4 py-2.5 text-sm font-bold transition-opacity hover:opacity-90 disabled:opacity-60 ${
+                  user.banned ? 'bg-up text-ink-950' : 'bg-down text-white'
+                }`}
+              >
+                {banBusy ? 'Saving…' : user.banned ? 'Confirm unban' : 'Confirm ban'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmBan(false)}
+                disabled={banBusy}
+                className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmBan(true)}
+              disabled={banBusy || (!user.banned && user.uid === adminUid)}
+              className={`rounded-xl px-4 py-2.5 text-sm font-bold transition-opacity hover:opacity-90 disabled:opacity-60 ${
+                user.banned ? 'bg-up text-ink-950' : 'bg-down text-white'
+              }`}
+            >
+              {user.banned ? 'Unban account' : 'Ban account'}
+            </button>
+          )}
+          {!user.banned && user.uid === adminUid && (
+            <p className="text-xs text-slate-500">You cannot ban your own admin account.</p>
           )}
         </div>
       </div>

@@ -45,6 +45,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore'
@@ -52,6 +53,12 @@ import { getFirebase } from '../config/firebase'
 import { isOnlineFromLastSeen, ONLINE_WINDOW_MS, timestampToMs } from './presence'
 import { serverNowMs } from './serverClock'
 import { displayPublicUid, isValidPublicUid } from './affiliateRules'
+import {
+  countActiveDevices,
+  isMultipleLogin,
+  listUserDevices,
+  type DeviceSession,
+} from './deviceSessions'
 
 export const MAX_ADMIN_BALANCE_USD = 1_000_000
 export const ADMIN_USER_LIST_LIMIT = 100
@@ -77,6 +84,16 @@ export interface AdminUserRow {
   totalDepositsUsd: number
   lastSeenMs: number | null
   isOnline: boolean
+  /** Admin ban state (profile `banned`). */
+  banned: boolean
+  banReason?: string
+  /** Devices currently active (heartbeat within 90s). */
+  activeDeviceCount: number
+  /** All registered devices for this account. */
+  deviceCount: number
+  /** True when active devices exceed the limit (4) — multiple login. */
+  multipleLogin: boolean
+  devices: DeviceSession[]
 }
 
 export interface UserStats {
@@ -95,6 +112,8 @@ export type AdminAuditType =
   | 'withdraw_approve'
   | 'withdraw_reject'
   | 'affiliate_credit'
+  | 'account_ban'
+  | 'account_unban'
 
 export interface AdminAuditRecord {
   id: string
@@ -130,6 +149,7 @@ function toAdminUserRow(
   uid: string,
   data: Record<string, unknown>,
   liveBalanceUsd: number | null,
+  devices: DeviceSession[] = [],
 ): AdminUserRow {
   const lastSeenMs = timestampToMs(data.lastSeen)
   const storedOnline = data.isOnline === true
@@ -168,6 +188,13 @@ function toAdminUserRow(
     // Online = lastSeen within the 90s window AND the stored flag agrees
     // (the flag alone can go stale if a tab dies before its unload write).
     isOnline: storedOnline && isOnlineFromLastSeen(lastSeenMs),
+    banned: data.banned === true,
+    banReason:
+      typeof data.banReason === 'string' && data.banReason ? data.banReason : undefined,
+    activeDeviceCount: countActiveDevices(devices, serverNowMs()),
+    deviceCount: devices.length,
+    multipleLogin: isMultipleLogin(countActiveDevices(devices, serverNowMs())),
+    devices,
   }
 }
 
@@ -196,7 +223,14 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
     query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(ADMIN_USER_LIST_LIMIT)),
   )
   const rows = await Promise.all(
-    snap.docs.map(async (d) => toAdminUserRow(d.id, d.data(), await readLiveBalance(d.id))),
+    snap.docs.map(async (d) =>
+      toAdminUserRow(
+        d.id,
+        d.data(),
+        await readLiveBalance(d.id),
+        await listUserDevices(d.id),
+      ),
+    ),
   )
   return rows
 }
@@ -275,30 +309,52 @@ export async function adjustUserBalance(
 
   const { db } = getFirebase()
   const targetRef = doc(db, 'users', uid)
-  const targetSnap = await getDoc(targetRef)
-  if (!targetSnap.exists()) throw new Error('User not found.')
   const stateRef = doc(db, 'users', uid, 'demoAccount', 'state')
-  const stateSnap = await getDoc(stateRef)
-  const stateBalance = stateSnap.exists() ? stateSnap.data().balanceUsd : undefined
-  const oldBalance =
-    typeof stateBalance === 'number' && Number.isFinite(stateBalance)
-      ? stateBalance
-      : typeof targetSnap.data().demoBalanceUsd === 'number'
-        ? targetSnap.data().demoBalanceUsd
-        : 0
-
-  const batch = writeBatch(db)
-  batch.set(stateRef, { balanceUsd: newBalance, updatedAt: serverNowMs() }, { merge: true })
-  batch.set(doc(collection(db, 'adminAudit')), {
-    type: 'balance_adjust' as const,
-    targetUid: uid,
-    adminUid,
-    oldBalance,
-    newBalance,
-    reason: reason.trim(),
-    createdAt: serverTimestamp(),
+  // Transaction + sync-version bump (2026-12-26): the adjusted
+  // balance is a newer server version, so every device adopts it
+  // live and no stale device can overwrite it. Both balance fields
+  // are set — the engine prefers demoBalanceUsd, and writing only
+  // balanceUsd left devices showing the old balance.
+  const oldBalance = await runTransaction(db, async (tx) => {
+    const targetSnap = await tx.get(targetRef)
+    if (!targetSnap.exists()) throw new Error('User not found.')
+    const stateSnap = await tx.get(stateRef)
+    const stateData = stateSnap.exists() ? stateSnap.data() : {}
+    const stateBalance =
+      typeof stateData.demoBalanceUsd === 'number'
+        ? stateData.demoBalanceUsd
+        : stateData.balanceUsd
+    const old =
+      typeof stateBalance === 'number' && Number.isFinite(stateBalance)
+        ? stateBalance
+        : typeof targetSnap.data().demoBalanceUsd === 'number'
+          ? targetSnap.data().demoBalanceUsd
+          : 0
+    const version =
+      (typeof stateData.syncVersion === 'number' ? stateData.syncVersion : 0) + 1
+    tx.set(
+      stateRef,
+      {
+        balanceUsd: newBalance,
+        demoBalanceUsd: newBalance,
+        updatedAt: serverNowMs(),
+        syncVersion: version,
+        baseSyncVersion: version,
+        syncWriterId: `admin:${adminUid}`,
+      },
+      { merge: true },
+    )
+    tx.set(doc(collection(db, 'adminAudit')), {
+      type: 'balance_adjust' as const,
+      targetUid: uid,
+      adminUid,
+      oldBalance: old,
+      newBalance,
+      reason: reason.trim(),
+      createdAt: serverTimestamp(),
+    })
+    return old
   })
-  await batch.commit()
   return { oldBalance, newBalance }
 }
 
@@ -343,6 +399,44 @@ export async function adjustRealBalance(
   })
   await batch.commit()
   return { oldBalance, newBalance }
+}
+
+/**
+ * Ban or unban an account (NIrob, 2026-12-26). A banned account
+ * cannot trade, deposit or withdraw (enforced in the user panel
+ * and in firestore.rules for deposit/withdraw creation) until an
+ * admin unbans it. Recorded in the audit log. An admin cannot ban
+ * their own account (lockout guard).
+ */
+export async function setAccountBanned(
+  uid: string,
+  banned: boolean,
+  reason: string,
+  adminUid: string,
+): Promise<void> {
+  if (!uid) throw new Error('Missing user id.')
+  if (banned && uid === adminUid) {
+    throw new Error('You cannot ban your own admin account.')
+  }
+  await requireAdmin(adminUid)
+  const { db } = getFirebase()
+  const targetRef = doc(db, 'users', uid)
+  const targetSnap = await getDoc(targetRef)
+  if (!targetSnap.exists()) throw new Error('User not found.')
+  const batch = writeBatch(db)
+  batch.update(targetRef, {
+    banned,
+    bannedAtMs: banned ? serverNowMs() : null,
+    banReason: banned ? reason.trim().slice(0, 200) : '',
+  })
+  batch.set(doc(collection(db, 'adminAudit')), {
+    type: banned ? ('account_ban' as const) : ('account_unban' as const),
+    targetUid: uid,
+    adminUid,
+    reason: reason.trim().slice(0, 200),
+    createdAt: serverTimestamp(),
+  })
+  await batch.commit()
 }
 
 /** Recent admin audit records, latest first (admin only). */
