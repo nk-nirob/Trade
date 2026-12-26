@@ -346,7 +346,6 @@ export default function CandleControls() {
   const [gapPct, setGapPct] = useState<number>(0.5)
   const [events, setEvents] = useState<MarketEvent[]>([])
   const [nowMs, setNowMs] = useState(() => serverNowMs())
-  const [submitting, setSubmitting] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busyEventId, setBusyEventId] = useState<string | null>(null)
@@ -542,7 +541,14 @@ export default function CandleControls() {
       setError('You must be signed in to control candles.')
       return
     }
-    setSubmitting(true)
+    // One tap confirms (NIrob, 2026-12-26): instant feedback and
+    // optimistic price move, write in the background, button never
+    // disabled while writing — no second click ever needed.
+    candleTapRef.current += 1
+    const tapSequence = candleTapRef.current
+    setSuccess(
+      `GAP ${gapDirection} applied: ${market.symbol} moved ${gapPct}% immediately for all users.`,
+    )
     try {
       await gapMarketEvent({
         marketId: activeMarketId,
@@ -551,17 +557,14 @@ export default function CandleControls() {
         magnitudePct: gapPct,
         actorUid: user.uid,
       })
-      setSuccess(
-        `GAP ${gapDirection} applied: ${market.symbol} moved ${gapPct}% immediately for all users.`,
-      )
     } catch (err) {
+      if (candleTapRef.current !== tapSequence) return
+      setSuccess(null)
       setError(
         err instanceof Error
           ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
           : 'Failed to apply the gap.',
       )
-    } finally {
-      setSubmitting(false)
     }
   }
 
@@ -634,6 +637,13 @@ export default function CandleControls() {
     const action = running?.direction === driftDirection ? 'stop' : 'start'
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
+    // One press confirms: instant feedback, write in background.
+    setSuccess(
+      action === 'stop'
+        ? `${market.symbol} drift stopped — the price now moves naturally again.`
+        : `${market.symbol} is now drifting slowly ${driftDirection}. ` +
+            'Press the same direction again to stop, or the opposite to reverse.',
+    )
     try {
       await driftEvent({
         marketId: activeMarketId,
@@ -654,6 +664,7 @@ export default function CandleControls() {
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
+      setSuccess(null)
       setError(
         err instanceof Error
           ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
@@ -724,6 +735,13 @@ export default function CandleControls() {
     // sets the status message.
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
+    // One press confirms (NIrob, 2026-12-26): instant feedback on
+    // the tap itself, write in the background, button never
+    // disabled — no 2/3 clicks, whichever he presses registers.
+    setSuccess(
+      `Confirmed ${candleDirection} — ${market.symbol} candle will close ` +
+        `${candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'}.`,
+    )
     try {
       // A drift running against the confirmed direction stops now,
       // so it cannot fight the confirmed close colour.
@@ -1105,7 +1123,7 @@ export default function CandleControls() {
             onClick={() => void handleDriftTap('UP')}
             disabled={!market}
             aria-pressed={drift?.direction === 'UP'}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition-opacity hover:opacity-90 disabled:opacity-60 ${
+            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
               drift?.direction === 'UP'
                 ? 'border-up bg-up text-ink-950'
                 : 'border-up/50 bg-up/15 text-up'
@@ -1126,7 +1144,7 @@ export default function CandleControls() {
             onClick={() => void handleDriftTap('DOWN')}
             disabled={!market}
             aria-pressed={drift?.direction === 'DOWN'}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition-opacity hover:opacity-90 disabled:opacity-60 ${
+            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
               drift?.direction === 'DOWN'
                 ? 'border-down bg-down text-ink-950'
                 : 'border-down/50 bg-down/15 text-down'
@@ -1171,7 +1189,7 @@ export default function CandleControls() {
               </span>
             </div>
             <p className="mt-1 text-sm text-slate-300">
-              Confirm UP or DOWN now — whichever you press, the price
+              One press confirms — Confirm UP or DOWN now, whichever you press, the price
               moves slowly that way and that colour candle will close at{' '}
               {formatTime(candleCloseMs)}, no matter how far above or
               below the open the price is.
@@ -1205,7 +1223,7 @@ export default function CandleControls() {
                 type="button"
                 onClick={() => void handleConfirmDirection('UP')}
                 aria-pressed={confirmedDirection === 'UP'}
-                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition-opacity hover:opacity-90 ${
+                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition hover:opacity-90 active:scale-95 ${
                   confirmedDirection === 'UP'
                     ? 'border-up bg-up text-ink-950'
                     : 'border-up/60 bg-up/15 text-up'
@@ -1218,7 +1236,7 @@ export default function CandleControls() {
                 type="button"
                 onClick={() => void handleConfirmDirection('DOWN')}
                 aria-pressed={confirmedDirection === 'DOWN'}
-                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition-opacity hover:opacity-90 ${
+                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition hover:opacity-90 active:scale-95 ${
                   confirmedDirection === 'DOWN'
                     ? 'border-down bg-down text-ink-950'
                     : 'border-down/60 bg-down/15 text-down'
@@ -1267,16 +1285,16 @@ export default function CandleControls() {
           <button
             type="button"
             onClick={() => void handleGap('UP')}
-            disabled={submitting || !market}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-up/50 bg-up/15 px-4 py-3 text-sm font-bold text-up transition-opacity hover:opacity-90 disabled:opacity-60"
+            disabled={!market}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-up/50 bg-up/15 px-4 py-3 text-sm font-bold text-up transition hover:opacity-90 active:scale-95 disabled:opacity-60"
           >
             <Zap className="h-4 w-4" /> GAP UP {gapPct}%
           </button>
           <button
             type="button"
             onClick={() => void handleGap('DOWN')}
-            disabled={submitting || !market}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-down/50 bg-down/15 px-4 py-3 text-sm font-bold text-down transition-opacity hover:opacity-90 disabled:opacity-60"
+            disabled={!market}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-down/50 bg-down/15 px-4 py-3 text-sm font-bold text-down transition hover:opacity-90 active:scale-95 disabled:opacity-60"
           >
             <Zap className="h-4 w-4" /> GAP DOWN {gapPct}%
           </button>

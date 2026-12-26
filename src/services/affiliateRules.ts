@@ -93,14 +93,59 @@ export function publicUidCandidates(firebaseUid: string, count = 12): string[] {
   return Array.from({ length: count }, (_, salt) => publicUidFor(firebaseUid, salt))
 }
 
-/** Display UID: the stored (claimed) code wins, else deterministic. */
+/**
+ * UID stability (NIrob, 2026-12-26: "user panel er UID jeno kokhno
+ * change na hoy" — the UID must NEVER change):
+ *  - Assigned once: claimed in uidRegistry at profile creation (or
+ *    backfilled once when missing) and stored on the profile.
+ *  - The stored code ALWAYS wins for display — same across
+ *    login/logout, refresh, every device, and the guest ->
+ *    registered upgrade (same Firebase uid, same profile doc).
+ *  - Client code never overwrites a stored code (ensureProfile
+ *    only writes publicUid when absent) and Firestore rules lock
+ *    it once set (backfill-only + an explicit never-changes guard
+ *    on every profile update path; registry is create-only).
+ *  - Before the claim lands (legacy profile / rules unpublished)
+ *    the deterministic derivation shows, and it is pinned on this
+ *    device so the visible UID cannot flip between refreshes.
+ */
+function uidPinKey(firebaseUid: string): string {
+  return `nk-public-uid-${firebaseUid}`
+}
+
+export function resolveStablePublicUid(
+  firebaseUid: string,
+  storedPublicUid: unknown,
+): string {
+  if (isValidPublicUid(storedPublicUid)) {
+    try {
+      window.localStorage.setItem(uidPinKey(firebaseUid), storedPublicUid)
+    } catch {
+      // Storage unavailable — stored code still wins every read.
+    }
+    return storedPublicUid
+  }
+  try {
+    const pinned = window.localStorage.getItem(uidPinKey(firebaseUid))
+    if (isValidPublicUid(pinned)) return pinned
+  } catch {
+    // Fall through to the deterministic derivation.
+  }
+  const derived = publicUidFor(firebaseUid)
+  try {
+    window.localStorage.setItem(uidPinKey(firebaseUid), derived)
+  } catch {
+    // Derivation is deterministic across devices anyway.
+  }
+  return derived
+}
+
+/** Display UID: the stored (claimed) code wins, else stable pin/derivation. */
 export function displayPublicUid(
   firebaseUid: string,
   storedPublicUid: unknown,
 ): string {
-  return isValidPublicUid(storedPublicUid)
-    ? storedPublicUid
-    : publicUidFor(firebaseUid)
+  return resolveStablePublicUid(firebaseUid, storedPublicUid)
 }
 
 /* ------------------------------------------------------------------ */

@@ -22,7 +22,9 @@
     "test:batch-d": "node scripts/test-batch-d.ts",
     "test:chart-image": "node scripts/test-chart-image.ts",
     "test:admin-badges": "node scripts/test-admin-badges.ts",
-    "test:sync-devices-ban": "node_modules/.bin/tsc --ignoreConfig scripts/test-sync-devices-ban.ts --outDir /tmp/nk-trader-test-sync-devices-ban --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-sync-devices-ban/scripts/test-sync-devices-ban.js"
+    "test:sync-devices-ban": "node_modules/.bin/tsc --ignoreConfig scripts/test-sync-devices-ban.ts --outDir /tmp/nk-trader-test-sync-devices-ban --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-sync-devices-ban/scripts/test-sync-devices-ban.js",
+    "test:admin-notifications": "node scripts/test-admin-notifications.ts",
+    "test:uid-stability": "node scripts/test-uid-stability.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

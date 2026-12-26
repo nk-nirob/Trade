@@ -9,6 +9,22 @@ import { startServerClockSync } from './services/serverClock'
 // candle and its closing time) even when a device clock is skewed.
 startServerClockSync()
 
+// Register the notification/PWA service worker (NIrob, 2026-12-26:
+// the installed APP should receive admin notifications; the plain
+// web tab only needs online/background alerts). Registration alone
+// asks no permission — the Admin Panel asks after admin login, and
+// only admins who allow get notifications. Network-only fetch
+// handler, no caching, so it can never serve a stale shell.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker
+      .register('/firebase-messaging-sw.js', { scope: '/' })
+      .catch(() => {
+        // Unsupported/blocked: app works exactly as before.
+      })
+  })
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

@@ -32,6 +32,9 @@ import {
   Activity,
   ArrowLeft,
   Bell,
+  BellOff,
+  BellRing,
+  Download,
   Bot,
   ChartCandlestick,
   CreditCard,
@@ -100,6 +103,24 @@ import {
 } from '../services/adminBadges'
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
+import {
+  depositAlert,
+  duplicateEmailAlert,
+  loadNotifiedIds,
+  multipleLoginAlert,
+  newAlerts,
+  notificationPermission,
+  registerAdminPushToken,
+  registerAdminServiceWorker,
+  repeatedTradesAlert,
+  saveNotifiedIds,
+  shouldShowPermissionPrompt,
+  showAdminNotification,
+  supportAlert,
+  withdrawalAlert,
+  type AdminAlert,
+  type AdminNotificationPermission,
+} from '../services/adminNotifications'
 
 const inputClassName =
   'w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none'
@@ -461,6 +482,112 @@ export default function Admin({
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
+  // Browser notifications (NIrob, 2026-12-26): after logging in
+  // to the Admin Panel, ask notification permission — whoever
+  // allows gets browser notifications for new deposit / withdraw
+  // requests, support messages, duplicate-email attempts,
+  // repeated same-candle trades and multiple-login flags (also
+  // while the tab is in the background, via the service worker);
+  // whoever does not allow gets none, red dots still work.
+  // True closed-browser push additionally needs a server-side
+  // push sender (FCM + Cloud Functions) — see adminNotifications.ts.
+  const [notifPermission, setNotifPermission] =
+    useState<AdminNotificationPermission>('default')
+  const [notifPromptDismissed, setNotifPromptDismissed] = useState(false)
+  // PWA install (NIrob, 2026-12-26: the APP should get offline
+  // notifications; web not working offline is fine). Capture the
+  // browser install prompt; installed (standalone) app gets the
+  // same permission flow, ready for push delivery.
+  const [installPrompt, setInstallPrompt] = useState<{
+    prompt: () => Promise<void>
+  } | null>(null)
+  const [installDismissed, setInstallDismissed] = useState(false)
+  const isInstalledApp =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(display-mode: standalone)').matches ||
+      (window.navigator as { standalone?: boolean }).standalone === true)
+  const isIosDevice =
+    typeof navigator !== 'undefined' &&
+    /iphone|ipad|ipod/i.test(navigator.userAgent)
+  useEffect(() => {
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault()
+      setInstallPrompt(event as unknown as { prompt: () => Promise<void> })
+    }
+    window.addEventListener('beforeinstallprompt', onBeforeInstall)
+    return () =>
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+  }, [])
+  const permissionRef = useRef<AdminNotificationPermission>('default')
+  const notifiedRef = useRef<Set<string>>(new Set())
+  const baselineRef = useRef<Set<string>>(new Set())
+  const latestAlertsRef = useRef<Record<string, AdminAlert[]>>({})
+  useEffect(() => {
+    permissionRef.current = notifPermission
+  }, [notifPermission])
+  useEffect(() => {
+    if (gate !== 'admin' || !uid) return
+    setNotifPermission(notificationPermission())
+    notifiedRef.current = loadNotifiedIds(uid)
+    baselineRef.current = new Set()
+    latestAlertsRef.current = {}
+    void registerAdminServiceWorker()
+    // Already allowed on an earlier visit: refresh the FCM token
+    // registration (dormant until a VAPID key is configured).
+    if (notificationPermission() === 'granted') {
+      void registerAdminPushToken(uid)
+    }
+  }, [gate, uid])
+  const dispatchAlerts = useCallback(
+    (source: string, alerts: AdminAlert[]) => {
+      latestAlertsRef.current[source] = alerts
+      const isBaseline = !baselineRef.current.has(source)
+      baselineRef.current.add(source)
+      const fresh = newAlerts(alerts, notifiedRef.current, isBaseline)
+      if (isBaseline) {
+        // Pre-existing items: silent baseline, never spam.
+        alerts.forEach((a) => notifiedRef.current.add(a.id))
+        if (uid) saveNotifiedIds(uid, notifiedRef.current)
+        return
+      }
+      if (permissionRef.current !== 'granted') return
+      fresh.slice(0, 3).forEach((a) => void showAdminNotification(a))
+      fresh.forEach((a) => notifiedRef.current.add(a.id))
+      if (uid && fresh.length > 0) saveNotifiedIds(uid, notifiedRef.current)
+    },
+    [uid],
+  )
+  const enableNotifications = useCallback(async () => {
+    if (!('Notification' in window)) {
+      setNotifPermission('unsupported')
+      return
+    }
+    const result = await Notification.requestPermission()
+    setNotifPermission(result)
+    permissionRef.current = result
+    if (result !== 'granted' || !uid) return
+    await registerAdminServiceWorker()
+    void registerAdminPushToken(uid)
+    // Anything that arrived while permission was undecided now
+    // notifies once (capped); baseline items were already marked.
+    const pending = Object.values(latestAlertsRef.current).flatMap((alerts) =>
+      newAlerts(alerts, notifiedRef.current, false),
+    )
+    pending.slice(0, 3).forEach((a) => void showAdminNotification(a))
+    pending.forEach((a) => notifiedRef.current.add(a.id))
+    saveNotifiedIds(uid, notifiedRef.current)
+    if (pending.length === 0) {
+      void showAdminNotification({
+        id: 'test',
+        kind: 'support',
+        title: 'Admin notifications on',
+        body: 'New deposit, withdraw, support and security alerts will appear here.',
+        hash: '#dashboard',
+        createdMs: null,
+      })
+    }
+  }, [uid])
+
   // Red-dot notifications (NIrob, 2026-12-26): a new deposit
   // request, withdraw request or support message puts a red dot
   // on that sidebar option; opening the section (seen) clears it.
@@ -481,6 +608,10 @@ export default function Admin({
         collectionName: string,
         section: BadgeSectionId,
         isUnseenItem: (data: Record<string, unknown>) => boolean,
+        buildAlert: (
+          id: string,
+          data: Record<string, unknown>,
+        ) => AdminAlert | null,
       ) =>
         onSnapshot(
           query(
@@ -501,23 +632,29 @@ export default function Admin({
             setLatestBadgeMs((prev) =>
               prev[section] === latest ? prev : { ...prev, [section]: latest },
             )
+            const alerts: AdminAlert[] = []
+            snapshot.forEach((d) => {
+              const alert = buildAlert(d.id, d.data() as Record<string, unknown>)
+              if (alert) alerts.push(alert)
+            })
+            dispatchAlerts(section, alerts)
           },
           () => {
             // Rules not published yet — no dot, never a crash.
           },
         )
       unsubs = [
-        watch('depositRequests', 'deposits', (d) => d.status === 'pending'),
-        watch('withdrawRequests', 'withdrawals', (d) => d.status === 'pending'),
-        watch('supportMessages', 'support', (d) => d.status === 'new'),
+        watch('depositRequests', 'deposits', (d) => d.status === 'pending', depositAlert),
+        watch('withdrawRequests', 'withdrawals', (d) => d.status === 'pending', withdrawalAlert),
+        watch('supportMessages', 'support', (d) => d.status === 'new', supportAlert),
         // Duplicate-email sign-up attempts dot the Dashboard option.
-        watch('duplicateEmailAttempts', 'duplicateEmails', (d) => d.seen !== true),
+        watch('duplicateEmailAttempts', 'duplicateEmails', (d) => d.seen !== true, duplicateEmailAlert),
       ]
     } catch {
       unsubs = []
     }
     return () => unsubs.forEach((u) => u())
-  }, [gate])
+  }, [gate, dispatchAlerts])
   // Repeated same-candle trades (NIrob, 2026-12-26): 1-4 users
   // repeatedly trading one candle puts a red dot on Dashboard and
   // an alert entry there, updating as it repeats.
@@ -530,8 +667,18 @@ export default function Admin({
       setLatestBadgeMs((prev) =>
         prev.repeatedTrades === latest ? prev : { ...prev, repeatedTrades: latest },
       )
+      dispatchAlerts('repeatedTrades', alerts.map(repeatedTradesAlert))
     })
-  }, [gate])
+  }, [gate, dispatchAlerts])
+  // Multiple-login flags (more than 4 active devices) also fire a
+  // browser notification when a user newly trips the flag.
+  useEffect(() => {
+    if (gate !== 'admin' || lastRefreshedAt === null) return
+    dispatchAlerts(
+      'multipleLogin',
+      users.filter((u) => u.multipleLogin).map(multipleLoginAlert),
+    )
+  }, [gate, users, lastRefreshedAt, dispatchAlerts])
   const badgeFor = useCallback(
     (id: AdminSectionId): boolean => {
       if (id === 'dashboard') {
@@ -812,6 +959,45 @@ export default function Admin({
           <div className="ml-auto flex items-center gap-2">
             <button
               type="button"
+              aria-label={
+                notifPermission === 'granted'
+                  ? 'Admin notifications on — send a test notification'
+                  : 'Enable admin notifications'
+              }
+              title={
+                notifPermission === 'granted'
+                  ? 'Admin notifications on'
+                  : notifPermission === 'denied'
+                    ? 'Admin notifications blocked in browser settings'
+                    : 'Enable admin notifications'
+              }
+              onClick={() => {
+                if (notifPermission === 'granted') {
+                  void showAdminNotification({
+                    id: 'test',
+                    kind: 'support',
+                    title: 'Admin notifications on',
+                    body: 'New deposit, withdraw, support and security alerts will appear here.',
+                    hash: '#dashboard',
+                    createdMs: null,
+                  })
+                } else {
+                  setNotifPromptDismissed(false)
+                  void enableNotifications()
+                }
+              }}
+              className="rounded-xl border border-ink-600 p-2.5 text-slate-200 hover:bg-ink-800"
+            >
+              {notifPermission === 'granted' ? (
+                <BellRing className="h-4 w-4 text-accent" />
+              ) : notifPermission === 'denied' || notifPermission === 'unsupported' ? (
+                <BellOff className="h-4 w-4 text-slate-500" />
+              ) : (
+                <Bell className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={onGoTrade}
               className="hidden items-center gap-1.5 rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800 sm:inline-flex"
             >
@@ -830,6 +1016,120 @@ export default function Admin({
         </header>
 
         <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+          {shouldShowPermissionPrompt(notifPermission, notifPromptDismissed) && (
+            <div className="mb-6 rounded-2xl border border-accent/40 bg-accent/10 px-4 py-4 sm:px-5">
+              <p className="flex items-center gap-2 text-sm font-bold text-white">
+                <BellRing className="h-5 w-5 text-accent" />
+                Enable admin notifications?
+              </p>
+              <p className="mt-1 text-sm text-slate-300">
+                Allow notifications and this device will alert you for new
+                deposit requests, withdraw requests, support messages and
+                security alerts — even while this tab is in the background.
+                If you do not allow, no notifications will be sent; the red
+                dots in the menu still work.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void enableNotifications()}
+                  className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+                >
+                  Allow notifications
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNotifPromptDismissed(true)}
+                  className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
+                >
+                  Not now
+                </button>
+              </div>
+            </div>
+          )}
+          {notifPermission === 'denied' && !notifPromptDismissed && (
+            <div className="mb-6 rounded-2xl border border-ink-600 bg-ink-900 px-4 py-4 sm:px-5">
+              <p className="flex items-center gap-2 text-sm font-bold text-white">
+                <BellOff className="h-5 w-5 text-slate-400" />
+                Admin notifications are blocked
+              </p>
+              <p className="mt-1 text-sm text-slate-400">
+                This browser is set to block notifications for this site, so
+                no admin notifications will arrive here. To turn them on,
+                open the browser site settings for nstrade.vercel.app, set
+                Notifications to Allow, then reload this panel. The red dots
+                in the menu still work.
+              </p>
+              <button
+                type="button"
+                onClick={() => setNotifPromptDismissed(true)}
+                className="mt-3 rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+          {notifPermission === 'unsupported' && !notifPromptDismissed && (
+            <div className="mb-6 rounded-2xl border border-ink-600 bg-ink-900 px-4 py-4 sm:px-5">
+              <p className="flex items-center gap-2 text-sm font-bold text-white">
+                <BellOff className="h-5 w-5 text-slate-400" />
+                Notifications are not supported in this browser
+              </p>
+              <p className="mt-1 text-sm text-slate-400">
+                This browser cannot show admin notifications (on iPhone,
+                add the site to the Home Screen first). The red dots in the
+                menu still work.
+              </p>
+              <button
+                type="button"
+                onClick={() => setNotifPromptDismissed(true)}
+                className="mt-3 rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+          {!isInstalledApp && !installDismissed && (
+            <div className="mb-6 rounded-2xl border border-ink-600 bg-ink-900 px-4 py-4 sm:px-5">
+              <p className="flex items-center gap-2 text-sm font-bold text-white">
+                <Download className="h-5 w-5 text-accent" />
+                Install the NS Trader app for notifications
+              </p>
+              <p className="mt-1 text-sm text-slate-400">
+                Install NS Trader as an app on this phone and allow
+                notifications inside the app — admin alerts (deposit,
+                withdraw, support, security) are set up for the app.
+                In a plain web tab, notifications arrive while the tab
+                is open or in the background.
+                {isIosDevice
+                  ? ' On iPhone: tap Share, then Add to Home Screen, open the app, sign in to the Admin Panel and allow notifications.'
+                  : installPrompt
+                    ? ''
+                    : ' If no install button appears, use the browser menu: Install app / Add to Home screen.'}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {installPrompt && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void installPrompt.prompt()
+                      setInstallPrompt(null)
+                    }}
+                    className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+                  >
+                    Install app
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setInstallDismissed(true)}
+                  className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
+                >
+                  Not now
+                </button>
+              </div>
+            </div>
+          )}
           {activeSection === 'dashboard' && (
             <>
               <div>

@@ -742,6 +742,30 @@ service cloud.firestore {
         && request.resource.data.seen is bool;
     }
 
+    // ---- Admin push tokens (offline notifications) ----------------
+    // FCM registration tokens for admins who allowed browser
+    // notifications (NIrob, 2026-12-26). Registered by the admin's
+    // own browser only when a public VAPID key is configured; a
+    // future push sender (Cloud Functions / FCM server side, which
+    // bypasses these rules) reads them to deliver closed-browser
+    // push. No client other than the owning admin touches them.
+    function validAdminPushToken() {
+      let d = request.resource.data;
+      return d.uid == request.auth.uid
+        && d.token is string
+        && d.token.size() >= 20
+        && d.token.size() <= 512
+        && d.userAgent is string
+        && d.userAgent.size() <= 200
+        && d.updatedAt == request.time
+        && d.keys().hasOnly(['uid', 'token', 'userAgent', 'updatedAt']);
+    }
+
+    match /adminPushTokens/{tokenId} {
+      allow read, delete: if isAdmin() && resource.data.uid == request.auth.uid;
+      allow create, update: if isAdmin() && validAdminPushToken();
+    }
+
     // ---- Market settings + candle control + live totals -----------
     // settings/markets holds admin-added custom markets, built-in
     // overrides (payout/min/max/enabled) and per-market Auto Mode
@@ -841,9 +865,16 @@ service cloud.firestore {
       // upgrade, or an admin real-balance change. NO client write
       // may change `role` — not the owner, not an admin (2026-12-26);
       // role edits happen only in the Firebase console.
-      allow update: if (isOwner(uid) && (validOwnerProfileUpdate(uid)
+      // publicUid NEVER changes once set (NIrob, 2026-12-26): this
+      // guard sits over every update path — owner, guest upgrade,
+      // affiliate claim and admin alike. It may only be ADDED by
+      // the one-time backfill when absent (validAffiliateBackfill).
+      allow update: if (!resource.data.keys().hasAny(['publicUid'])
+            || request.resource.data.get('publicUid', null)
+                == resource.data.publicUid)
+        && ((isOwner(uid) && (validOwnerProfileUpdate(uid)
           || validGuestUpgradeUpdate(uid) || validAffiliateClaimCredit(uid)))
-        || (isAdmin() && (validAdminRealBalanceUpdate() || validAdminBanUpdate()));
+        || (isAdmin() && (validAdminRealBalanceUpdate() || validAdminBanUpdate())));
       allow delete: if false;
 
       // Live demo trading state (balance, open positions, history,
