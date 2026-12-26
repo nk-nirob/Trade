@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from 'react'
 import Home from './pages/Home'
+import InstallAppBanner from './components/InstallAppBanner'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { captureReferralFromUrl } from './services/affiliate'
 import type { OtcPair } from './types'
@@ -205,6 +206,7 @@ function AppContent() {
   if (page === 'trade') {
     return (
       <Suspense fallback={<PageLoading />}>
+        <InstallAppBanner isRegistered={user !== null && !user.isAnonymous} />
         <Trade
         onGoHome={() => setPage('home')}
         onGoSignIn={() => setPage('signin')}
@@ -215,7 +217,12 @@ function AppContent() {
     )
   }
 
-  return <Home onGoTrade={goTrade} onGoSignIn={() => setPage('signin')} />
+  return (
+    <>
+      <InstallAppBanner isRegistered={user !== null && !user.isAnonymous} />
+      <Home onGoTrade={goTrade} onGoSignIn={() => setPage('signin')} />
+    </>
+  )
 }
 
 export default function App() {

@@ -14,6 +14,7 @@ import {
   supportAlert,
   withdrawalAlert,
 } from '../src/services/adminNotifications.ts'
+import { shouldShowInstallBanner } from '../src/services/installApp.ts'
 
 let failures = 0
 function assert(condition: boolean, message: string): void {
@@ -119,9 +120,21 @@ assert(candle.includes('active:scale-95'), 'buttons give instant tactile feedbac
 assert(candle.includes('Confirmed ${candleDirection}'), 'confirm gives instant feedback on tap')
 assert(!candle.includes('window.confirm'), 'no confirmation dialog on candle buttons')
 
+// User-panel install banner (NIrob 2026-12-26): website registered
+// users are asked; guests, installed app, and recent dismiss are not.
+const bannerBase = { isRegistered: true, isInstalled: false, dismissedAtMs: null, nowMs: 1_000_000_000 }
+assert(shouldShowInstallBanner(bannerBase), 'registered website user sees Install app banner')
+assert(!shouldShowInstallBanner({ ...bannerBase, isRegistered: false }), 'guest is not asked to install')
+assert(!shouldShowInstallBanner({ ...bannerBase, isInstalled: true }), 'installed app hides banner')
+assert(!shouldShowInstallBanner({ ...bannerBase, dismissedAtMs: bannerBase.nowMs - 1000 }), 'Not now does not spam')
+assert(shouldShowInstallBanner({ ...bannerBase, dismissedAtMs: bannerBase.nowMs - 8 * 24 * 60 * 60 * 1000 }), 'banner returns after a week')
+const appTsx = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+assert(appTsx.includes('InstallAppBanner'), 'user panel (Home/Trade) renders InstallAppBanner')
+
 if (failures > 0) {
   console.error(`\n${failures} test(s) FAILED`)
   process.exitCode = 1
 } else {
   console.log('\nAll admin-notification tests passed.')
 }
+
