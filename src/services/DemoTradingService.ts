@@ -21,7 +21,7 @@ import {
   OTC_PAIRS,
   formatDurationMmSs,
 } from './otcPairs'
-import { findLatestMarket } from './marketControl'
+import { clampPayoutPercent, findLatestMarket } from './marketControl'
 import {
   MAX_TRADE_USD,
   MIN_TRADE_USD,
@@ -57,7 +57,7 @@ export function decideBinaryOutcome(
   return won ? 'WIN' : 'LOSS'
 }
 
-/** Binary P&L: win = +stake * payout%, loss = -stake, tie = 0. */
+/** Binary P&L: win = +stake * payout%, loss = -stake, tie/refund = 0. */
 export function calculateBinaryPnl(
   outcome: BinaryOutcome,
   amountUsd: number,
@@ -160,7 +160,10 @@ export class DemoTradingService implements TradingService {
         `Invalid trade duration. Choose between ${formatDurationMmSs(MIN_TRADE_DURATION_SECONDS)} and ${formatDurationMmSs(MAX_TRADE_DURATION_SECONDS)}.`,
       )
     }
-    if (req.payoutPercent <= 0) throw new Error('Invalid payout percent.')
+    if (!Number.isFinite(req.payoutPercent)) throw new Error('Invalid payout percent.')
+    // Settlement snapshot: the effective payout at placement, clamped
+    // 30-95 like every other payout entry point.
+    const payoutPercent = clampPayoutPercent(req.payoutPercent)
 
     const now = serverNowMs()
     // Local-time trades may carry an explicit entry/expiry: entry is
@@ -192,7 +195,7 @@ export class DemoTradingService implements TradingService {
       createdAt: now,
       durationSeconds: actualDurationSeconds,
       expiresAt,
-      payoutPercent: req.payoutPercent,
+      payoutPercent,
       entryAt,
       pendingEntry: pendingEntry || undefined,
       accountMode: mode,
@@ -208,7 +211,7 @@ export class DemoTradingService implements TradingService {
       priceUsd: req.entryPriceUsd,
       status: 'OPEN',
       createdAt: position.createdAt,
-      payoutPercent: req.payoutPercent,
+      payoutPercent,
       durationSeconds: actualDurationSeconds,
       expiresAt: position.expiresAt,
       entryAt,
@@ -238,19 +241,30 @@ export class DemoTradingService implements TradingService {
     return updated
   }
 
-  async settleBinaryPosition(positionId: string, exitPriceUsd: number): Promise<BinarySettlement> {
+  async settleBinaryPosition(
+    positionId: string,
+    exitPriceUsd: number,
+    refundDirection?: Direction | null,
+  ): Promise<BinarySettlement> {
     const position = this.positions.get(positionId)
     if (!position) throw new Error('Position not found.')
     if (position.status !== 'OPEN') throw new Error('Position is already closed.')
     if (position.payoutPercent === undefined) {
       throw new Error('Position is not a fixed-time trade.')
     }
-    const outcome = decideBinaryOutcome(position.direction, position.entryPriceUsd, exitPriceUsd)
+    // Equal UP/DOWN totals marker: the refund side gets its stake
+    // back (REFUND, P&L $0) whatever the close; the other side
+    // settles by price, and the auto ramp crossed its entries, so
+    // it loses. No marker = ordinary price settlement.
+    const outcome: BinaryOutcome =
+      refundDirection != null && position.direction === refundDirection
+        ? 'REFUND'
+        : decideBinaryOutcome(position.direction, position.entryPriceUsd, exitPriceUsd)
     const pnl = calculateBinaryPnl(outcome, position.amountUsd, position.payoutPercent)
     const creditUsd =
       outcome === 'WIN'
         ? position.amountUsd + pnl
-        : outcome === 'TIE'
+        : outcome === 'TIE' || outcome === 'REFUND'
           ? position.amountUsd
           : 0
     const closed: Position = {

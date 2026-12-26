@@ -42,7 +42,9 @@ import {
   confirmedDirectionForCandle,
   isConfirmPromptWindow,
   marketIdOf,
+  parseAutoEqualEventId,
   parseAutoEventId,
+  parseAutoRampEventId,
   parseCandleDirectiveEventId,
   parseDriftEventId,
   runningCandleBucket,
@@ -97,6 +99,14 @@ function sourceLabel(event: MarketEvent): string {
   if (parseCandleDirectiveEventId(event.id) !== null) return `CANDLE ${event.direction}`
   if (event.source === 'gap') return 'GAP'
   if (event.source === 'auto') {
+    const ramp = parseAutoRampEventId(event.id)
+    if (ramp) return `AUTO RAMP ${timeframeLabel(ramp.timeframeSeconds)}`
+    const equal = parseAutoEqualEventId(event.id)
+    if (equal) {
+      return equal.refundDirection
+        ? `AUTO EQUAL — ${equal.refundDirection} REFUND`
+        : 'AUTO EQUAL CLEARED'
+    }
     const auto = parseAutoEventId(event.id)
     return auto ? `AUTO ${timeframeLabel(auto.timeframeSeconds)}` : 'AUTO'
   }
@@ -232,12 +242,20 @@ const EventHistory = memo(function EventHistory(props: {
                     {formatTime(parseCandleDirectiveEventId(event.id)!.candleCloseMs)}
                   </span>
                 )}
-                {event.source === 'auto' && parseAutoEventId(event.id) !== null && (
-                  <span className="text-xs text-slate-400">
-                    {timeframeLabel(parseAutoEventId(event.id)!.timeframeSeconds)} candle,
-                    closes {formatTime(parseAutoEventId(event.id)!.candleCloseMs)}
-                  </span>
-                )}
+                {event.source === 'auto' &&
+                  (parseAutoEventId(event.id) ?? parseAutoRampEventId(event.id) ?? parseAutoEqualEventId(event.id)) !== null && (
+                    <span className="text-xs text-slate-400">
+                      {timeframeLabel(
+                        (parseAutoEventId(event.id) ?? parseAutoRampEventId(event.id) ?? parseAutoEqualEventId(event.id))!
+                          .timeframeSeconds,
+                      )}{' '}
+                      candle, closes{' '}
+                      {formatTime(
+                        (parseAutoEventId(event.id) ?? parseAutoRampEventId(event.id) ?? parseAutoEqualEventId(event.id))!
+                          .candleCloseMs,
+                      )}
+                    </span>
+                  )}
                 {event.source === 'auto' &&
                   event.upTotalUsd !== undefined &&
                   event.downTotalUsd !== undefined && (
@@ -489,13 +507,13 @@ export default function CandleControls() {
           confirmedDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
         }. You can still change it until close; the last confirm wins.`
       : fallback.state === 'auto-decides' && fallback.decision
-        ? `No confirm: Auto will decide — ${fallback.decision.majorityDirection} has more live dollars, so ${fallback.decision.majorityDirection} loses and the smaller side profits.`
+        ? `No confirm: Auto will decide — from 19 seconds before the close the candle moves slowly toward the smaller side; ${fallback.decision.majorityDirection} has more live dollars, so ${fallback.decision.majorityDirection} loses and the smaller side profits.`
         : fallback.state === 'auto-off'
           ? 'No confirm: Auto Mode is OFF for this market (saved setting), so the candle closes naturally. Turn Auto ON above and Save for the majority-loses fallback.'
           : fallback.state === 'threshold-not-met'
             ? `No confirm: Auto is ON but the larger live side does not exceed the $${(savedAuto?.thresholdUsd ?? 100).toLocaleString('en-US')} threshold, so the candle closes naturally.`
             : fallback.state === 'equal-sides'
-              ? 'No confirm: live UP and DOWN totals are equal, so Auto decides nothing and the candle closes naturally.'
+              ? 'No confirm: live UP and DOWN totals are exactly equal, so Auto refunds one side (stake back) and the other side loses — not everyone loses.'
               : 'No confirm: no live trades expire at this close, so Auto decides nothing and the candle closes naturally.'
 
   async function handleCleanStaleLiveTrades(): Promise<void> {
@@ -953,15 +971,18 @@ export default function CandleControls() {
         <p className="mt-1 text-xs text-slate-400">
           Auto Mode decides every timeframe candle close (5s to 1d): if one
           side&apos;s live total expiring at that close exceeds the threshold,
-          Auto gaps against that side and closes beyond its trade entries,
-          so that side loses and the smaller side wins — for example a small
-          red candle with more DOWN dollars gaps UP to close above every
-          DOWN entry. The deciding gap % is the margin beyond those entries
-          and the minimum move; the move is capped at 15%, so entries
-          farther than that cannot be fully crossed. Unless you confirm UP
-          or DOWN in the last 20 seconds, which always wins. Set the
-          threshold to any dollar amount (for example 100 or 1000). An admin
-          must be signed in online near the close for Auto Mode to fire.
+          from 19 seconds before the close (the whole candle under 19s) the
+          candle moves slowly and normally toward the smaller side and
+          closes beyond the larger side&apos;s trade entries, so that side
+          loses wherever its trades were taken — for example a small red
+          candle with more DOWN dollars moves UP to close above every DOWN
+          entry. Exactly equal UP/DOWN totals: one side is refunded and the
+          other loses. The deciding gap % is the margin beyond those
+          entries; each move is capped at 15% and chained when farther.
+          Unless you confirm UP or DOWN in the last 20 seconds, which
+          always wins. Set the threshold to any dollar amount (for example
+          100 or 1000). An admin must be signed in online during the last
+          19 seconds for Auto Mode to fire.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-3 sm:max-w-md">
           <div>

@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react'
 import { OTC_PAIRS } from '../services/otcPairs'
+import { effectivePayoutPercent } from '../services/marketControl'
 import {
   fetchOwnLeaderboardEntry,
   fetchTopLeaderboard,
@@ -244,7 +245,7 @@ export function AddMarketModal({
                       <span className="block text-sm font-bold text-white">{pair.symbol}</span>
                     </span>
                     <span className="mt-0.5 block text-xs text-slate-500">
-                      Payout {pair.payoutPercent}%
+                      Payout {effectivePayoutPercent(pair, serverNowMs())}%
                     </span>
                   </span>
                 </span>
@@ -349,7 +350,7 @@ export function MobileMarketSheet({
                       <span className="block text-sm font-bold text-white">{pair.symbol}</span>
                     </span>
                     <span className="mt-0.5 block text-xs text-slate-500">
-                      Payout {pair.payoutPercent}%
+                      Payout {effectivePayoutPercent(pair, serverNowMs())}%
                     </span>
                   </span>
                 </span>

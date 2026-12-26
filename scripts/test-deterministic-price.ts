@@ -195,6 +195,36 @@ const BASE_EURUSD = 1.085
   assert(drift < 0.1, `no long-term drift: 1d candle 400 days ago is within 10% of base (got ${(drift * 100).toFixed(2)}%)`)
 }
 
+// ---------------------------------------------------------------- trend runs
+// NIrob (2026-12-26): candles must trend in runs up/down, not pure
+// chop. Same-direction neighbours must beat the old step-constant
+// series (~36% at 1m) by a wide margin at the main timeframes, on
+// every market, with mean run length above 2 at 1m/5m.
+{
+  for (const [symbol, base] of [
+    [USD_BDT, BASE_BDT],
+    [EUR_USD, BASE_EURUSD],
+    ['NKB', 100],
+  ] as const) {
+    for (const tf of [60, 300]) {
+      const candles = closedCandles(symbol, base, tf, T0, 2000)
+      const dirs = candles
+        .map((c) => Math.sign(c.close - c.open))
+        .filter((d) => d !== 0)
+      let same = 0
+      for (let i = 1; i < dirs.length; i++) if (dirs[i] === dirs[i - 1]) same++
+      const samePct = (100 * same) / (dirs.length - 1)
+      let runs = 1
+      for (let i = 1; i < dirs.length; i++) if (dirs[i] !== dirs[i - 1]) runs++
+      const meanRun = dirs.length / runs
+      assert(
+        samePct > 52 && meanRun > 2,
+        `trend runs ${symbol} ${tf}s: same-direction ${samePct.toFixed(1)}%, mean run ${meanRun.toFixed(2)}`,
+      )
+    }
+  }
+}
+
 // ---------------------------------------------------------------- performance
 {
   const start = Date.now()

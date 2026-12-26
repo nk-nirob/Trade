@@ -16,7 +16,9 @@ export type Direction = 'UP' | 'DOWN'
 export type AccountMode = 'demo' | 'real'
 
 /** Binary (fixed-time) trade outcome, decided at expiry. */
-export type BinaryOutcome = 'WIN' | 'LOSS' | 'TIE'
+/** REFUND: equal UP/DOWN live totals — this side's stake is returned
+    (P&L $0) while the other side loses. See marketControl. */
+export type BinaryOutcome = 'WIN' | 'LOSS' | 'TIE' | 'REFUND'
 
 export type OrderStatus = 'OPEN' | 'CLOSED' | 'CANCELLED'
 
@@ -24,8 +26,11 @@ export type OrderStatus = 'OPEN' | 'CLOSED' | 'CANCELLED'
 export interface OtcPair {
   /** e.g. "USD/BDT (OTC)" */
   symbol: string
-  /** Demo payout percent, e.g. 94 means a win pays back stake + 94%. */
+  /** Manual payout anchor %, clamped 30-95; 94 = win pays stake + 94%. */
   payoutPercent: number
+  /** Payout auto mode (default ON): effective payout rises/falls
+      deterministically around the anchor within 30-95%. */
+  payoutAuto?: boolean
   /** Simulated starting price. */
   basePrice: number
   decimals: number

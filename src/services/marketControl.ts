@@ -70,7 +70,10 @@ export function decimalsForBasePrice(basePrice: number): number {
 export interface CustomMarket {
   id: string
   symbol: string
+  /** Manual payout anchor %, clamped 30-95 (see clampPayoutPercent). */
   payoutPercent: number
+  /** Payout auto mode: effective payout rises/falls around the anchor. Default ON. */
+  payoutAuto?: boolean
   basePrice: number
   decimals: number
   minTradeUsd: number
@@ -81,6 +84,7 @@ export interface CustomMarket {
 /** Admin overrides for one BUILT-IN market (keyed by market id). */
 export interface MarketOverride {
   payoutPercent?: number
+  payoutAuto?: boolean
   minTradeUsd?: number
   maxTradeUsd?: number
   enabled?: boolean
@@ -110,6 +114,81 @@ export const EMPTY_MARKET_SETTINGS: MarketSettings = {
 export const MAX_CUSTOM_MARKETS = 50
 export const DEFAULT_AUTO_GAP_PCT = 0.2
 
+/* ------------------------------------------------------------------ */
+/* Payout %: manual clamp 30-95 + deterministic auto mode              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * NIrob's payout rule (2026-12-26): payout % — manual/customize AND
+ * auto mode — always stays within 30%-95%. Every entry point clamps:
+ * admin forms, settings parsing (normalize), validation, merged
+ * built-ins/customs and the settlement snapshot at placement.
+ */
+export const MIN_PAYOUT_PERCENT = 30
+export const MAX_PAYOUT_PERCENT = 95
+
+/** Clamp a payout % into 30-95 (non-finite falls back to the minimum). */
+export function clampPayoutPercent(value: number): number {
+  if (!Number.isFinite(value)) return MIN_PAYOUT_PERCENT
+  return Math.min(MAX_PAYOUT_PERCENT, Math.max(MIN_PAYOUT_PERCENT, value))
+}
+
+function payoutHash01(seedText: string, block: number): number {
+  let h = 0x811c9dc5
+  for (let i = 0; i < seedText.length; i++) {
+    h ^= seedText.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  let x = ((h >>> 0) ^ Math.imul(block | 0, 0x9e3779b1)) >>> 0
+  x = Math.imul(x ^ (x >>> 16), 0x21f0aaad)
+  x = Math.imul(x ^ (x >>> 15), 0x735a2d97)
+  return ((x ^ (x >>> 15)) >>> 0) / 4294967296
+}
+
+/**
+ * Deterministic auto payout for one market at `atMs`: the manual
+ * payout is the anchor and the effective payout rises/falls smoothly
+ * around it (two smooth value-noise scales, ~4-minute and ~37-minute
+ * blocks, combined swing up to ±18 points), always clamped 30-95 and
+ * rounded to a whole percent like the manual values. Pure function of
+ * (symbol, anchor, time) — every device shows the same payout at the
+ * same second, and a trade snapshots the effective value at placement.
+ */
+export function autoPayoutPercent(
+  symbol: string,
+  anchorPayoutPercent: number,
+  atMs: number,
+): number {
+  const anchor = clampPayoutPercent(anchorPayoutPercent)
+  let swing = 0
+  for (const [blockMs, amp] of [
+    [4 * 60_000, 11],
+    [37 * 60_000, 7],
+  ] as const) {
+    const pos = atMs / blockMs
+    const block = Math.floor(pos)
+    const frac = pos - block
+    const smooth = frac * frac * (3 - 2 * frac)
+    const u0 = payoutHash01(`${symbol}|payout|${blockMs}`, block) * 2 - 1
+    const u1 = payoutHash01(`${symbol}|payout|${blockMs}`, block + 1) * 2 - 1
+    swing += amp * (u0 + (u1 - u0) * smooth)
+  }
+  return Math.round(clampPayoutPercent(anchor + swing))
+}
+
+/**
+ * The payout % a user actually sees / trades at right now: auto mode
+ * (default ON per market) rises/falls deterministically around the
+ * manual anchor; OFF shows the clamped manual value exactly.
+ */
+export function effectivePayoutPercent(
+  pair: Pick<OtcPair, 'symbol' | 'payoutPercent' | 'payoutAuto'>,
+  atMs: number,
+): number {
+  if (pair.payoutAuto === false) return clampPayoutPercent(pair.payoutPercent)
+  return autoPayoutPercent(pair.symbol, pair.payoutPercent, atMs)
+}
+
 function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
@@ -134,7 +213,8 @@ function normalizeCustomMarket(raw: unknown): CustomMarket | null {
   return {
     id: marketIdForSymbol(symbol),
     symbol,
-    payoutPercent: clamp(payoutPercent, 1, 500),
+    payoutPercent: clampPayoutPercent(payoutPercent),
+    payoutAuto: item.payoutAuto !== false,
     basePrice,
     decimals:
       decimals !== null && decimals >= 0 && decimals <= 8
@@ -184,7 +264,8 @@ export function normalizeMarketSettings(data: unknown): MarketSettings {
     const payout = num(item.payoutPercent)
     const min = num(item.minTradeUsd)
     const max = num(item.maxTradeUsd)
-    if (payout !== null) override.payoutPercent = clamp(payout, 1, 500)
+    if (payout !== null) override.payoutPercent = clampPayoutPercent(payout)
+    if (typeof item.payoutAuto === 'boolean') override.payoutAuto = item.payoutAuto
     if (min !== null && min > 0) override.minTradeUsd = min
     if (max !== null && max > 0) override.maxTradeUsd = max
     if (typeof item.enabled === 'boolean') override.enabled = item.enabled
@@ -227,7 +308,8 @@ export function mergeMarkets(settings: MarketSettings): OtcPair[] {
       id,
       custom: false,
       enabled: override?.enabled !== false,
-      payoutPercent: override?.payoutPercent ?? pair.payoutPercent,
+      payoutPercent: clampPayoutPercent(override?.payoutPercent ?? pair.payoutPercent),
+      payoutAuto: override?.payoutAuto !== false,
       minTradeUsd: override?.minTradeUsd ?? pair.minTradeUsd,
       maxTradeUsd: Math.max(
         override?.minTradeUsd ?? pair.minTradeUsd,
@@ -237,7 +319,8 @@ export function mergeMarkets(settings: MarketSettings): OtcPair[] {
   })
   const customs = settings.customMarkets.map((market) => ({
     symbol: market.symbol,
-    payoutPercent: market.payoutPercent,
+    payoutPercent: clampPayoutPercent(market.payoutPercent),
+    payoutAuto: market.payoutAuto !== false,
     basePrice: market.basePrice,
     decimals: market.decimals,
     kind: 'demo' as const,
@@ -281,8 +364,8 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
     }
     seenSymbols.add(symbol.toUpperCase())
     seenIds.add(id)
-    if (!Number.isFinite(market.payoutPercent) || market.payoutPercent < 1 || market.payoutPercent > 500) {
-      throw new Error(`Payout for ${symbol} must be between 1% and 500%.`)
+    if (!Number.isFinite(market.payoutPercent)) {
+      throw new Error(`Payout for ${symbol} must be a number (it is clamped to 30%-95%).`)
     }
     if (!Number.isFinite(market.basePrice) || market.basePrice <= 0) {
       throw new Error(`Base price for ${symbol} must be above 0.`)
@@ -296,7 +379,8 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
     return {
       id,
       symbol,
-      payoutPercent: market.payoutPercent,
+      payoutPercent: clampPayoutPercent(market.payoutPercent),
+      payoutAuto: market.payoutAuto !== false,
       basePrice: market.basePrice,
       decimals: decimalsForBasePrice(market.basePrice),
       minTradeUsd: market.minTradeUsd,
@@ -312,11 +396,12 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
     if (!raw) continue
     const override: MarketOverride = {}
     if (raw.payoutPercent !== undefined) {
-      if (!Number.isFinite(raw.payoutPercent) || raw.payoutPercent < 1 || raw.payoutPercent > 500) {
-        throw new Error(`Payout for ${pair.symbol} must be between 1% and 500%.`)
+      if (!Number.isFinite(raw.payoutPercent)) {
+        throw new Error(`Payout for ${pair.symbol} must be a number (it is clamped to 30%-95%).`)
       }
-      override.payoutPercent = raw.payoutPercent
+      override.payoutPercent = clampPayoutPercent(raw.payoutPercent)
     }
+    if (raw.payoutAuto !== undefined) override.payoutAuto = raw.payoutAuto
     const min = raw.minTradeUsd ?? pair.minTradeUsd
     const max = raw.maxTradeUsd ?? pair.maxTradeUsd
     if (!Number.isFinite(min) || min <= 0) {
@@ -564,6 +649,303 @@ export function hasAppliedEvents(events: readonly MarketEvent[]): boolean {
   return events.some(isAppliedEvent)
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Auto Mode slow ramp (last 19 seconds, tiny wicks, equal refund)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * NIrob's Auto Mode refinements (2026-12-26):
+ * - No last-instant deciding GAP. From 19 seconds before the close
+ *   (or the whole candle on timeframes shorter than 19s) the candle
+ *   moves SLOWLY / NORMALLY toward the minority side, completing by
+ *   the close and crossing the majority side's entry extreme — so
+ *   the majority loses wherever its trades were taken, mid-candle
+ *   entries included. Trades taken after the ramp starts are folded
+ *   in by correction segments: the scheduler re-decides from the
+ *   latest totals and glides the projected close to the new target.
+ * - The ramp is a smoothstep factor (like the confirm ramp), never an
+ *   instant jump, and it completes just before the close, so the
+ *   deciding move leaves a very small/short wick: high/low come from
+ *   the natural series plus the ramp path endpoints only — no
+ *   pre/post jump extremes are folded in for auto events. A manual
+ *   GAP tap can still gap instantly.
+ * - Exactly equal UP/DOWN live totals (both > $0, equal to the cent):
+ *   not everyone loses. One side is REFUNDED (stake back, P&L $0,
+ *   outcome REFUND) and the other side loses, via the same ramp
+ *   direction plus a settlement marker event every client reads the
+ *   same way. This applies whenever Auto is enabled for the market
+ *   (no threshold for the equal case — NIrob set none).
+ *
+ * Event ids (source 'auto', existing fields only, no rules change):
+ *   auto-ramp-{timeframeSeconds}-{candleCloseMs}-{index}
+ *     one ramp segment; index counts existing segments for that
+ *     close, so duplicate admin clients writing the same correction
+ *     collide on the same id and the transaction keeps one.
+ *   auto-equal-{timeframeSeconds}-{candleCloseMs}-{index}-{up|down|none}
+ *     settlement marker: the named side is refunded at that close
+ *     ('none' clears an earlier marker when totals stop being equal).
+ *     The marker never moves the price (magnitude is the 0.01 marker).
+ * A manual Confirm directive for the same close truncates any auto
+ * ramp at the press instant (factor freezes where it reached) and
+ * voids the equal marker — manual confirm stays decisive.
+ */
+export const AUTO_RAMP_WINDOW_MS = 19_000
+/** Stop writing auto segments this close to the close (delivery). */
+export const AUTO_RAMP_CUTOFF_MS = 250
+
+/** Ramp window for a candle: last 19s, or the whole short candle. */
+export function autoRampWindowMs(timeframeSeconds: number): number {
+  return Math.min(AUTO_RAMP_WINDOW_MS, timeframeSeconds * 1000)
+}
+
+/** True when the auto ramp for this close may start / be corrected. */
+export function isAutoRampWindow(
+  nowMs: number,
+  candleCloseMs: number,
+  timeframeSeconds: number,
+): boolean {
+  const msToClose = candleCloseMs - nowMs
+  return msToClose <= autoRampWindowMs(timeframeSeconds) && msToClose >= AUTO_RAMP_CUTOFF_MS
+}
+
+export function buildAutoRampEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  index: number,
+): string {
+  return `auto-ramp-${timeframeSeconds}-${candleCloseMs}-${index}`
+}
+
+const AUTO_RAMP_ID_RE = /^auto-ramp-(\d+)-(\d+)-(\d+)$/
+
+export function parseAutoRampEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  index: number
+} | null {
+  const match = AUTO_RAMP_ID_RE.exec(eventId)
+  if (!match) return null
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  const index = Number(match[3])
+  if (timeframeSeconds <= 0 || candleCloseMs <= 0) return null
+  return { timeframeSeconds, candleCloseMs, index }
+}
+
+export function isAutoRampEvent(e: MarketEvent): boolean {
+  return parseAutoRampEventId(e.id) !== null
+}
+
+export function buildAutoEqualEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  index: number,
+  refundDirection: Direction | null,
+): string {
+  const side = refundDirection === null ? 'none' : refundDirection.toLowerCase()
+  return `auto-equal-${timeframeSeconds}-${candleCloseMs}-${index}-${side}`
+}
+
+const AUTO_EQUAL_ID_RE = /^auto-equal-(\d+)-(\d+)-(\d+)-(up|down|none)$/
+
+export function parseAutoEqualEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  index: number
+  refundDirection: Direction | null
+} | null {
+  const match = AUTO_EQUAL_ID_RE.exec(eventId)
+  if (!match) return null
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  if (timeframeSeconds <= 0 || candleCloseMs <= 0) return null
+  return {
+    timeframeSeconds,
+    candleCloseMs,
+    index: Number(match[3]),
+    refundDirection:
+      match[4] === 'none' ? null : match[4] === 'up' ? 'UP' : 'DOWN',
+  }
+}
+
+export function isAutoEqualEvent(e: MarketEvent): boolean {
+  return parseAutoEqualEventId(e.id) !== null
+}
+
+/**
+ * Instant an auto ramp completes: just before the close (hold-back
+ * 2% of the span, clamped 25ms..250ms), so the full target is in
+ * place for settlement and almost no post-ramp movement can grow a
+ * wick beyond the close.
+ */
+export function autoRampEndMs(startMs: number, candleCloseMs: number): number {
+  const durationMs = candleCloseMs - startMs
+  if (durationMs <= 0) return startMs
+  const holdBackMs = Math.min(Math.max(durationMs * 0.02, 25), 250, durationMs * 0.5)
+  return candleCloseMs - holdBackMs
+}
+
+export interface AutoRampSegment {
+  eventId: string
+  direction: Direction
+  timeframeSeconds: number
+  candleCloseMs: number
+  index: number
+  startMs: number
+  endMs: number
+  /** Compounded factor this segment contributes at completion. */
+  fullFactor: number
+  /** Manual confirm for the same close froze the ramp here. */
+  truncateMs: number | null
+}
+
+const autoRampSegmentsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; segments: AutoRampSegment[] }
+>()
+
+/** Auto ramp segments from the applied events, in start order. */
+export function autoRampSegments(
+  events: readonly MarketEvent[],
+): AutoRampSegment[] {
+  const cached = autoRampSegmentsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.segments
+  // Manual confirm instants per close: a confirm truncates the auto
+  // ramp for that close (manual stays decisive, latest confirm wins
+  // through its own ramp + hold).
+  const manualAtByClose = new Map<number, number>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const directive = parseCandleDirectiveEventId(event.id)
+    if (directive === null) continue
+    const existing = manualAtByClose.get(directive.candleCloseMs)
+    if (existing === undefined || event.executeAtMs < existing) {
+      manualAtByClose.set(directive.candleCloseMs, event.executeAtMs)
+    }
+  }
+  const segments: AutoRampSegment[] = []
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const parsed = parseAutoRampEventId(event.id)
+    if (parsed === null) continue
+    const manualAt = manualAtByClose.get(parsed.candleCloseMs)
+    segments.push({
+      eventId: event.id,
+      direction: event.direction,
+      timeframeSeconds: parsed.timeframeSeconds,
+      candleCloseMs: parsed.candleCloseMs,
+      index: parsed.index,
+      startMs: event.executeAtMs,
+      endMs: autoRampEndMs(event.executeAtMs, parsed.candleCloseMs),
+      fullFactor:
+        1 + (event.direction === 'UP' ? 1 : -1) * (event.magnitudePct / 100),
+      truncateMs:
+        manualAt === undefined
+          ? null
+          : Math.max(event.executeAtMs, manualAt),
+    })
+  }
+  segments.sort(
+    (a, b) => a.startMs - b.startMs || a.candleCloseMs - b.candleCloseMs || a.index - b.index,
+  )
+  autoRampSegmentsCache.set(events, { length: events.length, segments })
+  return segments
+}
+
+/** Eased ramp progress 0..1 of one auto segment at `atMs`. */
+export function autoRampProgressAt(segment: AutoRampSegment, atMs: number): number {
+  let effectiveMs = Math.min(atMs, segment.endMs)
+  if (segment.truncateMs !== null) effectiveMs = Math.min(effectiveMs, segment.truncateMs)
+  if (effectiveMs <= segment.startMs) return 0
+  const spanMs = segment.endMs - segment.startMs
+  if (spanMs <= 0) return 1
+  const raw = Math.min(1, (effectiveMs - segment.startMs) / spanMs)
+  return raw * raw * (3 - 2 * raw)
+}
+
+function autoRampFactorFromSegments(
+  segments: readonly AutoRampSegment[],
+  atMs: number,
+): number {
+  let factor = 1
+  for (const segment of segments) {
+    if (atMs <= segment.startMs) continue
+    const progress = autoRampProgressAt(segment, atMs)
+    if (progress > 0) factor *= Math.pow(segment.fullFactor, progress)
+  }
+  return factor
+}
+
+/** Combined auto-ramp multiplier at `atMs` (1 when none running). */
+export function autoRampFactorAt(
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  return autoRampFactorFromSegments(autoRampSegments(events), atMs)
+}
+
+/** Next segment/marker index for one close (duplicate-client guard). */
+export function nextAutoEventIndex(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): number {
+  let max = -1
+  for (const event of events) {
+    const ramp = parseAutoRampEventId(event.id)
+    if (ramp !== null && ramp.candleCloseMs === candleCloseMs) {
+      max = Math.max(max, ramp.index)
+    }
+    const equal = parseAutoEqualEventId(event.id)
+    if (equal !== null && equal.candleCloseMs === candleCloseMs) {
+      max = Math.max(max, equal.index)
+    }
+  }
+  return max + 1
+}
+
+/**
+ * The equal-totals refund side in force for one close, from the
+ * latest applied marker — or null when there is no marker, the
+ * marker was cleared ('none'), or a manual Confirm after the marker
+ * took the close over. Every client settles from this same answer:
+ * refund side = stake back / P&L $0 / REFUND, other side loses by
+ * the ramped close crossing its entries.
+ */
+export function equalRefundDirectionForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): Direction | null {
+  let latest: { index: number; executeAtMs: number; refund: Direction | null } | null =
+    null
+  let manualAt: number | null = null
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const marker = parseAutoEqualEventId(event.id)
+    if (marker !== null && Math.abs(marker.candleCloseMs - candleCloseMs) <= 999) {
+      if (
+        latest === null ||
+        marker.index > latest.index ||
+        (marker.index === latest.index && event.executeAtMs > latest.executeAtMs)
+      ) {
+        latest = {
+          index: marker.index,
+          executeAtMs: event.executeAtMs,
+          refund: marker.refundDirection,
+        }
+      }
+      continue
+    }
+    const directive = parseCandleDirectiveEventId(event.id)
+    if (directive !== null && Math.abs(directive.candleCloseMs - candleCloseMs) <= 999) {
+      if (manualAt === null || event.executeAtMs > manualAt) manualAt = event.executeAtMs
+    }
+  }
+  if (latest === null || latest.refund === null) return null
+  if (manualAt !== null && manualAt > latest.executeAtMs) return null
+  return latest.refund
+}
+
 /**
  * Event multiplier at `atMs`: product of (1 ± magnitudePct/100) over
  * applied instant events with executeAtMs <= atMs, times the slow
@@ -582,13 +964,20 @@ export function computeEventMultiplier(
       !isAppliedEvent(e) ||
       e.executeAtMs > atMs ||
       isDriftEvent(e) ||
-      isConfirmRampEvent(e)
+      isConfirmRampEvent(e) ||
+      isAutoRampEvent(e) ||
+      isAutoEqualEvent(e)
     ) {
       continue
     }
     multiplier *= 1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
   }
-  return multiplier * driftFactorAt(events, atMs) * confirmRampFactorAt(events, atMs)
+  return (
+    multiplier *
+    driftFactorAt(events, atMs) *
+    confirmRampFactorAt(events, atMs) *
+    autoRampFactorAt(events, atMs)
+  )
 }
 
 /** Adjusted price of one market at `atMs` (epoch ms). */
@@ -654,6 +1043,11 @@ function includeEventExtremes(
   for (let i = 0; i < events.length; i++) {
     const e = events[i]
     if (!isAppliedEvent(e)) continue
+    // Auto ramp / equal-marker events never jump: folding pre/post
+    // extremes for them would inflate the wick (NIrob: auto candles
+    // keep very small wicks). Their path extremes are sampled at the
+    // segment end below, exactly where the smooth ramp arrived.
+    if (isAutoRampEvent(e) || isAutoEqualEvent(e)) continue
     if (e.executeAtMs <= fromMs || e.executeAtMs > toMs) continue
     const before = adjustedPriceAtMs(symbol, basePrice, events, e.executeAtMs - 1)
     const after = adjustedPriceAtMs(symbol, basePrice, events, e.executeAtMs)
@@ -676,6 +1070,16 @@ function includeEventExtremes(
     const atCap = adjustedPriceAtMs(symbol, basePrice, events, capMs)
     if (atCap > range.high) range.high = atCap
     if (atCap < range.low) range.low = atCap
+  }
+  // Auto-ramp path extremes: monotonic smooth factor, extremes at
+  // the segment end / manual-truncate instant only.
+  for (const segment of autoRampSegments(events)) {
+    for (const instantMs of [segment.endMs, segment.truncateMs]) {
+      if (instantMs === null || instantMs <= fromMs || instantMs > toMs) continue
+      const price = adjustedPriceAtMs(symbol, basePrice, events, instantMs)
+      if (price > range.high) range.high = price
+      if (price < range.low) range.low = price
+    }
   }
   // Confirm-ramp path extremes: the ramp factor is monotonic, so its
   // extremes land at the segment end / supersede instant — sample
@@ -771,11 +1175,19 @@ export function adjustedClosedCandle(
     // Instant events step the multiplier at their executeAtMs; drift
     // directives never jump — their factor is integrated per knot.
     const applied = events
-      .filter((e) => isAppliedEvent(e) && !isDriftEvent(e) && !isConfirmRampEvent(e))
+      .filter(
+        (e) =>
+          isAppliedEvent(e) &&
+          !isDriftEvent(e) &&
+          !isConfirmRampEvent(e) &&
+          !isAutoRampEvent(e) &&
+          !isAutoEqualEvent(e),
+      )
       .slice()
       .sort((x, y) => x.executeAtMs - y.executeAtMs)
     const segments = driftSegments(events)
     const rampSegments = confirmRampSegments(events)
+    const autoSegments = autoRampSegments(events)
 
     let multiplier = 1
     let ei = 0
@@ -797,7 +1209,8 @@ export function adjustedClosedCandle(
         knotLogPrice(symbol, n) +
         Math.log(multiplier) +
         Math.log(driftFactorFromSegments(segments, knotMs)) +
-        Math.log(confirmRampFactorFromSegments(rampSegments, knotMs))
+        Math.log(confirmRampFactorFromSegments(rampSegments, knotMs)) +
+        Math.log(autoRampFactorFromSegments(autoSegments, knotMs))
       if (w > wMax) wMax = w
       if (w < wMin) wMin = w
     }
@@ -850,11 +1263,19 @@ export function adjustedLiveCandle(
   // Instant events step the multiplier; drift is integrated per knot
   // so the live candle creeps slowly instead of jumping.
   const applied = events
-    .filter((e) => isAppliedEvent(e) && !isDriftEvent(e) && !isConfirmRampEvent(e))
+    .filter(
+        (e) =>
+          isAppliedEvent(e) &&
+          !isDriftEvent(e) &&
+          !isConfirmRampEvent(e) &&
+          !isAutoRampEvent(e) &&
+          !isAutoEqualEvent(e),
+      )
     .slice()
     .sort((x, y) => x.executeAtMs - y.executeAtMs)
   const segments = driftSegments(events)
   const rampSegments = confirmRampSegments(events)
+  const autoSegments = autoRampSegments(events)
 
   let multiplier = 1
   let ei = 0
@@ -876,7 +1297,8 @@ export function adjustedLiveCandle(
       knotLogPrice(symbol, n) +
       Math.log(multiplier) +
       Math.log(driftFactorFromSegments(segments, knotMs)) +
-      Math.log(confirmRampFactorFromSegments(rampSegments, knotMs))
+      Math.log(confirmRampFactorFromSegments(rampSegments, knotMs)) +
+      Math.log(autoRampFactorFromSegments(autoSegments, knotMs))
     if (w > wMax) wMax = w
     if (w < wMin) wMin = w
   }
@@ -1019,7 +1441,7 @@ export function totalsExpiringAtClose(
 }
 
 export interface AutoModeDecision {
-  /** Direction of the deciding gap (opposite the majority side). */
+  /** Direction of the deciding move (opposite the losing side). */
   gapDirection: Direction
   /** The side with more dollars — the side that must lose. */
   majorityDirection: Direction
@@ -1031,9 +1453,10 @@ export interface AutoModeDecision {
  * NIrob's Auto Mode rule: when the LARGER side's live total exceeds
  * the admin's threshold, the side with MORE dollars loses and the
  * side with FEWER dollars wins — so the gap goes AGAINST the
- * majority (UP majority -> GAP DOWN, DOWN majority -> GAP UP).
- * Equal sides, or a larger side at/below the threshold, decide
- * nothing: the candle closes naturally.
+ * majority (UP majority -> move DOWN, DOWN majority -> move UP).
+ * Equal sides are NOT decided here — they are the refund/loss case
+ * in decideAutoForClose. A larger side at/below the threshold
+ * decides nothing: the candle closes naturally.
  */
 export function decideAutoMode(
   totals: Pick<DirectionTotals, 'upUsd' | 'downUsd'>,
@@ -1622,18 +2045,17 @@ export const AUTO_TIMEFRAME_SECONDS: readonly number[] = CHART_TIMEFRAMES.map(
 )
 
 /**
- * Decision window before a close: late enough that totals are final
- * (local-time entry cutoffs are >= 2.5s even on the 5s candle),
- * early enough for the gap to reach clients before settlement.
- * Fits inside the shortest (5s) candle cycle; the scheduler sweeps
- * every 200ms so the window is never missed.
+ * Legacy decision-window names kept for callers: the auto decision
+ * is now the 19-second ramp window (see AUTO_RAMP_WINDOW_MS /
+ * isAutoRampWindow). `timeframeSeconds` caps the window at the
+ * candle duration on short timeframes.
  */
-export const AUTO_DECISION_WINDOW_MS = { startMs: 2200, endMs: 1000 } as const
-
-/** True when `nowMs` is inside the auto decision window for a close. */
-export function isAutoDecisionWindow(nowMs: number, candleCloseMs: number): boolean {
-  const msToClose = candleCloseMs - nowMs
-  return msToClose <= AUTO_DECISION_WINDOW_MS.startMs && msToClose >= AUTO_DECISION_WINDOW_MS.endMs
+export function isAutoDecisionWindow(
+  nowMs: number,
+  candleCloseMs: number,
+  timeframeSeconds: number = LOCAL_TIME_CANDLE_SECONDS,
+): boolean {
+  return isAutoRampWindow(nowMs, candleCloseMs, timeframeSeconds)
 }
 
 /**
@@ -1704,6 +2126,14 @@ export function hasManualDirectiveAtClose(
 }
 
 export interface AutoCloseDecision {
+  /**
+   * 'majority': larger side loses, smaller profits.
+   * 'equal': totals exactly equal — refundDirection is refunded,
+   * the other side (decision.majorityDirection) loses.
+   */
+  kind: 'majority' | 'equal'
+  /** Equal case only: side refunded at settlement; else null. */
+  refundDirection: Direction | null
   decision: AutoModeDecision
   /** Largest timeframe closing at this timestamp (history label). */
   timeframeSeconds: number
@@ -1797,6 +2227,73 @@ export function sizeAutoGapMove(input: {
   return { targetPrice, magnitudePct, capped, crossesMajorityEntries }
 }
 
+export interface AutoRampMove {
+  /** Price the ramp aims to close at (beyond the entry extreme). */
+  targetPrice: number
+  /** Additional factor the new segment(s) must contribute by close. */
+  factor: number
+  /** Segment magnitudes (%) to write now, each within the 15% cap. */
+  magnitudesPct: number[]
+  /** False when the projected close already crosses the extreme. */
+  needed: boolean
+}
+
+/**
+ * Size one auto-ramp correction (NIrob, 2026-12-26): the projected
+ * close (deterministic series + every event already written, exact
+ * because the series is a pure function of time) must land beyond
+ * the losing side's entry extreme by the saved gap % margin. The
+ * new segment factor is target / projectedClose, ramped smoothly
+ * from now to just before the close — no instant gap, tiny wick.
+ * When the projected close already crosses, nothing is written
+ * (the majority is already losing; later trades re-trigger a
+ * correction from the latest totals). Unlike the old deciding gap
+ * there is no minimum move from the current price: forcing extra
+ * movement only grows the wick. Chained capped segments cover
+ * targets farther than one 15% event.
+ */
+export function sizeAutoRampMove(input: {
+  direction: Direction
+  /** Losing side's entry extreme; null = margin move from projected. */
+  entryExtreme: number | null
+  projectedClosePrice: number
+  /** Saved gap %: margin beyond the entry extreme. */
+  gapPct: number
+}): AutoRampMove | null {
+  const { direction, entryExtreme, projectedClosePrice } = input
+  if (!Number.isFinite(projectedClosePrice) || projectedClosePrice <= 0) return null
+  if (!Number.isFinite(input.gapPct) || input.gapPct <= 0) return null
+  const marginPct = Math.min(input.gapPct, MAX_EVENT_MAGNITUDE_PCT)
+  const extreme =
+    entryExtreme !== null && Number.isFinite(entryExtreme) && entryExtreme > 0
+      ? entryExtreme
+      : null
+  const targetPrice =
+    direction === 'UP'
+      ? (extreme ?? projectedClosePrice) * (1 + marginPct / 100)
+      : (extreme ?? projectedClosePrice) * (1 - marginPct / 100)
+  const alreadyCrossed =
+    extreme !== null &&
+    (direction === 'UP'
+      ? projectedClosePrice >= targetPrice
+      : projectedClosePrice <= targetPrice)
+  if (alreadyCrossed) {
+    return { targetPrice, factor: 1, magnitudesPct: [], needed: false }
+  }
+  const factor = targetPrice / projectedClosePrice
+  // Sub-0.005% corrections are noise; the close already effectively
+  // sits on target and writing a segment would only spam events.
+  if (Math.abs(factor - 1) < 0.00005) {
+    return { targetPrice, factor: 1, magnitudesPct: [], needed: false }
+  }
+  return {
+    targetPrice,
+    factor,
+    magnitudesPct: chainEventMagnitudes(direction, factor),
+    needed: true,
+  }
+}
+
 /**
  * Full Auto Mode decision for one close timestamp: null when a
  * manual directive owns the close, when no live trades expire there,
@@ -1811,6 +2308,12 @@ export function decideAutoForClose(input: {
   candleCloseMs: number
   nowMs: number
   thresholdUsd: number
+  /**
+   * Projected close price (for the equal case: the losing side is
+   * the one whose entry extreme is closer to cross from here, so
+   * the ramp is the smaller, more normal move; ties refund UP).
+   */
+  projectedClosePrice?: number
 }): AutoCloseDecision | null {
   if (
     hasManualDirectiveAtClose(input.events, input.marketId, input.candleCloseMs, input.nowMs)
@@ -1824,30 +2327,71 @@ export function decideAutoForClose(input: {
     input.nowMs,
   )
   if (totals.upCount + totals.downCount === 0) return null
-  const decision = decideAutoMode(totals, input.thresholdUsd)
-  if (decision === null) return null
-  // Majority entry extreme among the trades expiring at this close
-  // (same window totalsExpiringAtClose uses), so the deciding gap
-  // can be sized to cross every majority entry — see sizeAutoGapMove.
-  let majorityEntryExtreme: number | null = null
+
+  // Entry extremes per side among trades expiring at this close:
+  // UP loses only below its LOWEST entry, DOWN only above its
+  // HIGHEST entry — the ramp must cross the extreme so EVERY trade
+  // on the losing side loses, wherever mid-candle it was taken.
+  let upExtreme: number | null = null
+  let downExtreme: number | null = null
   for (const trade of input.trades) {
     if (trade.marketId !== input.marketId) continue
-    if (trade.direction !== decision.majorityDirection) continue
     if (trade.expiryMs <= input.nowMs) continue
     if (Math.abs(trade.expiryMs - input.candleCloseMs) > 999) continue
     if (!Number.isFinite(trade.entryPrice) || trade.entryPrice <= 0) continue
-    majorityEntryExtreme =
-      majorityEntryExtreme === null
-        ? trade.entryPrice
-        : decision.majorityDirection === 'DOWN'
-          ? Math.max(majorityEntryExtreme, trade.entryPrice)
-          : Math.min(majorityEntryExtreme, trade.entryPrice)
+    if (trade.direction === 'UP') {
+      upExtreme = upExtreme === null ? trade.entryPrice : Math.min(upExtreme, trade.entryPrice)
+    } else {
+      downExtreme =
+        downExtreme === null ? trade.entryPrice : Math.max(downExtreme, trade.entryPrice)
+    }
   }
+
+  // Equal totals (both sides > $0, equal to the cent — totals are
+  // cent-rounded): one side refunded, the other loses, whenever
+  // Auto is enabled (no threshold for this case). The losing side
+  // is the one whose extreme is closer to cross from the projected
+  // close; an exact tie (or no projection) refunds UP, DOWN loses.
+  if (totals.upUsd > 0 && totals.upUsd === totals.downUsd) {
+    const projected = input.projectedClosePrice
+    let lossDirection: Direction = 'DOWN'
+    if (
+      projected !== undefined &&
+      Number.isFinite(projected) &&
+      projected > 0 &&
+      upExtreme !== null &&
+      downExtreme !== null
+    ) {
+      const upLossDistance = Math.abs(Math.log(upExtreme / projected))
+      const downLossDistance = Math.abs(Math.log(downExtreme / projected))
+      lossDirection = upLossDistance < downLossDistance ? 'UP' : 'DOWN'
+    }
+    const refundDirection: Direction = lossDirection === 'UP' ? 'DOWN' : 'UP'
+    return {
+      kind: 'equal',
+      refundDirection,
+      decision: {
+        gapDirection: refundDirection,
+        majorityDirection: lossDirection,
+        upUsd: totals.upUsd,
+        downUsd: totals.downUsd,
+      },
+      timeframeSeconds: largestTimeframeClosingAt(input.candleCloseMs),
+      candleCloseMs: input.candleCloseMs,
+      majorityEntryExtreme: lossDirection === 'UP' ? upExtreme : downExtreme,
+    }
+  }
+
+  const decision = decideAutoMode(totals, input.thresholdUsd)
+  if (decision === null) return null
   return {
+    kind: 'majority',
+    refundDirection: null,
     decision,
     timeframeSeconds: largestTimeframeClosingAt(input.candleCloseMs),
     candleCloseMs: input.candleCloseMs,
-    majorityEntryExtreme,
+    majorityEntryExtreme:
+      decision.majorityDirection === 'UP' ? upExtreme : downExtreme,
   }
 }
 
@@ -1919,7 +2463,8 @@ export type ConfirmFallbackState =
   | 'auto-off'
   /** No confirm, Auto on, but larger side at/below threshold. */
   | 'threshold-not-met'
-  /** No confirm, Auto on, sides equal: natural close. */
+  /** No confirm, Auto on, sides exactly equal: one side refunded,
+      the other loses (auto ramp + settlement marker). */
   | 'equal-sides'
   /** No confirm and no live trades expire at this close. */
   | 'no-live-trades'
@@ -1946,7 +2491,7 @@ export function confirmFallback(input: {
   if (!input.autoEnabled) return { state: 'auto-off', decision: null }
   const { upUsd, downUsd, upCount, downCount } = input.totals
   if (upCount + downCount === 0) return { state: 'no-live-trades', decision: null }
-  if (upUsd === downUsd) return { state: 'equal-sides', decision: null }
+  if (upUsd > 0 && upUsd === downUsd) return { state: 'equal-sides', decision: null }
   const decision = decideAutoMode(input.totals, input.thresholdUsd)
   if (decision === null) return { state: 'threshold-not-met', decision: null }
   return { state: 'auto-decides', decision }

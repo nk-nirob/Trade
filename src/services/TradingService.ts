@@ -49,7 +49,7 @@ export interface BinaryPositionRequest extends OpenPositionRequest {
 export interface BinarySettlement {
   position: Position
   outcome: BinaryOutcome
-  /** Amount credited back to the balance: win = stake + profit, tie = stake, loss = 0. */
+  /** Amount credited back to the balance: win = stake + profit, tie/refund = stake, loss = 0. */
   creditUsd: number
 }
 
@@ -60,8 +60,13 @@ export interface TradingService {
   listTradeHistory(userId: string, limit?: number): Promise<TradeRecord[]>
   /** Open a fixed-time UP / DOWN trade that settles at `expiresAt`. */
   openBinaryPosition(req: BinaryPositionRequest): Promise<Position>
-  /** Settle an expired binary trade against the live simulated price. */
-  settleBinaryPosition(positionId: string, exitPriceUsd: number): Promise<BinarySettlement>
+  /** Settle an expired binary trade against the live simulated price.
+      `refundDirection` is the equal-totals marker side, when present. */
+  settleBinaryPosition(
+    positionId: string,
+    exitPriceUsd: number,
+    refundDirection?: Direction | null,
+  ): Promise<BinarySettlement>
 }
 
 /**

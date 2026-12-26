@@ -10,19 +10,25 @@
  * The transactional claim is the duplicate-execution guard: exactly
  * one racing client flips 'pending' -> 'executing'.
  *
- * AUTO MODE: shortly before EVERY timeframe candle close (5s-1d),
- * totals of open live trades expiring at that close timestamp are
- * checked per market with Auto Mode on. If the larger side exceeds
- * the admin's threshold, an instant gap event (source 'auto') is
- * written against the majority side, sized to cross the majority
- * side's entry prices (saved gap % = margin beyond the entry
- * extreme + minimum move, 15% cap) so it loses. Coincident closes
- * decide once per (market, timestamp). A manual running-candle
- * directive for a candle closing at that timestamp suppresses Auto
- * Mode there — NIrob's tap always wins. The event document id is
- * deterministic (`auto-{timeframeSeconds}-{candleCloseMs}`, legacy
- * `auto-{candleCloseMs}` for 1m) and written in a transaction, so
- * two admin clients cannot both fire.
+ * AUTO MODE: from 19 seconds before EVERY timeframe candle close
+ * (the whole candle on timeframes shorter than 19s), totals of open
+ * live trades expiring at that close timestamp are checked per
+ * market with Auto Mode on, on every sweep. If the larger side
+ * exceeds the admin's threshold, the candle ramps SLOWLY toward the
+ * minority side (source 'auto' ramp segments, no instant gap, tiny
+ * wick), completing just before the close beyond the majority
+ * side's entry extreme (saved gap % = margin beyond the extreme)
+ * so the majority loses wherever its trades were taken. Trades
+ * taken after the ramp starts re-decide from the latest totals and
+ * a correction segment glides the projected close to the new
+ * target. Exactly equal UP/DOWN totals write a refund marker plus
+ * the ramp: one side is refunded, the other loses. Coincident
+ * closes decide once per (market, timestamp). A manual
+ * running-candle directive for a candle closing at that timestamp
+ * suppresses/truncates Auto there — NIrob's tap always wins.
+ * Segment ids are index-based per close and written in a
+ * transaction, so two admin clients cannot both fire the same
+ * correction.
  *
  * MANUAL vs AUTO (NIrob, corrected 2026-12-21): Auto Mode is the
  * default whether or not the Admin Panel is open. Manual control
@@ -64,21 +70,27 @@ import {
   where,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
-import type { MarketEvent, OtcPair } from '../types'
+import type { Direction, MarketEvent, OtcPair } from '../types'
 import {
+  AUTO_RAMP_WINDOW_MS,
   adjustedPriceAtMs,
-  buildAutoEventId,
+  buildAutoEqualEventId,
+  buildAutoRampEventId,
   buildCandleHoldEventId,
   candleHoldWindowMs,
   confirmRampEndMs,
   decideAutoForClose,
   decideCandleHold,
-  isAutoDecisionWindow,
+  equalRefundDirectionForClose,
+  isAutoRampWindow,
+  largestTimeframeClosingAt,
   latestCandleDirectives,
   marketIdOf,
   nextAutoCloseMs,
+  nextAutoEventIndex,
+  parseAutoEventId,
   runningCandleOpenPrice,
-  sizeAutoGapMove,
+  sizeAutoRampMove,
   type CandleDirective,
   type LiveTradeDoc,
   type MarketSettings,
@@ -132,8 +144,10 @@ let liveTradesCache: LiveTradeDoc[] = []
 let liveTradesUnsub: (() => void) | null = null
 let latestSettings: MarketSettings | null = null
 let latestMarkets: OtcPair[] = []
-/** marketId:candleCloseMs already handled by this client. */
-const autoHandled = new Set<string>()
+/** Auto segment writes in flight on this client (market:close:index). */
+const autoInFlight = new Set<string>()
+/** Failed auto writes back off per market:close (rules/offline). */
+const autoRetryAfter = new Map<string, number>()
 
 function clientUid(): string {
   try {
@@ -304,12 +318,20 @@ async function refreshAdminClient(): Promise<void> {
   }
 }
 
-/** Write the Auto Mode gap once (deterministic id + transaction). */
-async function fireAutoModeEvent(input: {
+/**
+ * Write one auto-ramp correction (segment chain + optional equal
+ * marker) in a single transaction. Ids are index-based per close:
+ * a duplicate admin client computing the same correction from the
+ * same event list collides on the same ids and writes nothing.
+ */
+async function fireAutoRampEvents(input: {
   market: OtcPair
   marketId: string
-  gapDirection: 'UP' | 'DOWN'
-  gapPct: number
+  direction: Direction
+  magnitudesPct: number[]
+  /** undefined = leave marker as-is; null = clear; side = refund it. */
+  markerRefundDirection: Direction | null | undefined
+  startIndex: number
   upUsd: number
   downUsd: number
   thresholdUsd: number
@@ -317,29 +339,25 @@ async function fireAutoModeEvent(input: {
   timeframeSeconds: number
 }): Promise<void> {
   const db = getFirestore()
-  const ref = doc(
-    db,
-    marketEventsCollection(input.marketId),
-    buildAutoEventId(input.timeframeSeconds, input.candleCloseMs),
-  )
-  const legacyRef = doc(
-    db,
-    marketEventsCollection(input.marketId),
-    `auto-${input.candleCloseMs}`,
-  )
   const now = serverNowMs()
+  const segmentIds = input.magnitudesPct.map((_, i) =>
+    buildAutoRampEventId(input.timeframeSeconds, input.candleCloseMs, input.startIndex + i),
+  )
+  const markerId =
+    input.markerRefundDirection === undefined
+      ? null
+      : buildAutoEqualEventId(
+          input.timeframeSeconds,
+          input.candleCloseMs,
+          input.startIndex + segmentIds.length,
+          input.markerRefundDirection,
+        )
   await runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref)
-    if (snap.exists()) return // another admin client already fired
-    // Deploy-straddle guard: the pre-all-timeframe build fired the
-    // legacy 1m id at minute marks; never stack a second gap on it.
-    if (legacyRef.path !== ref.path) {
-      const legacySnap = await tx.get(legacyRef)
-      if (legacySnap.exists()) return
+    for (const id of [...segmentIds, ...(markerId ? [markerId] : [])]) {
+      const snap = await tx.get(doc(db, marketEventsCollection(input.marketId), id))
+      if (snap.exists()) return // another admin client already wrote it
     }
-    tx.set(ref, {
-      direction: input.gapDirection,
-      magnitudePct: input.gapPct,
+    const base = {
       executeAtMs: now,
       source: 'auto',
       actorUid: clientUid(),
@@ -352,18 +370,37 @@ async function fireAutoModeEvent(input: {
       downTotalUsd: input.downUsd,
       thresholdUsd: input.thresholdUsd,
       candleCloseMs: input.candleCloseMs,
+    }
+    segmentIds.forEach((id, i) => {
+      tx.set(doc(db, marketEventsCollection(input.marketId), id), {
+        ...base,
+        direction: input.direction,
+        magnitudePct: input.magnitudesPct[i],
+      })
     })
+    if (markerId) {
+      tx.set(doc(db, marketEventsCollection(input.marketId), markerId), {
+        ...base,
+        // Marker only: direction names the refund side, magnitude is
+        // the minimum marker and the price engine never applies it.
+        direction: input.markerRefundDirection ?? input.direction,
+        magnitudePct: 0.01,
+      })
+    }
   })
 }
 
 /**
- * Auto Mode check, run on the fast (200ms) sweep: inside the
- * decision window before the next candle-close timestamp (every
- * timeframe close is a 5s boundary), decide once per auto-enabled
- * market from the combined live totals expiring at that timestamp.
- * A manual running-candle directive closing at the same timestamp
- * suppresses Auto Mode — NIrob's tap wins. No trades expiring there
- * means no action, so short timeframes never spam events.
+ * Auto Mode sweep (200ms): for every auto-enabled market and every
+ * candle close inside its ramp window (last 19s; whole candle under
+ * 19s), decide from the LATEST live totals expiring at that close
+ * and glide the projected close beyond the losing side's entry
+ * extreme. Re-deciding every sweep is what makes mid-candle and
+ * after-ramp-start entries lose too: a changed majority/extreme
+ * writes one correction segment; an already-crossed projection
+ * writes nothing. Equal totals write the refund marker + ramp.
+ * A manual directive at the close suppresses Auto (and truncates
+ * any ramp already running — see autoRampSegments).
  */
 function sweepAutoMode(): void {
   if (!isAdminClient || latestSettings === null) return
@@ -372,68 +409,118 @@ function sweepAutoMode(): void {
   // while he sits in the Admin Panel / Candle Control. Only a
   // candle he actively controls (manual directive for that close,
   // checked in decideAutoForClose) is exempt — that close only.
-  const candleCloseMs = nextAutoCloseMs(now)
-  if (!isAutoDecisionWindow(now, candleCloseMs)) return
+  const closes: number[] = []
+  for (
+    let close = nextAutoCloseMs(now);
+    close <= now + AUTO_RAMP_WINDOW_MS;
+    close += 5000
+  ) {
+    closes.push(close)
+  }
 
   for (const market of latestMarkets) {
     const marketId = marketIdOf(market)
     const setting = latestSettings.autoMode[marketId]
     if (!setting?.enabled) continue
-    const key = `${marketId}:${candleCloseMs}`
-    if (autoHandled.has(key)) continue
-    autoHandled.add(key)
-
     const events = allEventsByMarket.get(marketId) ?? []
-    const result = decideAutoForClose({
-      trades: liveTradesCache,
-      events,
-      marketId,
-      candleCloseMs,
-      nowMs: now,
-      thresholdUsd: setting.thresholdUsd,
-    })
-    if (!result) continue
-    // Size the deciding gap to CROSS the majority side's entry
-    // prices (NIrob, 2026-12-20): e.g. a small red candle with more
-    // DOWN dollars gaps UP to close above every DOWN entry, so DOWN
-    // loses and the smaller side profits. The saved deciding-gap %
-    // is the margin beyond the entry extreme and the minimum move;
-    // the 15% event cap still applies (see sizeAutoGapMove). This
-    // and NIrob's manual GAP tap are the only gaps that ever fire —
-    // no tap and no Auto decision means no gap at all.
-    const currentPrice = adjustedPriceAtMs(market.symbol, market.basePrice, events, now)
-    const move = sizeAutoGapMove({
-      gapDirection: result.decision.gapDirection,
-      majorityEntryExtreme: result.majorityEntryExtreme,
-      currentPrice,
-      gapPct: setting.gapPct,
-    })
-    if (move === null) continue
-    void fireAutoModeEvent({
-      market,
-      marketId,
-      gapDirection: result.decision.gapDirection,
-      gapPct: move.magnitudePct,
-      upUsd: result.decision.upUsd,
-      downUsd: result.decision.downUsd,
-      thresholdUsd: setting.thresholdUsd,
-      candleCloseMs,
-      timeframeSeconds: result.timeframeSeconds,
-    }).catch(() => {
-      // Already fired elsewhere or rules not published — the handled
-      // mark stays, so this close is never retried into a late gap.
-    })
-  }
 
-  // Prune handled marks for closes long past (closes come every 5s).
-  if (autoHandled.size > 200) {
-    for (const key of [...autoHandled]) {
-      const close = Number(key.split(':').pop())
-      if (Number.isFinite(close) && close < now - 300_000) autoHandled.delete(key)
+    for (const candleCloseMs of closes) {
+      const timeframeSeconds = largestTimeframeClosingAt(candleCloseMs)
+      if (!isAutoRampWindow(now, candleCloseMs, timeframeSeconds)) continue
+      // Deploy-straddle guard: a legacy instant auto gap already
+      // decided this close the old way; never stack a ramp on it.
+      if (
+        events.some(
+          (e) => parseAutoEventId(e.id)?.candleCloseMs === candleCloseMs,
+        )
+      ) {
+        continue
+      }
+      const projectedClosePrice = adjustedPriceAtMs(
+        market.symbol,
+        market.basePrice,
+        events,
+        candleCloseMs - 1,
+      )
+      const result = decideAutoForClose({
+        trades: liveTradesCache,
+        events,
+        marketId,
+        candleCloseMs,
+        nowMs: now,
+        thresholdUsd: setting.thresholdUsd,
+        projectedClosePrice,
+      })
+      const markerNow = equalRefundDirectionForClose(events, candleCloseMs)
+      const startIndex = nextAutoEventIndex(events, candleCloseMs)
+      const flightKey = `${marketId}:${candleCloseMs}:${startIndex}`
+      if (autoInFlight.has(flightKey)) continue
+      if ((autoRetryAfter.get(`${marketId}:${candleCloseMs}`) ?? 0) > now) continue
+
+      if (!result) {
+        // Totals stopped being equal (or fell under threshold) after
+        // a marker was written: clear it so settlement is ordinary.
+        if (markerNow !== null) {
+          autoInFlight.add(flightKey)
+          void fireAutoRampEvents({
+            market,
+            marketId,
+            direction: markerNow,
+            magnitudesPct: [],
+            markerRefundDirection: null,
+            startIndex,
+            upUsd: 0,
+            downUsd: 0,
+            thresholdUsd: setting.thresholdUsd,
+            candleCloseMs,
+            timeframeSeconds,
+          })
+            .catch(() => {
+              autoRetryAfter.set(`${marketId}:${candleCloseMs}`, serverNowMs() + 5000)
+            })
+            .finally(() => autoInFlight.delete(flightKey))
+        }
+        continue
+      }
+
+      const move = sizeAutoRampMove({
+        direction: result.decision.gapDirection,
+        entryExtreme: result.majorityEntryExtreme,
+        projectedClosePrice,
+        gapPct: setting.gapPct,
+      })
+      const markerNeeded =
+        result.kind === 'equal'
+          ? markerNow !== result.refundDirection
+          : markerNow !== null
+      if ((move === null || !move.needed) && !markerNeeded) continue
+      autoInFlight.add(flightKey)
+      void fireAutoRampEvents({
+        market,
+        marketId,
+        direction: result.decision.gapDirection,
+        magnitudesPct: move?.needed ? move.magnitudesPct : [],
+        markerRefundDirection: markerNeeded
+          ? result.kind === 'equal'
+            ? result.refundDirection
+            : null
+          : undefined,
+        startIndex,
+        upUsd: result.decision.upUsd,
+        downUsd: result.decision.downUsd,
+        thresholdUsd: setting.thresholdUsd,
+        candleCloseMs,
+        timeframeSeconds,
+      })
+        .catch(() => {
+          // Already written elsewhere or rules not published; back
+          // off briefly, then re-decide from fresh events/totals.
+          autoRetryAfter.set(`${marketId}:${candleCloseMs}`, serverNowMs() + 5000)
+        })
+        .finally(() => autoInFlight.delete(flightKey))
     }
   }
 }
-
 
 /**
  * Write one running-candle hold correction (deterministic id).
@@ -542,7 +629,9 @@ function sweepCandleHolds(): void {
     }
   }
   if (candleHoldHandled.size > 200) {
-    candleHoldHandled.clear()
+    autoInFlight.clear()
+  autoRetryAfter.clear()
+  candleHoldHandled.clear()
     candleHoldAttempts.clear()
   }
 }
@@ -607,6 +696,8 @@ export function stopNkbScheduler(): void {
   for (const unsub of allEventUnsubs.values()) unsub()
   allEventUnsubs.clear()
   allEventsByMarket.clear()
+  autoInFlight.clear()
+  autoRetryAfter.clear()
   candleHoldHandled.clear()
   candleHoldAttempts.clear()
   if (liveTradesUnsub !== null) {

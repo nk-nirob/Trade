@@ -137,7 +137,9 @@ import {
   adjustedLiveCandle,
   adjustedPriceAtMs,
   buildAdjustedChartCandles,
+  effectivePayoutPercent,
   enabledMarkets,
+  equalRefundDirectionForClose,
   findLatestMarket,
   hasAppliedEvents,
   marketIdForSymbol,
@@ -249,6 +251,24 @@ function settlementPriceForPosition(position: Position): number | undefined {
     events,
     position.expiresAt,
   )
+}
+
+/**
+ * Equal UP/DOWN totals settlement marker for one expiring position:
+ * the side refunded at that candle close, read from the same admin
+ * events every client sees (null = ordinary price settlement).
+ */
+function settlementRefundDirectionForPosition(
+  position: Position,
+): Direction | null {
+  if (position.expiresAt === undefined) return null
+  const market =
+    findLatestMarket(position.symbol) ??
+    OTC_PAIRS.find((p) => p.symbol === position.symbol)
+  if (!market) return null
+  const events = getMarketEventsForSettlement(marketIdOf(market), serverNowMs())
+  if (events === null) return null
+  return equalRefundDirectionForClose(events, position.expiresAt)
 }
 
 /**
@@ -816,6 +836,7 @@ export default function Trade({
           fresh.symbol === prev.symbol &&
           fresh.basePrice === prev.basePrice &&
           fresh.payoutPercent === prev.payoutPercent &&
+          fresh.payoutAuto === prev.payoutAuto &&
           fresh.decimals === prev.decimals &&
           fresh.minTradeUsd === prev.minTradeUsd &&
           fresh.maxTradeUsd === prev.maxTradeUsd &&
@@ -1320,8 +1341,11 @@ export default function Trade({
   useEffect(() => {
     void (async () => {
       await refresh()
-      await engine.settleDue(serverNowMs(), settlementPriceForPosition, (symbol) =>
-        priceMapRef.current.get(symbol),
+      await engine.settleDue(
+        serverNowMs(),
+        settlementPriceForPosition,
+        (symbol) => priceMapRef.current.get(symbol),
+        settlementRefundDirectionForPosition,
       )
       await refresh()
     })()
@@ -1428,8 +1452,11 @@ export default function Trade({
     const settleOnce = () => {
       void engine.activateDue(serverNowMs(), (symbol) => priceMapRef.current.get(symbol))
       void engine
-        .settleDue(serverNowMs(), settlementPriceForPosition, (symbol) =>
-          priceMapRef.current.get(symbol),
+        .settleDue(
+          serverNowMs(),
+          settlementPriceForPosition,
+          (symbol) => priceMapRef.current.get(symbol),
+          settlementRefundDirectionForPosition,
         )
         .then((settled) => {
           recordSettled(settled)
@@ -3149,7 +3176,10 @@ export default function Trade({
   /** This pair's trade limits — NKB trades $5–$25,000, the others $0.40–$3,000. */
   const minTradeUsd = pair?.minTradeUsd ?? MIN_TRADE_USD
   const maxTradeUsd = pair?.maxTradeUsd ?? MAX_TRADE_USD
-  const payoutPercent = pair?.payoutPercent ?? 0
+  // Effective payout: auto mode rises/falls deterministically around
+  // the manual anchor (30-95%); `now` ticks every second so the shown
+  // payout, preview and placement snapshot always agree.
+  const payoutPercent = pair ? effectivePayoutPercent(pair, now) : 0
   const payoutPreview = amountValid ? amountNum * (1 + payoutPercent / 100) : 0
   const profitPreview = amountValid ? (amountNum * payoutPercent) / 100 : 0
   const priceChange =
@@ -3245,7 +3275,7 @@ export default function Trade({
         amountUsd: amountNum,
         entryPriceUsd: entryPrice,
         durationSeconds,
-        payoutPercent: livePair.payoutPercent,
+        payoutPercent: effectivePayoutPercent(livePair, nowMs),
         entryAtMs,
         expiresAtMs,
         accountMode,
@@ -3964,7 +3994,9 @@ export default function Trade({
         ? `WIN +${formatUsd(lastSettled.pnlUsd)} · ${formatUsd(lastSettled.amountUsd)}`
         : lastSettled.outcome === 'LOSS'
           ? `LOSS ${formatUsd(lastSettled.pnlUsd)} · ${formatUsd(lastSettled.amountUsd)}`
-          : `TIE ${formatUsd(0)} · ${formatUsd(lastSettled.amountUsd)}`
+          : lastSettled.outcome === 'REFUND'
+            ? `REFUND ${formatUsd(0)} · ${formatUsd(lastSettled.amountUsd)}`
+            : `TIE ${formatUsd(0)} · ${formatUsd(lastSettled.amountUsd)}`
 
   // Mobile chart overlays: a dashed current-price line. Trade marks
   // (entry pill + expiry line) come from `mobileMarks` above, and the
@@ -4465,7 +4497,7 @@ export default function Trade({
                 {pair?.symbol ?? 'No market — tap to choose'}
               </span>
               {pair && (
-                <span className="shrink-0 text-xs font-bold text-accent">{pair.payoutPercent}%</span>
+                <span className="shrink-0 text-xs font-bold text-accent">{payoutPercent}%</span>
               )}
               <ChevronDown className="h-4 w-4 shrink-0 text-slate-300" />
             </button>
@@ -4768,7 +4800,7 @@ export default function Trade({
                   <span className="block text-sm font-bold text-white">{p.symbol}</span>
                 </span>
                 <span className="mt-0.5 block text-xs font-semibold text-accent">
-                  Payout {p.payoutPercent}%
+                  Payout {effectivePayoutPercent(p, now)}%
                 </span>
               </button>
               <button
@@ -5131,7 +5163,7 @@ export default function Trade({
                     <span className="block truncate text-sm font-bold text-white">{pair.symbol}</span>
                   </span>
                   <span className="block text-xs font-semibold text-accent">
-                    Payout {pair.payoutPercent}%
+                    Payout {payoutPercent}%
                   </span>
                 </span>
               </span>
@@ -5308,7 +5340,7 @@ export default function Trade({
 
             <div className="mt-4 rounded-xl border border-white/10 bg-ink-850 px-4 py-3 text-sm">
               <div className="flex justify-between">
-                <span className="text-slate-400">Payout ({pair.payoutPercent}%)</span>
+                <span className="text-slate-400">Payout ({payoutPercent}%)</span>
                 <span className="font-mono font-bold text-white">
                   {amountValid ? formatUsd(payoutPreview) : '—'}
                 </span>

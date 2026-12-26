@@ -7,10 +7,13 @@
  *   included; disabled = hidden from the picker, open trades still
  *   settle). Custom markets can also be deleted; built-ins cannot.
  * - Per-market Auto Mode: toggle + dollar threshold + deciding gap %.
- *   At every timeframe candle close (5s-1d), when the larger side's
- *   live total expiring there exceeds the threshold, that side loses
- *   (gap against it) — unless a manual UP/DOWN directive owns that
- *   close, which always wins.
+ *   From 19 seconds before every timeframe candle close (5s-1d),
+ *   when the larger side's live total expiring there exceeds the
+ *   threshold, the candle ramps slowly against that side so it
+ *   loses — unless a manual UP/DOWN directive owns that close.
+ * - Payout % is clamped 30-95% everywhere; per-market Payout Auto
+ *   (default ON) makes the effective payout rise/fall around the
+ *   manual anchor within 30-95%.
  *
  * Everything is stored in Firestore `settings/markets` (admin-write,
  * signed-in read). Until the updated rules are published, saving
@@ -22,7 +25,9 @@ import { useAuth } from '../../context/AuthContext'
 import { OTC_PAIRS } from '../../services/otcPairs'
 import {
   DEFAULT_AUTO_GAP_PCT,
+  clampPayoutPercent,
   decimalsForBasePrice,
+  effectivePayoutPercent,
   marketIdForSymbol,
   marketIdOf,
   mergeMarkets,
@@ -37,6 +42,7 @@ const labelClassName = 'mb-1.5 block text-xs font-bold tracking-wider text-slate
 
 interface MarketEdit {
   payout: string
+  payoutAuto: boolean
   min: string
   max: string
   enabled: boolean
@@ -53,6 +59,7 @@ function editsFromMarkets(markets: OtcPair[]): Record<string, MarketEdit> {
   for (const market of markets) {
     edits[marketIdOf(market)] = {
       payout: String(market.payoutPercent),
+      payoutAuto: market.payoutAuto !== false,
       min: String(market.minTradeUsd),
       max: String(market.maxTradeUsd),
       enabled: market.enabled !== false,
@@ -144,13 +151,13 @@ export default function MarketControls({
   function handleAddMarket(): void {
     setError(null)
     const name = form.name.trim()
-    const payout = Number.parseFloat(form.payout)
+    const payout = clampPayoutPercent(Number.parseFloat(form.payout))
     const basePrice = Number.parseFloat(form.basePrice)
     const min = Number.parseFloat(form.min)
     const max = Number.parseFloat(form.max)
     if (!name) return setError('Enter a market name, for example GBP/USD.')
-    if (!Number.isFinite(payout) || payout < 1 || payout > 500) {
-      return setError('Payout must be between 1% and 500%.')
+    if (!Number.isFinite(Number.parseFloat(form.payout))) {
+      return setError('Payout must be a number; it is clamped to 30%-95%.')
     }
     if (!Number.isFinite(basePrice) || basePrice <= 0) {
       return setError('Enter a base (starting) price above 0.')
@@ -174,6 +181,7 @@ export default function MarketControls({
             id,
             symbol: name,
             payoutPercent: payout,
+            payoutAuto: true,
             basePrice,
             decimals: decimalsForBasePrice(basePrice),
             minTradeUsd: min,
@@ -185,7 +193,13 @@ export default function MarketControls({
     })
     setEdits((prev) => ({
       ...prev,
-      [id]: { payout: String(payout), min: String(min), max: String(max), enabled: true },
+      [id]: {
+        payout: String(payout),
+        payoutAuto: true,
+        min: String(min),
+        max: String(max),
+        enabled: true,
+      },
     }))
     setAutoEdits((prev) => ({
       ...prev,
@@ -222,7 +236,8 @@ export default function MarketControls({
       const edit = edits[id]
       if (!edit) continue
       overrides[id] = {
-        payoutPercent: Number.parseFloat(edit.payout),
+        payoutPercent: clampPayoutPercent(Number.parseFloat(edit.payout)),
+        payoutAuto: edit.payoutAuto,
         minTradeUsd: Number.parseFloat(edit.min),
         maxTradeUsd: Number.parseFloat(edit.max),
         enabled: edit.enabled,
@@ -233,7 +248,8 @@ export default function MarketControls({
       if (!edit) return market
       return {
         ...market,
-        payoutPercent: Number.parseFloat(edit.payout),
+        payoutPercent: clampPayoutPercent(Number.parseFloat(edit.payout)),
+        payoutAuto: edit.payoutAuto,
         minTradeUsd: Number.parseFloat(edit.min),
         maxTradeUsd: Number.parseFloat(edit.max),
         enabled: edit.enabled,
@@ -361,6 +377,7 @@ export default function MarketControls({
           const id = marketIdOf(market)
           const edit = edits[id] ?? {
             payout: String(market.payoutPercent),
+            payoutAuto: market.payoutAuto !== false,
             min: String(market.minTradeUsd),
             max: String(market.maxTradeUsd),
             enabled: market.enabled !== false,
@@ -384,6 +401,18 @@ export default function MarketControls({
                 </p>
                 {view === 'markets' && (
                 <span className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => patchEdit(id, { payoutAuto: !edit.payoutAuto })}
+                    aria-pressed={edit.payoutAuto}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${
+                      edit.payoutAuto
+                        ? 'border-accent bg-accent/15 text-accent'
+                        : 'border-ink-600 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {edit.payoutAuto ? 'Payout Auto ON' : 'Payout Auto OFF'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => patchEdit(id, { enabled: !edit.enabled })}
@@ -417,9 +446,17 @@ export default function MarketControls({
                     id={`payout-${id}`}
                     className={inputClassName}
                     inputMode="decimal"
+                    min={30}
+                    max={95}
                     value={edit.payout}
                     onChange={(e) => patchEdit(id, { payout: e.target.value })}
                   />
+                  <p className="mt-1 text-xs text-slate-500">
+                    Clamped 30%-95%.{' '}
+                    {edit.payoutAuto
+                      ? `Payout Auto ON: now ${effectivePayoutPercent({ ...market, payoutPercent: clampPayoutPercent(Number.parseFloat(edit.payout) || market.payoutPercent), payoutAuto: true }, Date.now())}%, rising/falling around this anchor.`
+                      : 'Payout Auto OFF: users see this exact payout.'}
+                  </p>
                 </div>
                 <div>
                   <label className={labelClassName} htmlFor={`min-${id}`}>Min trade $</label>
@@ -466,12 +503,15 @@ export default function MarketControls({
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
                   Auto Mode decides every timeframe candle close (5s to 1d) by
-                  majority dollars: Auto gaps against the side with more live
-                  dollars expiring at that close and closes beyond its trade
-                  entries, so that side loses and the smaller side wins. The
-                  deciding gap % is the margin beyond those entries and the
-                  minimum move (capped at 15%). Confirming UP or DOWN in the
-                  last 20 seconds always wins over Auto.
+                  majority dollars: from 19 seconds before the close (the whole
+                  candle under 19s) the candle moves slowly toward the smaller
+                  side and closes beyond the larger side's trade entries, so
+                  that side loses and the smaller side wins — wherever the
+                  trades were taken, mid-candle included. Exactly equal
+                  UP/DOWN totals: one side is refunded, the other loses. The
+                  deciding gap % is the margin beyond those entries (capped at
+                  15% per move). Confirming UP or DOWN in the last 20 seconds
+                  always wins over Auto.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">
                   <div>

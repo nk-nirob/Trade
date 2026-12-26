@@ -335,7 +335,7 @@ export class TradeEngine {
       totalTrades: closed.length,
       wins: closed.filter((h) => h.outcome === 'WIN').length,
       losses: closed.filter((h) => h.outcome === 'LOSS').length,
-      ties: closed.filter((h) => h.outcome === 'TIE').length,
+      ties: closed.filter((h) => h.outcome === 'TIE' || h.outcome === 'REFUND').length,
       totalPnlUsd: closed.reduce((sum, h) => sum + (h.pnlUsd ?? 0), 0),
     }
   }
@@ -421,6 +421,7 @@ export class TradeEngine {
     now: number,
     settlementPriceFor: (position: Position) => number | undefined,
     entryPriceFor: (symbol: string) => number | undefined = () => undefined,
+    refundDirectionFor: (position: Position) => Direction | null = () => null,
   ): Promise<SettledTrade[]> {
     const open = await this.trading.listOpenPositions(this.userId)
     const settled: SettledTrade[] = []
@@ -443,7 +444,11 @@ export class TradeEngine {
       }
       const exitPrice = settlementPriceFor(position)
       if (exitPrice === undefined) continue
-      const result: BinarySettlement = await this.trading.settleBinaryPosition(position.id, exitPrice)
+      const result: BinarySettlement = await this.trading.settleBinaryPosition(
+        position.id,
+        exitPrice,
+        refundDirectionFor(position),
+      )
       // Settle against the balance the trade was PLACED in — never the
       // currently active mode. Switching mode mid-trade moves nothing.
       const mode = position.accountMode ?? 'demo'

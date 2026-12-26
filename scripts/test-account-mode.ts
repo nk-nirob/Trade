@@ -36,6 +36,7 @@ import {
   realBlockedMessage,
 } from '../src/services/TradeEngine.ts'
 import type { AccountPersistence, PersistedAccount } from '../src/services/persistence.ts'
+import { DemoTradingService } from '../src/services/DemoTradingService.ts'
 
 let failures = 0
 
@@ -281,6 +282,33 @@ async function main(): Promise<void> {
   snap = await traded.getSnapshot()
   assertClose(snap.demoBalanceUsd, 0, '$0 demo WITH history is never topped up')
   assert(snap.history.length === 1, 'traded history is kept')
+
+  // 7. Equal UP/DOWN totals settlement (2026-12-26): refund side gets
+  // stake back (REFUND, P&L $0), other side loses by the ramped
+  // close; placement payout snapshot is clamped 30-95.
+  const svc = new DemoTradingService(() => 100_000)
+  const closeMs = Date.now() + 120_000
+  const upPos = await svc.openBinaryPosition({
+    userId: 'u1', symbol: 'NKB', direction: 'UP', amountUsd: 500, entryPriceUsd: 100,
+    durationSeconds: 60, payoutPercent: 500, expiresAtMs: closeMs,
+  })
+  assert(upPos.payoutPercent === 95, 'placement payout snapshot clamped to 95')
+  const upSettled = await svc.settleBinaryPosition(upPos.id, 100.3, 'UP')
+  assert(
+    upSettled.outcome === 'REFUND' && upSettled.creditUsd === 500 && upSettled.position.pnlUsd === 0,
+    'refund side: REFUND, stake back, P&L 0',
+  )
+  const downPos = await svc.openBinaryPosition({
+    userId: 'u1', symbol: 'NKB', direction: 'DOWN', amountUsd: 500, entryPriceUsd: 100.05,
+    durationSeconds: 60, payoutPercent: 90, expiresAtMs: closeMs,
+  })
+  const downSettled = await svc.settleBinaryPosition(downPos.id, 100.3, 'UP')
+  assert(
+    downSettled.outcome === 'LOSS' && downSettled.creditUsd === 0,
+    'equal other side loses by ramped close',
+  )
+  const svcHistory = await svc.listTradeHistory('u1', 10)
+  assert(svcHistory.some((h) => h.outcome === 'REFUND'), 'history label REFUND recorded')
 
   if (failures > 0) {
     console.error(`\n${failures} account-mode test(s) failed.`)

@@ -69,6 +69,21 @@ import {
   normalizeMarketSettings,
   runningCandleBucket,
   sizeAutoGapMove,
+  AUTO_RAMP_WINDOW_MS,
+  autoPayoutPercent,
+  autoRampEndMs,
+  autoRampFactorAt,
+  autoRampWindowMs,
+  buildAutoEqualEventId,
+  buildAutoRampEventId,
+  clampPayoutPercent,
+  effectivePayoutPercent,
+  equalRefundDirectionForClose,
+  isAutoRampWindow,
+  nextAutoEventIndex,
+  parseAutoEqualEventId,
+  parseAutoRampEventId,
+  sizeAutoRampMove,
   runningCandleOpenPrice,
   settlementPriceAtExpiryMs,
   totalsExpiringAtClose,
@@ -637,7 +652,7 @@ check('midnight close is a 1d candle', largestTimeframeClosingAt(at(24, 0, 0)) =
 check('next auto close is next 5s boundary', nextAutoCloseMs(at(14, 25, 32)) === at(14, 25, 35))
 check('next auto close after exact boundary', nextAutoCloseMs(at(14, 25, 35)) === at(14, 25, 40))
 // Decision window fits the 5s cycle and ends before settlement.
-check('auto window 2.2s..1.0s before close', isAutoDecisionWindow(at(14, 25, 33), at(14, 25, 35)) && !isAutoDecisionWindow(at(14, 25, 32), at(14, 25, 35)) && !isAutoDecisionWindow(at(14, 25, 34) + 500, at(14, 25, 35)))
+check('auto ramp window: last 19s (whole candle under 19s)', isAutoRampWindow(at(14, 25, 41), at(14, 26, 0), 60) && !isAutoRampWindow(at(14, 25, 40), at(14, 26, 0), 60) && autoRampWindowMs(5) === 5000 && autoRampWindowMs(60) === AUTO_RAMP_WINDOW_MS && isAutoDecisionWindow(at(14, 25, 41), at(14, 26, 0), 60))
 // Event ids: per timeframe, legacy 1m form kept, round-trip parse.
 check('auto id encodes timeframe', buildAutoEventId(300, at(14, 30, 0)) === `auto-300-${at(14, 30, 0)}`)
 check('auto id legacy for 1m', buildAutoEventId(60, at(14, 26, 0)) === `auto-${at(14, 26, 0)}`)
@@ -812,7 +827,7 @@ console.log('last-20s confirm prompt')
     }).state === 'threshold-not-met',
   )
   check(
-    'no confirm + equal sides: equal-sides',
+    'no confirm + equal sides: equal refund/loss case',
     confirmFallback({
       confirmedDirection: null,
       autoEnabled: true,
@@ -902,8 +917,9 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
     candleSrc2.includes('magnitudePct: gapPct') && candleSrc2.includes('GAP UP {gapPct}%'))
   check('last-20s confirm prompt kept', candleSrc2.includes('Confirm UP') && candleSrc2.includes('Confirm DOWN'))
   const schedulerSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
-  check('auto gap sized by sizeAutoGapMove in scheduler',
-    schedulerSrc.includes('sizeAutoGapMove({') && schedulerSrc.includes('gapPct: move.magnitudePct'))
+  check('auto ramp sized by sizeAutoRampMove in scheduler (no instant gap)',
+    schedulerSrc.includes('sizeAutoRampMove({') && schedulerSrc.includes('buildAutoRampEventId') &&
+    !schedulerSrc.includes('sizeAutoGapMove({'))
 
   // NIrob's example: candle running small red (open 100, now 99.9),
   // but DOWN has more live dollars -> Auto gaps UP and closes above
@@ -1398,6 +1414,183 @@ console.log('continuous candle + auto-default manual-per-candle')
       thresholdUsd: 100,
       totals: totalsExpiringAtClose(tradesAB, 'nkb', closeA, at(15, 0, 58)),
     }).state === 'auto-decides')
+}
+
+console.log('payout clamp 30-95 + payout auto mode')
+{
+  check('clamp payout bounds', clampPayoutPercent(10) === 30 && clampPayoutPercent(500) === 95 &&
+    clampPayoutPercent(90) === 90 && clampPayoutPercent(Number.NaN) === 30)
+  const norm = normalizeMarketSettings({
+    customMarkets: [{ symbol: 'GBP/USD', payoutPercent: 500, payoutAuto: false, basePrice: 1.27, minTradeUsd: 0.4, maxTradeUsd: 3000 }],
+    overrides: { nkb: { payoutPercent: 5, payoutAuto: false } },
+    autoMode: {},
+  })
+  check('normalize clamps custom+override payout, keeps payoutAuto',
+    norm.customMarkets[0]?.payoutPercent === 95 && norm.customMarkets[0]?.payoutAuto === false &&
+    norm.overrides.nkb?.payoutPercent === 30 && norm.overrides.nkb?.payoutAuto === false)
+  const validated = validateMarketSettings({
+    customMarkets: [{ id: 'a-b', symbol: 'A/B', payoutPercent: 999, basePrice: 10, decimals: 3, minTradeUsd: 1, maxTradeUsd: 100, enabled: true }],
+    overrides: { nkb: { payoutPercent: 1 } },
+    autoMode: {},
+  })
+  check('validate clamps payout instead of rejecting',
+    validated.customMarkets[0]?.payoutPercent === 95 && validated.overrides.nkb?.payoutPercent === 30)
+  const mergedClamp = mergeMarkets({
+    customMarkets: [{ id: 'a-b', symbol: 'A/B', payoutPercent: 999, basePrice: 10, decimals: 3, minTradeUsd: 1, maxTradeUsd: 100, enabled: true }],
+    overrides: { nkb: { payoutPercent: 1, payoutAuto: false } },
+    autoMode: {},
+  })
+  check('merge clamps built-in+custom, payoutAuto default ON / override OFF',
+    mergedClamp.find((m) => m.symbol === 'A/B')?.payoutPercent === 95 &&
+    mergedClamp.find((m) => m.symbol === 'A/B')?.payoutAuto === true &&
+    mergedClamp.find((m) => m.symbol === 'NKB')?.payoutPercent === 30 &&
+    mergedClamp.find((m) => m.symbol === 'NKB')?.payoutAuto === false)
+  // Auto payout: bounded, deterministic, actually rises/falls.
+  let minSeen = 999
+  let maxSeen = -999
+  const distinct = new Set<number>()
+  for (let t = 0; t < 48 * 3600_000; t += 60_000) {
+    const v = autoPayoutPercent('NKB', 90, T + t)
+    minSeen = Math.min(minSeen, v)
+    maxSeen = Math.max(maxSeen, v)
+    distinct.add(v)
+  }
+  check('auto payout bounded 30-95 and moves', minSeen >= 30 && maxSeen <= 95 &&
+    maxSeen - minSeen >= 10 && distinct.size >= 8, `${minSeen}-${maxSeen} distinct=${distinct.size}`)
+  check('auto payout deterministic same second',
+    autoPayoutPercent('NKB', 90, T + 123_456) === autoPayoutPercent('NKB', 90, T + 123_456))
+  check('auto payout anchor clamped at edges',
+    autoPayoutPercent('NKB', 500, T) <= 95 && autoPayoutPercent('NKB', 1, T) >= 30)
+  check('effective payout OFF = manual clamped, ON = auto',
+    effectivePayoutPercent({ symbol: 'NKB', payoutPercent: 500, payoutAuto: false }, T) === 95 &&
+    effectivePayoutPercent({ symbol: 'NKB', payoutPercent: 90, payoutAuto: true }, T) ===
+      autoPayoutPercent('NKB', 90, T))
+  const controlsSrc = readFileSync('src/components/admin/MarketControls.tsx', 'utf8')
+  check('admin payout form clamps + per-market Payout Auto toggle',
+    controlsSrc.includes('clampPayoutPercent(Number.parseFloat') &&
+    controlsSrc.includes('Payout Auto ON') && controlsSrc.includes('min={30}') &&
+    controlsSrc.includes('max={95}'))
+  const tradeSrcPayout = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('Trade UI + placement snapshot use effective payout',
+    tradeSrcPayout.includes('effectivePayoutPercent(pair, now)') &&
+    tradeSrcPayout.includes('payoutPercent: effectivePayoutPercent(livePair, nowMs)'))
+}
+
+console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund')
+{
+  const closeMs = T + 120_000
+  const startMs = closeMs - 19_000
+  check('auto ramp id round-trips', parseAutoRampEventId(buildAutoRampEventId(60, closeMs, 2))?.index === 2 &&
+    parseAutoEventId(buildAutoRampEventId(60, closeMs, 0)) === null)
+  check('auto equal id round-trips', parseAutoEqualEventId(buildAutoEqualEventId(60, closeMs, 1, 'UP'))?.refundDirection === 'UP' &&
+    parseAutoEqualEventId(buildAutoEqualEventId(60, closeMs, 2, null))?.refundDirection === null)
+  check('ramp completes just before close', autoRampEndMs(startMs, closeMs) < closeMs &&
+    autoRampEndMs(startMs, closeMs) >= closeMs - 250)
+
+  // Majority DOWN entries up to 100.20 (mid-candle entries included);
+  // ramp UP from T-19s must close beyond them, smoothly.
+  const projected = adjustedPriceAtMs('NKB', 100, [], closeMs - 1)
+  const majorityExtreme = projected * 1.001
+  const move = sizeAutoRampMove({ direction: 'UP', entryExtreme: majorityExtreme, projectedClosePrice: projected, gapPct: 0.2 })
+  check('ramp move needed, target beyond extreme by margin',
+    move !== null && move.needed && approx(move.targetPrice, majorityExtreme * 1.002, 1e-9), JSON.stringify(move))
+  const rampEvents: MarketEvent[] = (move?.magnitudesPct ?? []).map((magnitudePct, i) =>
+    ev({
+      id: buildAutoRampEventId(60, closeMs, i), direction: 'UP', magnitudePct,
+      executeAtMs: startMs, createdAtMs: startMs, source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
+    }))
+  check('no instant jump at ramp start',
+    approx(adjustedPriceAtMs('NKB', 100, rampEvents, startMs), adjustedPriceAtMs('NKB', 100, [], startMs), 1e-9))
+  const midPrice = adjustedPriceAtMs('NKB', 100, rampEvents, closeMs - 9_500)
+  const plainMid = adjustedPriceAtMs('NKB', 100, [], closeMs - 9_500)
+  check('mid-ramp price part-way (slow normal move)', midPrice > plainMid &&
+    midPrice < adjustedPriceAtMs('NKB', 100, rampEvents, closeMs - 1))
+  check('ramp close crosses majority extreme (majority loses)',
+    settlementPriceAtExpiryMs('NKB', 100, rampEvents, closeMs) > majorityExtreme,
+    String(settlementPriceAtExpiryMs('NKB', 100, rampEvents, closeMs)))
+  // Tiny wick: high is the close (within a hair), no jump extremes.
+  const rampCandle = adjustedClosedCandle('NKB', 100, rampEvents, (closeMs - 60_000) / 1000, 60)
+  check('auto candle wick beyond close is tiny',
+    rampCandle.high - Math.max(rampCandle.open, rampCandle.close) < rampCandle.close * 0.001,
+    JSON.stringify(rampCandle))
+  check('already crossed projection needs no segment',
+    sizeAutoRampMove({ direction: 'UP', entryExtreme: 90, projectedClosePrice: 100, gapPct: 0.2 })?.needed === false)
+  check('ramp factor 1 before start, full at close',
+    autoRampFactorAt(rampEvents, startMs) === 1 && autoRampFactorAt(rampEvents, closeMs - 1) > 1)
+
+  // Correction after ramp start: a late UP majority flips the target;
+  // a correction segment from the latest totals glides projected
+  // close below the new extreme.
+  const lateTrades: LiveTradeDoc[] = [
+    trade({ id: 'late1', direction: 'UP', amountUsd: 5000, entryPrice: 99.5, expiryMs: closeMs }),
+    trade({ id: 'late2', direction: 'DOWN', amountUsd: 100, entryPrice: 100.2, expiryMs: closeMs }),
+  ]
+  const projected2 = adjustedPriceAtMs('NKB', 100, rampEvents, closeMs - 1)
+  const lateDecision = decideAutoForClose({
+    trades: lateTrades, events: rampEvents, marketId: 'nkb', candleCloseMs: closeMs,
+    nowMs: closeMs - 5_000, thresholdUsd: 100, projectedClosePrice: projected2,
+  })
+  check('late trades flip majority (UP now loses)',
+    lateDecision?.kind === 'majority' && lateDecision.decision.gapDirection === 'DOWN' &&
+    lateDecision.majorityEntryExtreme === 99.5)
+  const correction = sizeAutoRampMove({
+    direction: 'DOWN', entryExtreme: lateDecision?.majorityEntryExtreme ?? null,
+    projectedClosePrice: projected2, gapPct: 0.2,
+  })
+  const correctedEvents = [...rampEvents, ...(correction?.magnitudesPct ?? []).map((magnitudePct, i) =>
+    ev({
+      id: buildAutoRampEventId(60, closeMs, nextAutoEventIndex(rampEvents, closeMs) + i),
+      direction: 'DOWN', magnitudePct, executeAtMs: closeMs - 5_000,
+      createdAtMs: closeMs - 5_000, source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
+    }))]
+  check('correction segment closes below new majority extreme',
+    settlementPriceAtExpiryMs('NKB', 100, correctedEvents, closeMs) < 99.5,
+    String(settlementPriceAtExpiryMs('NKB', 100, correctedEvents, closeMs)))
+
+  // Manual confirm truncates the auto ramp (manual decisive).
+  const manualEvents = [...rampEvents, ev({
+    id: buildCandleRampDirectiveEventId(60, closeMs, 0.5, closeMs - 10_000, 1),
+    direction: 'DOWN', magnitudePct: 1, executeAtMs: closeMs - 10_000,
+    createdAtMs: closeMs - 10_000, source: 'gap', marketId: 'nkb', candleCloseMs: closeMs,
+  })]
+  check('manual confirm freezes auto ramp factor',
+    approx(autoRampFactorAt(manualEvents, closeMs - 1), autoRampFactorAt(manualEvents, closeMs - 10_000), 1e-12) &&
+    autoRampFactorAt(manualEvents, closeMs - 1) < autoRampFactorAt(rampEvents, closeMs - 1))
+
+  // Equal totals: refund one side, other loses (no threshold).
+  const equalTrades: LiveTradeDoc[] = [
+    trade({ id: 'eq1', direction: 'UP', amountUsd: 500, entryPrice: 100.0, expiryMs: closeMs }),
+    trade({ id: 'eq2', direction: 'DOWN', amountUsd: 500, entryPrice: 100.05, expiryMs: closeMs }),
+  ]
+  const equalDecision = decideAutoForClose({
+    trades: equalTrades, events: [], marketId: 'nkb', candleCloseMs: closeMs,
+    nowMs: closeMs - 19_000, thresholdUsd: 100_000, projectedClosePrice: 100.04,
+  })
+  check('equal totals decide refund/loss regardless of threshold',
+    equalDecision?.kind === 'equal' && equalDecision.refundDirection !== null,
+    JSON.stringify(equalDecision))
+  check('equal: closer extreme loses (DOWN entry 100.05 near 100.04, UP refunded)',
+    equalDecision?.refundDirection === 'UP' && equalDecision.decision.majorityDirection === 'DOWN' &&
+    equalDecision.decision.gapDirection === 'UP')
+  const marker = ev({
+    id: buildAutoEqualEventId(60, closeMs, 0, 'UP'), direction: 'UP', magnitudePct: 0.01,
+    executeAtMs: startMs, createdAtMs: startMs, source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
+  })
+  check('equal marker read consistently, never moves price',
+    equalRefundDirectionForClose([marker], closeMs) === 'UP' &&
+    computeEventMultiplier([marker], closeMs - 1) === 1)
+  const cleared = ev({
+    id: buildAutoEqualEventId(60, closeMs, 1, null), direction: 'UP', magnitudePct: 0.01,
+    executeAtMs: startMs + 1000, createdAtMs: startMs + 1000, source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
+  })
+  check('cleared marker settles ordinarily', equalRefundDirectionForClose([marker, cleared], closeMs) === null)
+  const manualAfterMarker = [marker, ev({
+    id: buildCandleRampDirectiveEventId(60, closeMs, 0.5, startMs + 2000, 1),
+    direction: 'DOWN', magnitudePct: 1, executeAtMs: startMs + 2000,
+    createdAtMs: startMs + 2000, source: 'gap', marketId: 'nkb', candleCloseMs: closeMs,
+  })]
+  check('manual confirm after marker voids refund', equalRefundDirectionForClose(manualAfterMarker, closeMs) === null)
+
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
