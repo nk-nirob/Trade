@@ -1,5 +1,5 @@
 /**
- * Manual withdrawal system — NS Trader (NIrob, 2026-12-21).
+ * Manual withdrawal system — CRYPTONIXX (NIrob, 2026-12-21).
  *
  * The user requests a withdrawal from their Live balance to their
  * own bKash/Nagad number or Binance (TRC20) address, choosing from

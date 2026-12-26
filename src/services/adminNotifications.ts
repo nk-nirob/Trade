@@ -287,8 +287,8 @@ export async function showAdminNotification(alert: AdminAlert): Promise<boolean>
   const options: NotificationOptions = {
     body: alert.body,
     tag: alert.id,
-    icon: '/nk-logo.png',
-    badge: '/nk-logo.png',
+    icon: '/cryptonixx-logo.png',
+    badge: '/cryptonixx-logo.png',
     data: { url },
   }
   try {

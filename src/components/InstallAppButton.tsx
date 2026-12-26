@@ -18,7 +18,7 @@ import {
  */
 export default function InstallAppButton({
   className = 'flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/5',
-  appName = 'NS Trader',
+  appName = 'CRYPTONIXX',
 }: {
   className?: string
   /** Which separate app this panel installs (user vs Admin). */

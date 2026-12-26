@@ -81,8 +81,8 @@ assert(referralCodeFromSearch('?x=1&ref=abcd2345') === 'ABCD2345', '?ref= among 
 assert(referralCodeFromSearch('?ref=bad') === null, 'invalid ?ref= ignored')
 assert(referralCodeFromSearch('') === null, 'no ?ref= -> null')
 assert(
-  referralLink('https://nstrade.vercel.app/', 'ABCD2345') ===
-    'https://nstrade.vercel.app/?ref=ABCD2345',
+  referralLink('https://cryptonixx.vercel.app/', 'ABCD2345') ===
+    'https://cryptonixx.vercel.app/?ref=ABCD2345',
   'referral link shape',
 )
 

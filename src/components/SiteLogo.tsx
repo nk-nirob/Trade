@@ -1,33 +1,17 @@
 /**
- * SiteLogo — the NK Trader logo (2026-12-13).
+ * SiteLogo — CRYPTONIXX brand logo (NIrob, 2026-12-27).
  *
- * Renders the bundled gold/white NK monogram (`public/nk-logo.png`)
- * or the admin override URL from `settings/branding` when one is set
- * (see `src/services/branding.ts`). If the override image fails to
- * load, falls back to the bundled logo. Never renders an emoji.
+ * HARDCODED: the bundled CRYPTONIXX logo (`public/cryptonixx-logo.png`,
+ * from NIrob's Brand logo.png) is the only logo. It cannot be changed
+ * from the Admin Panel — the old Branding logo-URL override was removed.
  */
-import { DEFAULT_LOGO_URL, useLogoUrl } from '../services/branding'
+export const BRAND_LOGO_URL = '/cryptonixx-logo.png'
 
 interface SiteLogoProps {
   className?: string
   alt?: string
 }
 
-export default function SiteLogo({ className = 'h-8 w-8', alt = 'NS Trader' }: SiteLogoProps) {
-  const src = useLogoUrl()
-  return (
-    <img
-      src={src}
-      alt={alt}
-      className={className}
-      onError={(e) => {
-        const target = e.currentTarget
-        // Fall back to the bundled logo once; guard against a loop if
-        // the bundled file itself is missing.
-        if (!target.src.endsWith(DEFAULT_LOGO_URL)) {
-          target.src = DEFAULT_LOGO_URL
-        }
-      }}
-    />
-  )
+export default function SiteLogo({ className = 'h-8 w-8', alt = 'CRYPTONIXX' }: SiteLogoProps) {
+  return <img src={BRAND_LOGO_URL} alt={alt} className={className} />
 }

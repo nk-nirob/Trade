@@ -1,5 +1,5 @@
 /**
- * Sign In page — NK Trader (Phase 2).
+ * Sign In page — CRYPTONIXX (Phase 2).
  *
  * Real Firebase Authentication (email + password). Handles loading
  * state, invalid credentials and other auth errors with friendly
@@ -49,12 +49,12 @@ export default function SignIn({
   return (
     <AuthShell
       title="Welcome back"
-      subtitle="Sign in to your NS Trader account and continue trading."
+      subtitle="Sign in to your CRYPTONIXX account and continue trading."
       error={error}
       onGoHome={onGoHome}
       footer={
         <>
-          New to NS Trader?{' '}
+          New to CRYPTONIXX?{' '}
           <button
             type="button"
             onClick={onGoSignUp}

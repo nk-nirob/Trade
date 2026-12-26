@@ -42,7 +42,7 @@ export default function Footer({ onGoTrade }: { onGoTrade?: () => void }) {
           </div>
         </div>
         <div className="mt-10 flex flex-col gap-3 border-t border-white/10 pt-6 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-          <p>© 2026 NS Trader. All rights reserved.</p>
+          <p>© 2026 CRYPTONIXX. All rights reserved.</p>
         </div>
       </div>
     </footer>

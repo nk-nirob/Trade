@@ -34,7 +34,7 @@ export default function Navbar({
           type="button"
           onClick={onGoHome}
           className="flex shrink-0 items-center gap-2.5"
-          aria-label="NS Trader home"
+          aria-label="CRYPTONIXX home"
         >
           <SiteLogo className="h-9 w-9 shrink-0 rounded-lg" />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap text-white">

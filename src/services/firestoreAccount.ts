@@ -1,5 +1,5 @@
 /**
- * Firestore account persistence — NK Trader (Phase 2).
+ * Firestore account persistence — CRYPTONIXX (Phase 2).
  *
  * A drop-in `AccountPersistence` for `TradeEngine` that stores the demo
  * account (balance, open positions, trade history, active market tabs)

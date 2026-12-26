@@ -1,5 +1,5 @@
 /**
- * Admin service — NK Trader (Admin Panel / Phase 3).
+ * Admin service — CRYPTONIXX (Admin Panel / Phase 3).
  *
  * Admin-only data functions over Firestore. Every function checks the
  * caller's role first by reading the caller's own `users/{uid}` doc

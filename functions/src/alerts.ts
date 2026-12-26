@@ -19,7 +19,7 @@ export interface PushAlert {
   hash: string
 }
 
-export const ADMIN_BASE_URL = 'https://nstrade.vercel.app/nkadmin'
+export const ADMIN_BASE_URL = 'https://cryptonixx.vercel.app/nkadmin'
 
 export function alertUrl(alert: PushAlert): string {
   return `${ADMIN_BASE_URL}${alert.hash}`

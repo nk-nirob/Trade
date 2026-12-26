@@ -2,12 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" href="/cryptonixx-logo.png" />
+    <link rel="shortcut icon" type="image/png" href="/cryptonixx-logo.png" />
     <link id="app-manifest" rel="manifest" href="/manifest.webmanifest" />
     <script>
       // Two separate installable apps (NIrob, 2026-12-26): the user
-      // panel installs as "NS Trader", the Admin Panel (/nkadmin)
-      // installs as "NS Trader Admin" — separate name, icon and
+      // panel installs as "CRYPTONIXX", the Admin Panel (/nkadmin)
+      // installs as "CRYPTONIXX Admin" — separate name, icon and
       // start page on the home screen. Swap the manifest during
       // head parsing, before Chrome reads it for the install offer.
       if (window.location.pathname === '/nkadmin') {
@@ -19,11 +20,44 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta id="apple-app-title" name="apple-mobile-web-app-title" content="NS Trader" />
+    <meta id="apple-app-title" name="apple-mobile-web-app-title" content="CRYPTONIXX" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>NS Trader — Crypto Trading Platform</title>
-    <meta name="description" content="NS Trader — a professional cryptocurrency and OTC trading platform with advanced charts, Demo and Live accounts, and secure deposits." />
+    <title>CRYPTONIXX — Crypto Trading Platform | Trade Crypto &amp; OTC Markets Online</title>
+    <meta name="description" content="CRYPTONIXX is a professional crypto trading platform with advanced live charts, OTC markets like USD/BDT and EUR/USD, Demo and Live accounts, free trading signals, fast deposits and withdrawals." />
+    <meta name="keywords" content="CRYPTONIXX, crypto trading platform, cryptocurrency trading, OTC trading, USD/BDT trading, EUR/USD trading, online trading, demo trading account, live trading, trading signals, binary options alternative, trade crypto online" />
+    <meta name="author" content="CRYPTONIXX" />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://cryptonixx.vercel.app/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="CRYPTONIXX" />
+    <meta property="og:title" content="CRYPTONIXX — Crypto Trading Platform" />
+    <meta property="og:description" content="Trade crypto and OTC markets on CRYPTONIXX with advanced charts, Demo and Live accounts, free signals, fast deposits and withdrawals." />
+    <meta property="og:url" content="https://cryptonixx.vercel.app/" />
+    <meta property="og:image" content="https://cryptonixx.vercel.app/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="CRYPTONIXX — Crypto Trading Platform" />
+    <meta name="twitter:description" content="Trade crypto and OTC markets on CRYPTONIXX with advanced charts, Demo and Live accounts, free signals, fast deposits and withdrawals." />
+    <meta name="twitter:image" content="https://cryptonixx.vercel.app/og-image.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "name": "CRYPTONIXX",
+            "url": "https://cryptonixx.vercel.app/",
+            "logo": "https://cryptonixx.vercel.app/cryptonixx-logo.png"
+          },
+          {
+            "@type": "WebSite",
+            "name": "CRYPTONIXX",
+            "url": "https://cryptonixx.vercel.app/",
+            "description": "CRYPTONIXX is a professional crypto trading platform with advanced live charts, OTC markets, Demo and Live accounts, and free trading signals."
+          }
+        ]
+      }
+    </script>
     <script>
       // Capture Chrome's install offer the moment it fires, before
       // any app code loads: pressing Install/download later must
@@ -41,6 +75,10 @@
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <h1>CRYPTONIXX — Crypto Trading Platform</h1>
+      <p>CRYPTONIXX is a professional crypto trading platform with advanced live charts, OTC markets like USD/BDT and EUR/USD, Demo and Live accounts, free trading signals, fast deposits and withdrawals. Please enable JavaScript to trade on CRYPTONIXX.</p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

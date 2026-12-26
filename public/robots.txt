@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /nkadmin
+
+Sitemap: https://cryptonixx.vercel.app/sitemap.xml

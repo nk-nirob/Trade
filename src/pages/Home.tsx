@@ -72,7 +72,7 @@ export default function Home({
               <span className="text-accent">on one powerful platform.</span>
             </h1>
             <p className="mt-5 max-w-2xl text-base leading-relaxed text-slate-400 sm:text-lg">
-              NS Trader is a professional trading platform with advanced charts,
+              CRYPTONIXX is a professional trading platform with advanced charts,
               flexible Demo and Live accounts, and fast UP / DOWN positions.
             </p>
             <div className="mt-8">

@@ -1,5 +1,5 @@
 /**
- * Manual deposit system — NS Trader.
+ * Manual deposit system — CRYPTONIXX.
  *
  * NIrob verifies every payment himself and approves or rejects the
  * request in the Admin Panel. There is no payment gateway and no

@@ -1,5 +1,5 @@
 /**
- * Sign Up page — NK Trader (Phase 2).
+ * Sign Up page — CRYPTONIXX (Phase 2).
  *
  * Registers a real Firebase Authentication account (email + password)
  * and creates the user's Firestore profile in the same step, with a
@@ -66,7 +66,7 @@ export default function SignUp({
   return (
     <AuthShell
       title="Create your account"
-      subtitle="Sign up for a free NS Trader account. Registered accounts start with a $10,000 Demo balance. Deposit to add Live balance. No card needed."
+      subtitle="Sign up for a free CRYPTONIXX account. Registered accounts start with a $10,000 Demo balance. Deposit to add Live balance. No card needed."
       error={error}
       onGoHome={onGoHome}
       footer={

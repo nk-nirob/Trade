@@ -36,6 +36,49 @@ function PageLoading() {
  */
 const ADMIN_PATH = '/nkadmin'
 
+/** Public, indexable routes (SEO, CRYPTONIXX rebrand 2026-12-27). */
+const PAGE_PATHS: Record<Page, string> = {
+  home: '/',
+  trade: '/trade',
+  signin: '/signin',
+  signup: '/signup',
+  admin: ADMIN_PATH,
+}
+
+const PAGE_SEO: Record<Page, { title: string; description: string }> = {
+  home: {
+    title: 'CRYPTONIXX — Crypto Trading Platform | Trade Crypto & OTC Markets Online',
+    description:
+      'CRYPTONIXX is a professional crypto trading platform with advanced live charts, OTC markets like USD/BDT and EUR/USD, Demo and Live accounts, free trading signals, fast deposits and withdrawals.',
+  },
+  trade: {
+    title: 'Trade Crypto & OTC Markets Online — CRYPTONIXX',
+    description:
+      'Trade USD/BDT, EUR/USD and more on CRYPTONIXX with advanced live charts, indicators, free signals and Demo or Live accounts.',
+  },
+  signin: {
+    title: 'Sign In — CRYPTONIXX',
+    description: 'Sign in to your CRYPTONIXX account and continue trading crypto and OTC markets.',
+  },
+  signup: {
+    title: 'Sign Up Free — CRYPTONIXX Crypto Trading Platform',
+    description:
+      'Create a free CRYPTONIXX account, start with a Demo balance, and trade crypto and OTC markets with advanced charts and free signals.',
+  },
+  admin: {
+    title: 'CRYPTONIXX Admin',
+    description: 'CRYPTONIXX Admin Panel.',
+  },
+}
+
+function pageFromPath(pathname: string): Page {
+  if (pathname === ADMIN_PATH) return 'admin'
+  if (pathname === '/trade') return 'trade'
+  if (pathname === '/signin') return 'signin'
+  if (pathname === '/signup') return 'signup'
+  return 'home'
+}
+
 function AppContent() {
   // Affiliate: capture ?ref=CODE on landing so it survives browsing
   // and the guest -> registered upgrade until sign-up consumes it.
@@ -46,7 +89,7 @@ function AppContent() {
   // user at init, so Home/Trade render on the very first frame.
   const { user } = useAuth()
   const [page, setPage] = useState<Page>(() =>
-    typeof window !== 'undefined' && window.location.pathname === ADMIN_PATH ? 'admin' : 'home',
+    typeof window !== 'undefined' ? pageFromPath(window.location.pathname) : 'home',
   )
   const [tradePair, setTradePair] = useState<OtcPair | undefined>(undefined)
   // Set when Sign In was opened from the Admin denied screen, so a
@@ -129,14 +172,25 @@ function AppContent() {
   // the denied screen's Go home / Go to Trade buttons) resets the URL
   // to '/' so a later refresh does not reopen the panel.
   useEffect(() => {
-    const path = window.location.pathname
-    if (page === 'admin' && path !== ADMIN_PATH) {
-      window.history.replaceState(null, '', ADMIN_PATH)
-    } else if (page !== 'admin' && path === ADMIN_PATH) {
-      window.history.replaceState(null, '', '/')
+    const target = PAGE_PATHS[page]
+    if (window.location.pathname !== target) {
+      // Preserve query (e.g. ?ref= affiliate code) across page sync.
+      window.history.replaceState(null, '', target + window.location.search)
     }
+    // Per-page SEO: title, description and canonical follow the page.
+    const seo = PAGE_SEO[page]
+    document.title = seo.title
+    document
+      .querySelector('meta[name="description"]')
+      ?.setAttribute('content', seo.description)
+    document
+      .querySelector('link[rel="canonical"]')
+      ?.setAttribute('href', 'https://cryptonixx.vercel.app' + (target === '/' ? '/' : target))
+    document
+      .querySelector('meta[name="robots"]')
+      ?.setAttribute('content', page === 'admin' ? 'noindex, nofollow' : 'index, follow')
     // Install identity follows the panel: Admin installs the
-    // separate "NS Trader Admin" app, everywhere else "NS Trader".
+    // separate "CRYPTONIXX Admin" app, everywhere else "CRYPTONIXX".
     applyAppManifest(page === 'admin' ? ADMIN_PATH : '/')
   }, [page])
 

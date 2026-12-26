@@ -698,7 +698,7 @@ export function SupportModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Support" onClose={onClose}>
       <p className="mb-4 text-sm leading-relaxed text-slate-400">
-        Get help with your NS Trader account, deposits, and trades.
+        Get help with your CRYPTONIXX account, deposits, and trades.
       </p>
       <div className="mb-4 rounded-xl border border-white/10 bg-ink-850 p-4">
         <p className="text-sm font-bold text-white">Message support</p>
@@ -843,7 +843,7 @@ export function AccountModal({
         </span>
         <div>
           <p className="text-base font-bold text-white">{displayName}</p>
-          <p className="text-xs text-slate-500">NS Trader account</p>
+          <p className="text-xs text-slate-500">CRYPTONIXX account</p>
         </div>
       </div>
       <dl className="space-y-2">

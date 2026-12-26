@@ -12,7 +12,7 @@ import {
 /**
  * User-panel Install app banner (NIrob, 2026-12-26): like the Admin
  * Panel banner, but for website users — people who logged in through
- * the website can download/install the NS Trader app for faster
+ * the website can download/install the CRYPTONIXX app for faster
  * access and notifications. Shows every login/entry on the web
  * until installed; "Not now" hides it only for that session.
  * Hidden inside the installed app; iOS gets Add to Home Screen
@@ -71,7 +71,7 @@ export default function InstallAppBanner({
         <Download className="mt-0.5 h-5 w-5 shrink-0 text-accent" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-bold text-white">
-            Install the NS Trader app
+            Install the CRYPTONIXX app
           </p>
           <p className="mt-0.5 text-xs text-slate-400">
             Download the app for faster access to your account and

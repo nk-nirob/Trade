@@ -8,8 +8,8 @@ import {
   captureInstallPromptEarly,
 } from './services/installApp'
 
-// User panel installs as "NS Trader", Admin Panel (/nkadmin) as the
-// separate "NS Trader Admin" app (NIrob, 2026-12-26).
+// User panel installs as "CRYPTONIXX", Admin Panel (/nkadmin) as the
+// separate "CRYPTONIXX Admin" app (NIrob, 2026-12-26).
 applyAppManifest(window.location.pathname)
 
 // Adopt Chrome's install offer immediately (also captured inline in

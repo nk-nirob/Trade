@@ -96,20 +96,20 @@ assert(vercel.includes('/firebase-messaging-sw.js'), 'SW served no-cache from ro
 
 // PWA installability: app gets notifications, web online is fine.
 const manifest = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8'))
-assert(manifest.name === 'NS Trader' && manifest.display === 'standalone', 'manifest: NS Trader standalone app')
+assert(manifest.name === 'CRYPTONIXX' && manifest.display === 'standalone', 'manifest: CRYPTONIXX standalone app')
 assert(manifest.icons.some((i: { sizes: string }) => i.sizes === '192x192'), 'manifest has 192 icon')
 assert(manifest.icons.some((i: { sizes: string }) => i.sizes === '512x512'), 'manifest has 512 icon')
 // Admin is its own separate app now (NIrob, 2026-12-26): no shortcut
-// inside the user app; /nkadmin installs "NS Trader Admin" instead.
+// inside the user app; /nkadmin installs "CRYPTONIXX Admin" instead.
 const adminManifest = JSON.parse(readFileSync('public/manifest-admin.webmanifest', 'utf8'))
-assert(adminManifest.name === 'NS Trader Admin' && adminManifest.start_url === '/nkadmin' && adminManifest.id === '/nkadmin', 'admin manifest: NS Trader Admin separate app')
+assert(adminManifest.name === 'CRYPTONIXX Admin' && adminManifest.start_url === '/nkadmin' && adminManifest.id === '/nkadmin', 'admin manifest: CRYPTONIXX Admin separate app')
 const indexHtml = readFileSync('index.html', 'utf8')
 assert(indexHtml.includes('rel="manifest"'), 'index links manifest')
 assert(indexHtml.includes('apple-touch-icon'), 'iOS home-screen icon linked')
 const main = readFileSync('src/main.tsx', 'utf8')
 assert(main.includes("register('/firebase-messaging-sw.js'"), 'SW registered app-wide for installability')
 assert(admin.includes('promptInstall') && admin.includes('subscribeInstallPrompt'), 'install prompt shared early-capture in Admin Panel')
-assert(admin.includes('Install the NS Trader Admin app for notifications'), 'install guidance shown to admin')
+assert(admin.includes('Install the CRYPTONIXX Admin app for notifications'), 'install guidance shown to admin')
 assert(admin.includes('Add to Home Screen'), 'iOS install guidance present')
 assert(admin.includes('isInstalledAppDisplay'), 'installed-app detection present')
 

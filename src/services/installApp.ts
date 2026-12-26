@@ -13,8 +13,8 @@ export const INSTALL_BANNER_DISMISS_KEY =
 
 /**
  * Two separate installable apps (NIrob, 2026-12-26): downloading
- * from the user panel installs "NS Trader" (opens the user panel);
- * downloading from the Admin Panel installs "NS Trader Admin"
+ * from the user panel installs "CRYPTONIXX" (opens the user panel);
+ * downloading from the Admin Panel installs "CRYPTONIXX Admin"
  * (opens /nkadmin directly). Distinct manifest id/scope/start_url
  * and an ADMIN-badged icon, so both apps sit side by side on the
  * home screen. index.html swaps the manifest during head parsing;
@@ -31,7 +31,7 @@ export function manifestHrefForPath(pathname: string): string {
 }
 
 export function appNameForPath(pathname: string): string {
-  return pathname === ADMIN_APP_PATH ? 'NS Trader Admin' : 'NS Trader'
+  return pathname === ADMIN_APP_PATH ? 'CRYPTONIXX Admin' : 'CRYPTONIXX'
 }
 
 /** Point the page's manifest + iOS app title at the right app. */

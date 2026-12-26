@@ -1,5 +1,5 @@
 /**
- * Admin Panel — NK Trader (Phase 3).
+ * Admin Panel — CRYPTONIXX (Phase 3).
  *
  * Role-gated: the page verifies the current user's role itself by
  * reading their own Firestore profile (`getUserProfile`) and shows an
@@ -15,7 +15,7 @@
  * NIrob signs in as a normal user, then his `users/{uid}` document's
  * `role` field is set to `admin` in the Firebase console (Firestore
  * Database → users → his uid). He then signs in with that same
- * email/password and opens https://nstrade.vercel.app/nkadmin — the
+ * email/password and opens https://cryptonixx.vercel.app/nkadmin — the
  * panel has no button or link in the user UI. See `src/services/admin.ts`.
  *
  * This page is exported only — the coordinator wires the route and
@@ -41,7 +41,6 @@ import {
   LayoutDashboard,
   LifeBuoy,
   Menu,
-  Palette,
   Plus,
   RefreshCw,
   ScrollText,
@@ -74,7 +73,6 @@ import {
   type UserStats,
 } from '../services/admin'
 import AuditLog from '../components/admin/AuditLog'
-import BrandingControls from '../components/admin/BrandingControls'
 import DepositRequestsControls from '../components/admin/DepositRequestsControls'
 import WithdrawRequestsControls from '../components/admin/WithdrawRequestsControls'
 import PaymentSettingsControls from '../components/admin/PaymentSettingsControls'
@@ -154,7 +152,6 @@ type AdminSectionId =
   | 'notifications'
   | 'support'
   | 'indicators'
-  | 'branding'
   | 'audit'
 
 const ADMIN_NAV: {
@@ -191,7 +188,6 @@ const ADMIN_NAV: {
       { id: 'notifications', label: 'Notifications', icon: Bell },
       { id: 'support', label: 'Support', icon: LifeBuoy },
       { id: 'indicators', label: 'Indicators', icon: Activity },
-      { id: 'branding', label: 'Branding', icon: Palette },
     ],
   },
   {
@@ -862,7 +858,7 @@ export default function Admin({
           </span>
           <span className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
               <span className="block truncate text-sm font-bold text-white">
-                NS Trader
+                CRYPTONIXX
               </span>
               <span className="block text-xs text-slate-400">Admin Panel</span>
           </span>
@@ -963,7 +959,7 @@ export default function Admin({
             {/* Install beside the bell, like the user panel: always
                 visible on the web, hidden inside the installed app;
                 pressing it starts Chrome's install immediately. */}
-            <InstallAppButton appName="NS Trader Admin" className="flex items-center justify-center rounded-xl border border-ink-600 p-2.5 text-slate-200 hover:bg-ink-800" />
+            <InstallAppButton appName="CRYPTONIXX Admin" className="flex items-center justify-center rounded-xl border border-ink-600 p-2.5 text-slate-200 hover:bg-ink-800" />
             <button
               type="button"
               aria-label={
@@ -1063,7 +1059,7 @@ export default function Admin({
               <p className="mt-1 text-sm text-slate-400">
                 This browser is set to block notifications for this site, so
                 no admin notifications will arrive here. To turn them on,
-                open the browser site settings for nstrade.vercel.app, set
+                open the browser site settings for cryptonixx.vercel.app, set
                 Notifications to Allow, then reload this panel. The red dots
                 in the menu still work.
               </p>
@@ -1100,10 +1096,10 @@ export default function Admin({
             <div className="mb-6 rounded-2xl border border-ink-600 bg-ink-900 px-4 py-4 sm:px-5">
               <p className="flex items-center gap-2 text-sm font-bold text-white">
                 <Download className="h-5 w-5 text-accent" />
-                Install the NS Trader Admin app for notifications
+                Install the CRYPTONIXX Admin app for notifications
               </p>
               <p className="mt-1 text-sm text-slate-400">
-                Install NS Trader Admin as a separate app on this phone and allow
+                Install CRYPTONIXX Admin as a separate app on this phone and allow
                 notifications inside the app — admin alerts (deposit,
                 withdraw, support, security) are set up for the app.
                 In a plain web tab, notifications arrive while the tab
@@ -1300,24 +1296,17 @@ export default function Admin({
             </>
           )}
 
-          {activeSection === 'branding' && (
-            <>
-              {sectionHeading('Branding', 'The site logo shown in the header, on the Sign In / Sign Up pages, and on the loading screen. Add or change it from Add & Manage.')}
-              <div className="mt-6"><BrandingControls /></div>
-            </>
-          )}
 
 
           {activeSection === 'add' && (
             <>
-              {sectionHeading('Add & Manage', 'Everything you can add, in one place — market, indicator, deposit option, notification, chart and logo. Each form below is the same one from its own section; nothing works differently here.')}
+              {sectionHeading('Add & Manage', 'Everything you can add, in one place — market, indicator, deposit option, notification and chart. Each form below is the same one from its own section; nothing works differently here.')}
               <div className="mt-5 flex flex-wrap gap-2">
                 {[
                   ['add-market', 'Add Market'],
                   ['add-indicator', 'Add Indicator'],
                   ['add-deposit-option', 'Add Deposit Option'],
                   ['add-notification', 'Add Notification'],
-                  ['add-logo', 'Add Logo'],
                   ['add-chart', 'Add Chart'],
                 ].map(([id, label]) => (
                   <button
@@ -1361,11 +1350,6 @@ export default function Admin({
                 <div className="mt-4"><ChartUploadControls showAdd /></div>
               </section>
 
-              <section id="add-logo" className="mt-12 scroll-mt-24">
-                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Palette className="h-5 w-5 text-accent" /> Add Logo</h2>
-                <p className="mt-1 text-sm text-slate-400">Set the site logo shown in the header, on Sign In / Sign Up, and on the loading screen.</p>
-                <div className="mt-4"><BrandingControls showAdd /></div>
-              </section>
             </>
           )}
 

@@ -1,5 +1,5 @@
 /**
- * Shared domain types for NK Trader.
+ * Shared domain types for CRYPTONIXX.
  *
  * IMPORTANT: All prices in the demo phase are SIMULATED. Nothing here
  * represents a live market price or a real-money value.

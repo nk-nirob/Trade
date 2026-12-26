@@ -1,5 +1,5 @@
 /**
- * NS Trader admin notification service worker.
+ * CRYPTONIXX admin notification service worker.
  *
  * Two jobs:
  *  1. Show admin alert notifications (deposit / withdraw /
@@ -31,12 +31,12 @@ function notificationFromPayload(payload) {
   const data = (payload && payload.data) || {}
   const notification = (payload && payload.notification) || {}
   return {
-    title: notification.title || data.title || 'NS Trader Admin',
+    title: notification.title || data.title || 'CRYPTONIXX Admin',
     options: {
       body: notification.body || data.body || 'New admin alert. Tap to view.',
       tag: data.tag || notification.tag || 'ns-trader-admin',
-      icon: '/nk-logo.png',
-      badge: '/nk-logo.png',
+      icon: '/cryptonixx-logo.png',
+      badge: '/cryptonixx-logo.png',
       data: { url: data.url || '/nkadmin' },
     },
   }

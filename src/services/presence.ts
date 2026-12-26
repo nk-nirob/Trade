@@ -1,5 +1,5 @@
 /**
- * Presence service — NK Trader (Admin Panel / Phase 3).
+ * Presence service — CRYPTONIXX (Admin Panel / Phase 3).
  *
  * Firestore heartbeat presence: while a user is active, their profile
  * (`users/{uid}`) is kept fresh with

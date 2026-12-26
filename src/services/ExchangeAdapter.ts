@@ -1,5 +1,5 @@
 /**
- * ExchangeAdapter — the boundary between NK Trader and any external
+ * ExchangeAdapter — the boundary between CRYPTONIXX and any external
  * exchange / token API. The UI never talks to an exchange directly; it
  * talks to this interface.
  *

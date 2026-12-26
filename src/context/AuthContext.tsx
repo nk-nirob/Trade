@@ -1,11 +1,11 @@
 /**
- * Auth context — NK Trader (Phase 2, auth corrections 2026-12-13).
+ * Auth context — CRYPTONIXX (Phase 2, auth corrections 2026-12-13).
  *
  * Provides the current Firebase user and their Firestore profile to
  * the whole app.
  *
  * NO LOADING SCREEN (2026-12-13): the app renders Home/Trade
- * immediately on open — there is no "Loading NS Trader…" gate. To
+ * immediately on open — there is no "Loading CRYPTONIXX…" gate. To
  * make that safe, the context provides an immediate local-guest user
  * synchronously at init (see below): `user` is never null at first
  * render and `loading` starts (and stays) false. Firebase auth then

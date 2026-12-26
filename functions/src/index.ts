@@ -1,5 +1,5 @@
 /**
- * NS Trader admin push sender (Cloud Functions, 2nd gen).
+ * CRYPTONIXX admin push sender (Cloud Functions, 2nd gen).
  *
  * NIrob (2026-12-26): "offline a o jeno notification ashhe" +
  * "koro" for the server part — so an admin who allowed
@@ -142,8 +142,8 @@ async function sendToAdmins(alert: PushAlert): Promise<void> {
         notification: {
           title: alert.title,
           body: alert.body,
-          icon: '/nk-logo.png',
-          badge: '/nk-logo.png',
+          icon: '/cryptonixx-logo.png',
+          badge: '/cryptonixx-logo.png',
           tag: alert.id,
         },
       },

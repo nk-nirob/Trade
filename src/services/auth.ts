@@ -1,5 +1,5 @@
 /**
- * Authentication service — NK Trader (Phase 2).
+ * Authentication service — CRYPTONIXX (Phase 2).
  *
  * Real Firebase Authentication (email + password), not a frontend mock:
  * sessions are created and persisted by the Firebase Auth SDK

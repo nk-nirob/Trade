@@ -4340,7 +4340,7 @@ export default function Trade({
   return (
     <div className="min-h-screen bg-ink-950 text-slate-200 md:flex md:h-dvh md:flex-col md:overflow-hidden">
       {/* ---------- Desktop/tablet top bar (md+) — Quotex-style ----------
-          Hamburger, NK logo + wordmark, bell, balance, Deposit.
+          Hamburger, CRYPTONIXX logo + wordmark, bell, balance, Deposit.
           (No bonus banner: the 50% deposit bonus is turned off.) There is no Withdrawal control anywhere
           in the app, so none is added here. Deposit opens the manual
           deposit flow (admin-managed methods). The old Navbar (Home/Trade links, Sign out,
@@ -4361,7 +4361,7 @@ export default function Trade({
           type="button"
           onClick={onGoHome}
           className="flex shrink-0 items-center gap-2"
-          aria-label="NS Trader home"
+          aria-label="CRYPTONIXX home"
         >
           <SiteLogo className="h-8 w-8" />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap text-white">

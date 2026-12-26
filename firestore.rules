@@ -54,7 +54,6 @@ rules_version = '2';
 //  markets/nkb/events/{id}       — scheduled NKB UP/DOWN events
 //  markets/nkb/executions/{id}    — NKB event execution records
 //  markets/config                — market configuration
-//  settings/branding             — site logo override (logoUrl); admin-write, signed-in read
 //  settings/indicators           — chart indicator list (admin-managed); admin-write, signed-in read
 //  leaderboard/{uid}             — live-account leaderboard entry; owner-write,
 //                                  others read only when realProfitUsd > 0
@@ -972,15 +971,6 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // ---- Site branding --------------------------------------------
-    // Logo override for the whole site (see `src/services/branding.ts`
-    // and the Admin Panel Branding section). Any signed-in user may
-    // read it (every logo on the site subscribes to it); only admins
-    // may write it.
-    match /settings/branding {
-      allow read: if isSignedIn();
-      allow write: if isAdmin();
-    }
 
     // ---- Chart indicators -----------------------------------------
     // Admin-managed indicator list for the Trade chart (see

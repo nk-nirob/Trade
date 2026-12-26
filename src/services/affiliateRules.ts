@@ -1,5 +1,5 @@
 /**
- * UID + affiliate pure rules — NS Trader (2026-12-26, NIrob's spec).
+ * UID + affiliate pure rules — CRYPTONIXX (2026-12-26, NIrob's spec).
  *
  * 8-character UID: every account shows a short public UID (also its
  * referral code). It is derived DETERMINISTICALLY from the Firebase

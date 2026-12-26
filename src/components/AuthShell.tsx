@@ -1,6 +1,6 @@
 /**
  * Shared shell for the Sign In / Sign Up pages — same premium dark
- * style as the rest of NK Trader: dark background, centred card,
+ * style as the rest of CRYPTONIXX: dark background, centred card,
  * accent button, no emoji.
  */
 import SiteLogo from './SiteLogo'
@@ -33,7 +33,7 @@ export function AuthShell({
           type="button"
           onClick={onGoHome}
           className="flex items-center gap-2.5"
-          aria-label="NS Trader home"
+          aria-label="CRYPTONIXX home"
         >
           <SiteLogo className="h-9 w-9 rounded-lg" />
           <span className="text-lg font-bold tracking-tight text-white">

@@ -1,6 +1,6 @@
 {
   "background_color": "#050812",
-  "description": "NS Trader \u2014 Crypto Trading Platform",
+  "description": "CRYPTONIXX \u2014 Crypto Trading Platform",
   "display": "standalone",
   "icons": [
     {
@@ -23,10 +23,10 @@
     }
   ],
   "id": "/",
-  "name": "NS Trader",
+  "name": "CRYPTONIXX",
   "orientation": "portrait",
   "scope": "/",
-  "short_name": "NS Trader",
+  "short_name": "CRYPTONIXX",
   "start_url": "/",
   "theme_color": "#050812"
 }
