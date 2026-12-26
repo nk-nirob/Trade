@@ -65,6 +65,10 @@ export interface DepositMethodSettings {
 
 export interface PaymentSettings {
   methods: DepositMethodSettings[]
+  /** Admin availability toggles (2026-12-26): false blocks new
+   *  deposit/withdraw requests; pending ones stay reviewable. */
+  depositsEnabled: boolean
+  withdrawalsEnabled: boolean
   /** BDT per 1 USD, used to convert BDT deposits. */
   usdToBdtRate: number
   minDepositUsd: number
@@ -80,6 +84,8 @@ export interface PaymentSettings {
  * from Payment Settings.
  */
 export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
+  depositsEnabled: true,
+  withdrawalsEnabled: true,
   methods: [
     {
       id: 'bkash',
@@ -228,6 +234,10 @@ export function normalizePaymentSettings(data: unknown): PaymentSettings {
   const d =
     data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
   return {
+    // Missing toggle (older saved doc) = enabled, as before.
+    depositsEnabled: typeof d.depositsEnabled === 'boolean' ? d.depositsEnabled : true,
+    withdrawalsEnabled:
+      typeof d.withdrawalsEnabled === 'boolean' ? d.withdrawalsEnabled : true,
     methods: normalizeMethods(d.methods),
     usdToBdtRate: finiteNumber(d.usdToBdtRate, DEFAULT_PAYMENT_SETTINGS.usdToBdtRate),
     minDepositUsd: finiteNumber(d.minDepositUsd, DEFAULT_PAYMENT_SETTINGS.minDepositUsd),
@@ -274,6 +284,8 @@ export function validatePaymentSettings(input: PaymentSettings): PaymentSettings
     throw new Error('Maximum deposit must be at least the minimum deposit.')
   }
   return {
+    depositsEnabled: settings.depositsEnabled,
+    withdrawalsEnabled: settings.withdrawalsEnabled,
     methods: settings.methods.map((method, index) => ({
       ...method,
       sortOrder: index + 1,
@@ -474,6 +486,9 @@ export async function createDepositRequest(
 ): Promise<{ id: string; amountUsd: number }> {
   if (!user.uid) throw new Error('Sign in to make a deposit.')
   const settings = await fetchPaymentSettings()
+  if (!settings.depositsEnabled) {
+    throw new Error('Deposits are currently unavailable.')
+  }
   const validated = validateDepositInput(settings, input)
   const { method } = validated
   const { db } = getFirebase()

@@ -1,7 +1,7 @@
 /**
  * TransactionsModal — the user panel transaction option (NIrob,
  * 2026-12-21): one timeline of the user's deposit AND withdrawal
- * requests with amounts and Pending / Approved / Rejected status.
+ * requests with amounts and Pending / Approved (deposit) / Success (withdrawal) / Rejected status.
  * A rejected deposit or withdrawal shows here as Rejected.
  */
 import { useEffect, useMemo, useState } from 'react'
@@ -151,7 +151,7 @@ export default function TransactionsModal({
                   {row.kind === 'deposit' ? '+' : '−'}
                   {formatUsd(row.amountUsd)}
                 </span>
-                <RequestStatusPill status={row.status} />
+                <RequestStatusPill status={row.status} kind={row.kind} />
               </li>
             ))}
           </ul>

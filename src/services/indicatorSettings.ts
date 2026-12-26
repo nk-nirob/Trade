@@ -10,7 +10,7 @@
  * Writes are admin-only (enforced by `requireAdmin` here AND by
  * `firestore.rules` on `settings/indicators`), and every save writes
  * an `adminAudit` record of type `indicator_change` — the same audit
- * pattern as balance/role changes in `admin.ts`.
+ * pattern as balance changes in `admin.ts`.
  */
 import {
   collection,

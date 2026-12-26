@@ -16,6 +16,7 @@ import {
   reviewDepositRequest,
   type DepositRequest,
 } from '../../services/deposits'
+import { friendlyAdminError } from '../../services/firestoreErrors'
 import { formatExactTime, formatRelativeTime } from './format'
 
 function nativeAmount(request: DepositRequest): string {
@@ -63,7 +64,7 @@ export default function DepositRequestsControls({
       setRequests(await loadRequests())
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Failed to load deposit requests.',
+        friendlyAdminError(err, 'Failed to load deposit requests.', 'Deposit requests'),
       )
     } finally {
       setLoading(false)
@@ -79,9 +80,7 @@ export default function DepositRequestsControls({
       .catch((err: unknown) => {
         if (!cancelled) {
           setError(
-            err instanceof Error
-              ? err.message
-              : 'Failed to load deposit requests.',
+            friendlyAdminError(err, 'Failed to load deposit requests.', 'Deposit requests'),
           )
         }
       })
@@ -112,7 +111,7 @@ export default function DepositRequestsControls({
       onChanged()
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Failed to review the deposit request.',
+        friendlyAdminError(err, 'Failed to review the deposit request.', 'Deposit requests'),
       )
     } finally {
       setBusyId(null)

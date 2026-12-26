@@ -15,9 +15,10 @@
  *      no seed script and no backdoor account — this one console edit
  *      is the only way the first admin is created.
  *   3. NIrob signs in with that same email/password and opens the
- *      Admin Panel. From then on, admins can grant/revoke the role
- *      from inside the panel (an admin can never change their OWN
- *      role, so the last admin cannot lock everyone out by accident).
+ *      Admin Panel. Roles are edited ONLY in the Firebase console
+ *      (NIrob, 2026-12-26): there is no role control in the panel,
+ *      and firestore.rules deny every client role write, admin
+ *      included — the console bypasses rules.
  *
  * Balances: the live trading balance lives in
  * `users/{uid}/demoAccount/state` as `balanceUsd` (see
@@ -255,12 +256,6 @@ function validateBalance(newBalanceUsd: unknown): number {
   return Math.round(newBalanceUsd * 100) / 100
 }
 
-function validateRole(role: unknown): 'user' | 'admin' {
-  if (role !== 'user' && role !== 'admin') {
-    throw new Error("Role must be 'user' or 'admin'.")
-  }
-  return role
-}
 
 /**
  * Set a user's live demo balance (in `demoAccount/state`) and write an
@@ -348,43 +343,6 @@ export async function adjustRealBalance(
   })
   await batch.commit()
   return { oldBalance, newBalance }
-}
-
-/**
- * Change a user's role and write an audit record, atomically.
- * Caller must be an admin. An admin cannot change their OWN role
- * (rules enforce this too), so the panel can never lock out its last
- * admin by accident.
- */
-export async function setUserRole(
-  uid: string,
-  role: 'user' | 'admin',
-  adminUid: string,
-): Promise<{ oldRole: 'user' | 'admin'; newRole: 'user' | 'admin' }> {
-  const newRole = validateRole(role)
-  if (!uid) throw new Error('Missing user id.')
-  if (uid === adminUid) throw new Error('You cannot change your own role.')
-  await requireAdmin(adminUid)
-
-  const { db } = getFirebase()
-  const targetRef = doc(db, 'users', uid)
-  const targetSnap = await getDoc(targetRef)
-  if (!targetSnap.exists()) throw new Error('User not found.')
-  const oldRole: 'user' | 'admin' = targetSnap.data().role === 'admin' ? 'admin' : 'user'
-  if (oldRole === newRole) throw new Error(`User is already '${newRole}'.`)
-
-  const batch = writeBatch(db)
-  batch.update(targetRef, { role: newRole })
-  batch.set(doc(collection(db, 'adminAudit')), {
-    type: 'role_change' as const,
-    targetUid: uid,
-    adminUid,
-    oldRole,
-    newRole,
-    createdAt: serverTimestamp(),
-  })
-  await batch.commit()
-  return { oldRole, newRole }
 }
 
 /** Recent admin audit records, latest first (admin only). */

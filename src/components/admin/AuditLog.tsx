@@ -108,7 +108,7 @@ export default function AuditLog({ records }: { records: AdminAuditRecord[] }) {
   if (records.length === 0) {
     return (
       <div className="rounded-2xl border border-ink-700 bg-ink-900 px-4 py-8 text-center text-sm text-slate-400">
-        No admin actions recorded yet. Balance, real-balance, role, indicator and
+        No admin actions recorded yet. Balance, real-balance, indicator and
         deposit/withdrawal changes will appear here.
       </div>
     )

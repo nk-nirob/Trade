@@ -15,6 +15,7 @@ import {
   reviewWithdrawRequest,
   type WithdrawRequest,
 } from '../../services/withdrawals'
+import { friendlyAdminError } from '../../services/firestoreErrors'
 import { formatExactTime, formatRelativeTime } from './format'
 
 function statusLabel(request: WithdrawRequest): string {
@@ -52,7 +53,7 @@ export default function WithdrawRequestsControls({
       setRequests(await loadRequests())
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Failed to load withdraw requests.',
+        friendlyAdminError(err, 'Failed to load withdraw requests.', 'Withdraw requests'),
       )
     } finally {
       setLoading(false)
@@ -68,9 +69,7 @@ export default function WithdrawRequestsControls({
       .catch((err: unknown) => {
         if (!cancelled) {
           setError(
-            err instanceof Error
-              ? err.message
-              : 'Failed to load withdraw requests.',
+            friendlyAdminError(err, 'Failed to load withdraw requests.', 'Withdraw requests'),
           )
         }
       })
@@ -101,7 +100,7 @@ export default function WithdrawRequestsControls({
       onChanged()
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Failed to review the withdraw request.',
+        friendlyAdminError(err, 'Failed to review the withdraw request.', 'Withdraw requests'),
       )
     } finally {
       setBusyId(null)

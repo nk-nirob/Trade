@@ -1,13 +1,21 @@
-/** Shared Pending/Approved/Rejected pill + Dhaka date for deposit and
- * withdrawal request lists (Transactions, Withdraw history). */
+/** Shared status pill + Dhaka date for deposit and withdrawal
+ * request lists (Transactions, Withdraw history). An approved
+ * withdrawal reads "Success" in the user panel (NIrob, 2026-12-26);
+ * an approved deposit stays "Approved". Pending/Rejected shared. */
 import { CheckCircle2, Clock3, XCircle } from 'lucide-react'
-import type { WithdrawStatus } from '../services/withdrawalRules'
+import { requestStatusLabel, type WithdrawStatus } from '../services/withdrawalRules'
 
-export function RequestStatusPill({ status }: { status: WithdrawStatus }) {
+export function RequestStatusPill({
+  status,
+  kind = 'deposit',
+}: {
+  status: WithdrawStatus
+  kind?: 'deposit' | 'withdraw'
+}) {
   if (status === 'approved') {
     return (
       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-up/15 px-2.5 py-1 text-xs font-bold text-up">
-        <CheckCircle2 className="h-3.5 w-3.5" /> Approved
+        <CheckCircle2 className="h-3.5 w-3.5" /> {requestStatusLabel(kind, status)}
       </span>
     )
   }

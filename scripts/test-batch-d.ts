@@ -1,0 +1,141 @@
+/**
+ * Tests for batch D (NIrob, 2026-12-26), items 8/12/13/14/15:
+ *   npm run test:batch-d
+ *
+ * 8  trade amount/time pill at the SIDE of the candle, not middle
+ * 12 saved withdraw payment method + 48-hours text + Success label
+ * 13 Change role removed from Admin Panel; rules deny client role writes
+ * 14 permission error -> publish-rules instruction, not raw error
+ * 15 admin enable/disable Deposit + Withdraw availability
+ */
+import { readFileSync } from 'fs'
+import {
+  estimateTradeLabelWidthPx,
+  tradeLabelPlacement,
+} from '../src/services/tradeLabelPosition.ts'
+import {
+  friendlyAdminError,
+  isFirestorePermissionError,
+} from '../src/services/firestoreErrors.ts'
+import {
+  normalizeSavedWithdrawMethod,
+  requestStatusLabel,
+  validateSavedWithdrawMethod,
+} from '../src/services/withdrawalRules.ts'
+
+let failures = 0
+function assert(condition: boolean, message: string): void {
+  if (condition) console.log(`ok   - ${message}`)
+  else {
+    console.error(`FAIL - ${message}`)
+    failures++
+  }
+}
+const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+
+// 8: side placement — right of candle, flips left near price axis.
+{
+  const pill = estimateTradeLabelWidthPx('$10.00 · 00:59')
+  const mid = tradeLabelPlacement(200, 800, pill, 5)
+  assert(mid.side === 'right' && mid.left > 205, 'label sits right of candle body, not centered')
+  assert(mid.transform === 'translate(0, -50%)', 'right-side label grows rightwards from candle edge')
+  const nearAxis = tradeLabelPlacement(760, 800, pill, 5)
+  assert(nearAxis.side === 'left', 'label flips to left side near price axis')
+  assert(nearAxis.left + 0 <= 800 - 64 + pill, 'flipped label stays clear of price axis')
+  assert(nearAxis.transform === 'translate(-100%, -50%)', 'left-side label grows leftwards')
+  const phone = tradeLabelPlacement(150, 360, pill, 4)
+  assert(phone.side === 'right' && phone.left + pill <= 360 - 64, 'phone: label fits left of price axis')
+  const trade = read('src/pages/Trade.tsx')
+  assert(!trade.includes("left: mark.x"), 'open-trade pill no longer centered on candle (phone+desktop)')
+  assert(trade.includes('mark.labelLeft') && trade.includes('tradeLabelPlacement'), 'both charts use side placement')
+}
+
+// 12: saved method validation/normalize + Success label + 48h text.
+{
+  const saved = validateSavedWithdrawMethod({
+    methodId: 'bkash', methodName: 'bKash', currency: 'BDT', account: '01712345678',
+  })
+  assert(saved.account === '01712345678', 'saved bKash method validates')
+  assert(normalizeSavedWithdrawMethod(saved)?.methodId === 'bkash', 'saved method round-trips')
+  assert(normalizeSavedWithdrawMethod({ methodId: 'bkash' }) === null, 'partial saved doc rejected')
+  assert(normalizeSavedWithdrawMethod(null) === null, 'no saved method = null')
+  let threw = false
+  try {
+    validateSavedWithdrawMethod({ methodId: 'bkash', methodName: 'bKash', currency: 'BDT', account: 'abc' })
+  } catch { threw = true }
+  assert(threw, 'invalid saved account blocked')
+  assert(requestStatusLabel('withdraw', 'approved') === 'Success', 'approved withdrawal = Success')
+  assert(requestStatusLabel('deposit', 'approved') === 'Approved', 'approved deposit stays Approved')
+  assert(requestStatusLabel('withdraw', 'pending') === 'Pending', 'withdrawal pending until admin accepts')
+  const modal = read('src/components/WithdrawModal.tsx')
+  assert(modal.includes('Save this payment method for next time'), 'save checkbox in withdraw UI')
+  assert(modal.includes('Use saved method') && modal.includes('Delete'), 'saved method use/edit/delete controls')
+  assert(modal.includes('confirmed within 48 hours'), '48-hours confirmation text in withdraw UI')
+  assert(modal.includes('kind="withdraw"'), 'withdraw history pill uses Success label')
+  const tx = read('src/components/TransactionsModal.tsx')
+  assert(tx.includes('kind={row.kind}'), 'Transactions passes kind so withdrawal shows Success')
+  const rules = read('firestore.rules')
+  assert(rules.includes('match /settings/withdrawMethod'), 'rules: saved method doc exists')
+  assert(rules.includes('allow read, delete: if isOwner(uid)'), 'rules: saved method owner-only')
+}
+
+// 13: no Change role anywhere; rules deny client role writes.
+{
+  const panel = read('src/components/admin/UserDetailPanel.tsx')
+  assert(!panel.includes('Change role') && !panel.includes('setUserRole'), 'user details: no Change role control')
+  assert(panel.includes('user.role') && panel.includes('Firebase'), 'role badge kept, read-only note shown')
+  const admin = read('src/services/admin.ts')
+  assert(!admin.includes('setUserRole'), 'admin service: setUserRole removed')
+  const rules = read('firestore.rules')
+  assert(!rules.includes('validAdminRoleUpdate'), 'rules: no admin role-update allowance')
+  assert(!/allow update:[^;]*role/.test(rules), 'rules: no client update path mentions role')
+}
+
+// 14: permission errors become publish instruction.
+{
+  const perm = Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' })
+  assert(isFirestorePermissionError(perm), 'permission-denied detected by code/message')
+  const msg = friendlyAdminError(perm, 'fallback', 'Withdraw requests')
+  assert(msg.includes('firestore.rules') && msg.includes('Publish'), 'instruction says publish latest rules')
+  assert(!msg.includes('Missing or insufficient'), 'raw permission error not shown')
+  assert(friendlyAdminError(new Error('boom'), 'fallback', 'X') === 'boom', 'other errors keep their message')
+  for (const f of ['WithdrawRequestsControls', 'DepositRequestsControls']) {
+    const src = read(`src/components/admin/${f}.tsx`)
+    assert(src.includes('friendlyAdminError'), `${f} maps permission errors gracefully`)
+  }
+  assert(read('firestore.rules').includes('match /withdrawRequests/{requestId}'),
+    'latest rules contain withdrawRequests')
+}
+
+// 15: availability toggles end to end.
+{
+  const deposits = read('src/services/deposits.ts')
+  assert(deposits.includes('depositsEnabled: boolean') && deposits.includes('withdrawalsEnabled: boolean'),
+    'payment settings carry both toggles')
+  assert(deposits.includes("throw new Error('Deposits are currently unavailable.')"),
+    'deposit create blocked when disabled (client)')
+  const withdrawals = read('src/services/withdrawals.ts')
+  assert(withdrawals.includes("throw new Error('Withdrawals are currently unavailable.')"),
+    'withdraw create blocked when disabled (client)')
+  assert(read('src/components/DepositModal.tsx').includes('Deposits are currently unavailable'),
+    'user panel deposit unavailable message')
+  assert(read('src/components/WithdrawModal.tsx').includes('Withdrawals are currently unavailable'),
+    'user panel withdraw unavailable message')
+  const settingsUi = read('src/components/admin/PaymentSettingsControls.tsx')
+  assert(settingsUi.includes('Deposit / Withdraw availability') &&
+    settingsUi.includes('Deposits enabled') && settingsUi.includes('Withdrawals enabled'),
+    'admin has clear Deposit/Withdraw toggles')
+  const rules = read('firestore.rules')
+  assert(rules.includes("s.depositsEnabled == true"), 'rules block deposit create when disabled')
+  assert(rules.includes('.withdrawalsEnabled == true'), 'rules block withdraw create when disabled')
+  assert(rules.includes("'depositsEnabled', 'withdrawalsEnabled'"), 'rules allow toggle fields in settings')
+  // Pending review paths untouched by toggles:
+  assert(rules.includes('validDepositReview') && rules.includes('validWithdrawReview'),
+    'pending requests still reviewable (review rules unchanged)')
+}
+
+if (failures > 0) {
+  console.error(`\n${failures} failure(s)`)
+  process.exit(1)
+}
+console.log('\nAll batch D tests passed.')

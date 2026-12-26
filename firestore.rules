@@ -6,9 +6,9 @@ rules_version = '2';
 //  - Every private document is owned by exactly one Firebase Auth user.
 //  - A user can only read/write documents under their own uid, except
 //    where an admin is explicitly allowed below.
-//  - The profile's `role` can never be changed by its owner, and an
-//    admin can never change their OWN role (so the last admin cannot
-//    lock everyone out). `demoBalanceUsd` (the $10,000 demo starting
+//  - The profile's `role` can never be changed by ANY client, admin
+//    included (NIrob, 2026-12-26) — roles are edited only in the
+//    Firebase console, which bypasses these rules. `demoBalanceUsd` (the $10,000 demo starting
 //    grant recorded at signup — every account, registered or guest,
 //    starts at $10,000 demo) is pinned to 10000 at creation and can
 //    never be changed by any client afterwards, except the
@@ -27,7 +27,8 @@ rules_version = '2';
 //      NIrob's user document (id = his Auth uid) and set its `role`
 //      field to the string `admin`.
 //   3. NIrob signs in with that same email/password and opens the
-//      Admin Panel. From then on, admins grant/revoke roles in-panel.
+//      Admin Panel. Every role change happens the same way, in the
+//      Firebase console only — there is no in-panel role control.
 //
 // Profile shapes (owner-only create, exact key sets):
 //   Registered: {uid, displayName, email, createdAt,
@@ -43,6 +44,7 @@ rules_version = '2';
 // Collections:
 //  users/{uid}                   — profile (+ lastSeen / isOnline, realBalanceUsd)
 //  users/{uid}/demoAccount/state — live demo trading state / balance
+//  users/{uid}/settings/withdrawMethod — saved withdrawal method; owner-only
 //  users/{uid}/positions/{id} | trades/{id} | holdings/{symbol}
 //  adminAudit/{id}               — balance_adjust / real_balance_adjust / role_change / indicator_change /
 //                                  deposit_approve / deposit_reject /
@@ -56,7 +58,9 @@ rules_version = '2';
 //  settings/indicators           — chart indicator list (admin-managed); admin-write, signed-in read
 //  leaderboard/{uid}             — live-account leaderboard entry; owner-write,
 //                                  others read only when realProfitUsd > 0
-//  settings/payments             — dynamic deposit methods + rate/limits; admin-write, signed-in read
+//  settings/payments             — dynamic deposit methods + rate/limits +
+//                                  depositsEnabled/withdrawalsEnabled toggles;
+//                                  admin-write, signed-in read
 //  settings/notifications        — admin-managed bell notifications; admin-write, signed-in read
 //  depositRequests/{id}          — manual deposit requests; owner-create/read own,
 //                                  admin-read all + pending-only review
@@ -192,14 +196,6 @@ service cloud.firestore {
             'publicUid', 'referredByCode']);
     }
 
-    // An admin role change: only the `role` field may change, to
-    // 'user' or 'admin', and never on the admin's own document.
-    function validAdminRoleUpdate(uid) {
-      let d = request.resource.data;
-      return uid != request.auth.uid
-        && d.diff(resource.data).changedKeys().hasOnly(['role'])
-        && (d.role == 'user' || d.role == 'admin');
-    }
 
     // An admin real-balance change: only the `realBalanceUsd` field
     // may change, to a finite number in range. The owner can never
@@ -331,7 +327,7 @@ service cloud.firestore {
       return d.adminUid == request.auth.uid
         && d.createdAt == request.time
         && (d.type == 'balance_adjust' || d.type == 'real_balance_adjust'
-          || d.type == 'role_change' || d.type == 'indicator_change'
+          || d.type == 'indicator_change'
           || d.type == 'deposit_approve' || d.type == 'deposit_reject'
           || d.type == 'withdraw_approve' || d.type == 'withdraw_reject'
           || d.type == 'affiliate_credit')
@@ -423,7 +419,10 @@ service cloud.firestore {
     function validPaymentSettings() {
       let d = request.resource.data;
       return d.keys().hasOnly(['methods', 'usdToBdtRate', 'minDepositUsd',
-          'maxDepositUsd', 'updatedAt', 'updatedBy'])
+          'maxDepositUsd', 'depositsEnabled', 'withdrawalsEnabled',
+          'updatedAt', 'updatedBy'])
+        && (!d.keys().hasAny(['depositsEnabled']) || d.depositsEnabled is bool)
+        && (!d.keys().hasAny(['withdrawalsEnabled']) || d.withdrawalsEnabled is bool)
         && d.methods is list
         && d.methods.size() <= 30
         && d.usdToBdtRate is number
@@ -462,6 +461,7 @@ service cloud.firestore {
         && d.methodName.size() > 0
         && d.methodName.size() <= 60
         && (d.currency == 'BDT' || d.currency == 'USD')
+        && (!s.keys().hasAny(['depositsEnabled']) || s.depositsEnabled == true)
         && s.usdToBdtRate is number
         && s.usdToBdtRate > 0
         && s.minDepositUsd is number
@@ -534,6 +534,11 @@ service cloud.firestore {
       let d = request.resource.data;
       let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
       return isSignedIn()
+        && (!exists(/databases/$(database)/documents/settings/payments)
+          || !get(/databases/$(database)/documents/settings/payments).data
+              .keys().hasAny(['withdrawalsEnabled'])
+          || get(/databases/$(database)/documents/settings/payments).data
+              .withdrawalsEnabled == true)
         && request.auth.token.firebase.sign_in_provider != 'anonymous'
         && d.uid == request.auth.uid
         && d.displayName is string
@@ -588,6 +593,29 @@ service cloud.firestore {
             && d.diff(resource.data).changedKeys()
               .hasOnly(['status', 'reviewedAt', 'reviewedBy']))
         );
+    }
+
+    // ---- Saved withdrawal payment method --------------------------
+    // users/{uid}/settings/withdrawMethod (2026-12-26): the user's
+    // saved method + receiving account, reused on the next
+    // withdrawal. Owner-only read/write/delete (match below); exact
+    // shape, account validated per currency like a withdraw request.
+    function validSavedWithdrawMethod() {
+      let d = request.resource.data;
+      return d.methodId is string
+        && d.methodId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && d.methodName is string
+        && d.methodName.size() > 0
+        && d.methodName.size() <= 60
+        && (d.currency == 'BDT' || d.currency == 'USD')
+        && d.account is string
+        && (
+          (d.currency == 'BDT' && d.account.matches('^[+0-9][0-9 -]{5,31}$'))
+          || (d.currency == 'USD' && d.account.matches('^[A-Za-z0-9:_-]{8,128}$'))
+        )
+        && d.updatedAt == request.time
+        && d.keys().hasOnly(['methodId', 'methodName', 'currency',
+            'account', 'updatedAt']);
     }
 
     // ---- Site notifications ---------------------------------------
@@ -695,11 +723,11 @@ service cloud.firestore {
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid) && (validRegisteredProfile(uid) || validAnonymousProfile(uid));
       // Owner edits (incl. presence), the guest -> registered
-      // upgrade, an admin role change, or an admin real-balance
-      // change — never more than one of these.
+      // upgrade, or an admin real-balance change. NO client write
+      // may change `role` — not the owner, not an admin (2026-12-26);
+      // role edits happen only in the Firebase console.
       allow update: if (isOwner(uid) && (validOwnerProfileUpdate(uid)
           || validGuestUpgradeUpdate(uid) || validAffiliateClaimCredit(uid)))
-        || (isAdmin() && validAdminRoleUpdate(uid))
         || (isAdmin() && validAdminRealBalanceUpdate());
       allow delete: if false;
 
@@ -712,6 +740,12 @@ service cloud.firestore {
         allow update: if isOwner(uid) || (isAdmin() && validAdminBalanceUpdate());
         allow create: if isOwner(uid) || (isAdmin() && validAdminBalanceCreate(uid));
         allow delete: if false;
+      }
+
+      // Saved withdrawal payment method: owner only, never admin.
+      match /settings/withdrawMethod {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && validSavedWithdrawMethod();
       }
 
       // Trading records: owner only (unchanged from Phase 2).

@@ -155,6 +155,9 @@ export async function createWithdrawRequest(
 ): Promise<{ id: string; amountUsd: number }> {
   if (!user.uid) throw new Error('Sign in to withdraw.')
   const settings = await fetchPaymentSettings()
+  if (!settings.withdrawalsEnabled) {
+    throw new Error('Withdrawals are currently unavailable.')
+  }
   const method = withdrawMethods(settings).find((m) => m.id === input.methodId)
   if (!method) throw new Error('This withdrawal method is not available right now.')
   const account = validateWithdrawAccount(method.currency, input.account, method.name)

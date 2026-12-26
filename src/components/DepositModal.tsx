@@ -261,6 +261,18 @@ export default function DepositModal({
               <p className="py-8 text-center text-sm text-slate-400">
                 Loading deposit methods…
               </p>
+            ) : !settings.depositsEnabled ? (
+              <div className="rounded-2xl border border-ink-700 bg-ink-950 px-4 py-8 text-center">
+                <Wallet className="mx-auto h-10 w-10 text-slate-500" />
+                <h4 className="mt-4 text-base font-bold text-white">
+                  Deposits are currently unavailable
+                </h4>
+                <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-slate-400">
+                  New deposit requests are turned off right now. Any
+                  pending request you already made will still be reviewed.
+                  Please check back later.
+                </p>
+              </div>
             ) : methods.length === 0 || !selectedMethod ? (
               <div className="rounded-2xl border border-ink-700 bg-ink-950 px-4 py-8 text-center">
                 <Wallet className="mx-auto h-10 w-10 text-slate-500" />

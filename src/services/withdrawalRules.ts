@@ -195,3 +195,72 @@ export function mergeTransactions(
   ]
   return rows.sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0))
 }
+
+/* ------------------------------------------------------------------ */
+/* Saved withdrawal payment method (NIrob, 2026-12-26)                 */
+/* The user can save their withdrawal method + receiving account so   */
+/* the next withdrawal reuses it without re-entering. Stored per     */
+/* user at users/{uid}/settings/withdrawMethod (owner-only rules).   */
+/* ------------------------------------------------------------------ */
+
+export interface SavedWithdrawMethod {
+  methodId: string
+  methodName: string
+  currency: 'BDT' | 'USD'
+  /** The user's receiving account (number or wallet address). */
+  account: string
+}
+
+/** Validate a saved method before storing; returns the exact value. */
+export function validateSavedWithdrawMethod(
+  input: SavedWithdrawMethod,
+): SavedWithdrawMethod {
+  const methodId = input.methodId.trim().slice(0, 64)
+  const methodName = input.methodName.trim().slice(0, 60)
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(methodId) || !methodName) {
+    throw new Error('Choose a withdrawal method to save.')
+  }
+  return {
+    methodId,
+    methodName,
+    currency: input.currency,
+    account: validateWithdrawAccount(input.currency, input.account, methodName),
+  }
+}
+
+/** Parse a stored saved-method doc; null when absent/invalid. */
+export function normalizeSavedWithdrawMethod(
+  data: unknown,
+): SavedWithdrawMethod | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  if (
+    typeof d.methodId !== 'string' ||
+    typeof d.methodName !== 'string' ||
+    typeof d.account !== 'string' ||
+    (d.currency !== 'BDT' && d.currency !== 'USD')
+  ) {
+    return null
+  }
+  try {
+    return validateSavedWithdrawMethod({
+      methodId: d.methodId,
+      methodName: d.methodName,
+      currency: d.currency,
+      account: d.account,
+    })
+  } catch {
+    return null
+  }
+}
+
+/** User-panel status label: an approved withdrawal reads "Success"
+ *  (deposits keep "Approved"); Pending/Rejected are shared. */
+export function requestStatusLabel(
+  kind: 'deposit' | 'withdraw',
+  status: WithdrawStatus,
+): string {
+  if (status === 'approved') return kind === 'withdraw' ? 'Success' : 'Approved'
+  if (status === 'rejected') return 'Rejected'
+  return 'Pending'
+}

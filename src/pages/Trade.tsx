@@ -162,6 +162,10 @@ import {
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
+import {
+  estimateTradeLabelWidthPx,
+  tradeLabelPlacement,
+} from '../services/tradeLabelPosition'
 import { subscribeChartUploads } from '../services/chartUploads'
 import {
   continuousDisplayPrice,
@@ -685,6 +689,10 @@ interface TradeMark {
   expiryX: number | null
   /** Milliseconds left until expiry (drives the pill countdown). */
   countdownMs: number
+  /** Pill placement at the SIDE of the entry candle (never centered
+   *  over the candle body — NIrob, 2026-12-26). */
+  labelLeft: number | null
+  labelTransform: string
 }
 
 export default function Trade({
@@ -3956,6 +3964,29 @@ export default function Trade({
     }
   }, [openPositions, pair, timeframeSeconds, chartType])
 
+  /** Side-of-candle pill placement (see tradeLabelPosition). */
+  const sideLabel = (
+    chart: IChartApi,
+    x: number | null,
+    containerWidth: number | null,
+    pillText: string,
+  ): { labelLeft: number | null; labelTransform: string } => {
+    if (x === null) return { labelLeft: null, labelTransform: 'translate(0, -50%)' }
+    let barSpacing = 12
+    try {
+      barSpacing = chart.timeScale().options().barSpacing || 12
+    } catch {
+      barSpacing = 12
+    }
+    const placement = tradeLabelPlacement(
+      x,
+      containerWidth ?? 0,
+      estimateTradeLabelWidthPx(pillText),
+      barSpacing * 0.35,
+    )
+    return { labelLeft: placement.left, labelTransform: placement.transform }
+  }
+
   /**
    * Chart overlay coordinates for open trades on the selected pair —
    * one entry pill (amount + live countdown) at the entry candle/price
@@ -3963,7 +3994,11 @@ export default function Trade({
    * come from the chart instances and are recomputed on every render
    * (the live clock re-renders twice a second, so the countdown ticks).
    */
-  const tradeMarksFor = (chart: IChartApi | null, series: ChartSeries | null): TradeMark[] => {
+  const tradeMarksFor = (
+    chart: IChartApi | null,
+    series: ChartSeries | null,
+    containerWidth: number | null,
+  ): TradeMark[] => {
     if (!chart || !series || !pair) return []
     const marks: TradeMark[] = []
     for (const pos of openPositions) {
@@ -3988,6 +4023,12 @@ export default function Trade({
           y,
           expiryX,
           countdownMs: expMs - now,
+          ...sideLabel(
+            chart,
+            x,
+            containerWidth,
+            `${formatUsd(pos.amountUsd)} · ${formatCountdown(expMs - now)}`,
+          ),
         })
       } catch {
         /* position off-screen — skip its overlay */
@@ -3995,8 +4036,16 @@ export default function Trade({
     }
     return marks
   }
-  const desktopMarks = tradeMarksFor(chartRef.current, seriesRef.current)
-  const mobileMarks = tradeMarksFor(mobileChartRef.current, mobileSeriesRef.current)
+  const desktopMarks = tradeMarksFor(
+    chartRef.current,
+    seriesRef.current,
+    chartContainerRef.current?.clientWidth ?? null,
+  )
+  const mobileMarks = tradeMarksFor(
+    mobileChartRef.current,
+    mobileSeriesRef.current,
+    mobileChartContainerRef.current?.clientWidth ?? null,
+  )
 
   /**
    * Settled-trade result pill on the chart: coordinates of the settled
@@ -4007,7 +4056,13 @@ export default function Trade({
   const settledMarkFor = (
     chart: IChartApi | null,
     series: ChartSeries | null,
-  ): { x: number | null; y: number | null } | null => {
+    containerWidth: number | null,
+  ): {
+    x: number | null
+    y: number | null
+    labelLeft: number | null
+    labelTransform: string
+  } | null => {
     if (!chart || !series || !pair || !lastSettled || lastSettled.symbol !== pair.symbol) {
       return null
     }
@@ -4016,13 +4071,30 @@ export default function Trade({
       const bucket = Math.floor(localBucketStartMs(entryMs, timeframeSeconds) / 1000)
       const x = chart.timeScale().timeToCoordinate(bucket as UTCTimestamp)
       const y = series.priceToCoordinate(lastSettled.entryPriceUsd)
-      return { x, y }
+      return {
+        x,
+        y,
+        ...sideLabel(
+          chart,
+          x,
+          containerWidth,
+          `WIN +${formatUsd(lastSettled.pnlUsd)} · ${formatUsd(lastSettled.amountUsd)}`,
+        ),
+      }
     } catch {
       return null
     }
   }
-  const desktopSettledMark = settledMarkFor(chartRef.current, seriesRef.current)
-  const mobileSettledMark = settledMarkFor(mobileChartRef.current, mobileSeriesRef.current)
+  const desktopSettledMark = settledMarkFor(
+    chartRef.current,
+    seriesRef.current,
+    chartContainerRef.current?.clientWidth ?? null,
+  )
+  const mobileSettledMark = settledMarkFor(
+    mobileChartRef.current,
+    mobileSeriesRef.current,
+    mobileChartContainerRef.current?.clientWidth ?? null,
+  )
 
   /** Text for the settled-trade pill: outcome + P&L + trade amount. */
   const settledPillText =
@@ -4289,10 +4361,10 @@ export default function Trade({
                   <div className="h-full border-l border-dashed border-white/60" />
                 </div>
               )}
-              {mark.x !== null && mark.y !== null && (
+              {mark.labelLeft !== null && mark.y !== null && (
                 <div
                   className="pointer-events-none absolute z-10"
-                  style={{ left: mark.x, top: mark.y, transform: 'translate(-50%, -50%)' }}
+                  style={{ left: mark.labelLeft, top: mark.y, transform: mark.labelTransform }}
                 >
                   <span
                     className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
@@ -4311,14 +4383,14 @@ export default function Trade({
               the next trade is placed. */}
           {lastSettled !== null &&
             mobileSettledMark !== null &&
-            mobileSettledMark.x !== null &&
+            mobileSettledMark.labelLeft !== null &&
             mobileSettledMark.y !== null && (
               <div
                 className="pointer-events-none absolute z-10"
                 style={{
-                  left: mobileSettledMark.x,
+                  left: mobileSettledMark.labelLeft,
                   top: mobileSettledMark.y,
-                  transform: 'translate(-50%, -50%)',
+                  transform: mobileSettledMark.labelTransform,
                 }}
               >
                 <span
@@ -5051,10 +5123,10 @@ export default function Trade({
                         <div className="h-full border-l border-dashed border-white/60" />
                       </div>
                     )}
-                    {mark.x !== null && mark.y !== null && (
+                    {mark.labelLeft !== null && mark.y !== null && (
                       <div
                         className="pointer-events-none absolute z-10"
-                        style={{ left: mark.x, top: mark.y, transform: 'translate(-50%, -50%)' }}
+                        style={{ left: mark.labelLeft, top: mark.y, transform: mark.labelTransform }}
                       >
                         <span
                           className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
@@ -5073,14 +5145,14 @@ export default function Trade({
                     Stays until the next trade is placed. */}
                 {lastSettled !== null &&
                   desktopSettledMark !== null &&
-                  desktopSettledMark.x !== null &&
+                  desktopSettledMark.labelLeft !== null &&
                   desktopSettledMark.y !== null && (
                     <div
                       className="pointer-events-none absolute z-10"
                       style={{
-                        left: desktopSettledMark.x,
+                        left: desktopSettledMark.labelLeft,
                         top: desktopSettledMark.y,
-                        transform: 'translate(-50%, -50%)',
+                        transform: desktopSettledMark.labelTransform,
                       }}
                     >
                       <span

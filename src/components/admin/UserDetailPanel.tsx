@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ShieldAlert, Users, Wallet, X } from 'lucide-react'
+import { Users, Wallet, X } from 'lucide-react'
 import { formatUsd } from '../../lib/format'
-import { adjustRealBalance, adjustUserBalance, setUserRole, type AdminUserRow } from '../../services/admin'
+import { adjustRealBalance, adjustUserBalance, type AdminUserRow } from '../../services/admin'
 import {
   adminCreditPendingEarnings,
   fetchAffiliateData,
@@ -16,15 +16,13 @@ const inputClassName =
 export default function UserDetailPanel({
   user,
   adminUid,
-  isSelf,
   onClose,
   onChanged,
 }: {
   user: AdminUserRow
   adminUid: string
-  isSelf: boolean
   onClose: () => void
-  /** Called after a successful balance/role change so the list refreshes. */
+  /** Called after a successful balance change so the list refreshes. */
   onChanged: () => void
 }) {
   const [balanceInput, setBalanceInput] = useState(String(user.liveBalanceUsd))
@@ -43,14 +41,9 @@ export default function UserDetailPanel({
     null,
   )
 
-  const [roleInput, setRoleInput] = useState<'user' | 'admin'>(user.role)
-  const [confirmRole, setConfirmRole] = useState(false)
   const [affiliate, setAffiliate] = useState<AffiliateData | null>(null)
   const [affiliateBusy, setAffiliateBusy] = useState(false)
   const [affiliateMsg, setAffiliateMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
-
-  const [roleBusy, setRoleBusy] = useState(false)
-  const [roleMsg, setRoleMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
   // Affiliate overview for this user as a referrer.
   useEffect(() => {
@@ -97,10 +90,7 @@ export default function UserDetailPanel({
     setRealReason('')
     setConfirmRealBalance(false)
     setRealBalanceMsg(null)
-    setRoleInput(user.role)
-    setConfirmRole(false)
-    setRoleMsg(null)
-  }, [user.uid, user.liveBalanceUsd, user.realBalanceUsd, user.role])
+  }, [user.uid, user.liveBalanceUsd, user.realBalanceUsd])
 
   const submitBalance = async () => {
     if (balanceBusy) return
@@ -160,32 +150,27 @@ export default function UserDetailPanel({
     }
   }
 
-  const submitRole = async () => {
-    if (roleBusy) return
-    setRoleMsg(null)
-    setRoleBusy(true)
-    try {
-      const { oldRole, newRole } = await setUserRole(user.uid, roleInput, adminUid)
-      setRoleMsg({ kind: 'ok', text: `Role changed: ${oldRole} → ${newRole}.` })
-      setConfirmRole(false)
-      onChanged()
-    } catch (err) {
-      setRoleMsg({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Role change failed.',
-      })
-    } finally {
-      setRoleBusy(false)
-    }
-  }
 
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900 p-4 sm:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="truncate text-base font-bold text-white">
-            {user.displayName || '(no name)'}
+          <h3 className="flex flex-wrap items-center gap-2 text-base font-bold text-white">
+            <span className="truncate">{user.displayName || '(no name)'}</span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-bold capitalize ${
+                user.role === 'admin'
+                  ? 'bg-accent/15 text-accent'
+                  : 'bg-white/10 text-slate-300'
+              }`}
+            >
+              {user.role}
+            </span>
           </h3>
+          <p className="mt-1 text-xs text-slate-500">
+            Role is read-only here — it can only be changed in the Firebase
+            console.
+          </p>
           <p className="mt-0.5 truncate text-xs text-slate-400">{user.email || '—'}</p>
           <p className="mt-1 text-xs text-slate-400">
             UID:{' '}
@@ -484,78 +469,6 @@ export default function UserDetailPanel({
         )}
       </div>
 
-      {/* Change role */}
-      <div className="mt-5 border-t border-ink-700 pt-4">
-        <h4 className="flex items-center gap-2 text-sm font-bold text-white">
-          <ShieldAlert className="h-4 w-4 text-accent" /> Change role
-        </h4>
-        {isSelf ? (
-          <p className="mt-1 text-xs text-slate-400">
-            You cannot change your own role — this keeps the panel from ever locking out its
-            last admin.
-          </p>
-        ) : (
-          <>
-            <p className="mt-1 text-xs text-slate-400">
-              Admins can open this panel and manage users. The change is recorded in the audit
-              log below.
-            </p>
-            <div className="mt-3 space-y-3">
-              <div className="flex gap-2">
-                {(['user', 'admin'] as const).map((role) => (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => setRoleInput(role)}
-                    disabled={roleBusy}
-                    className={`flex-1 rounded-xl border px-3 py-2.5 text-sm font-bold capitalize transition-colors ${
-                      roleInput === role
-                        ? 'border-accent bg-accent/15 text-accent'
-                        : 'border-ink-600 text-slate-300 hover:bg-ink-800'
-                    }`}
-                  >
-                    {role}
-                  </button>
-                ))}
-              </div>
-              {roleMsg && (
-                <p className={`text-xs font-semibold ${roleMsg.kind === 'ok' ? 'text-up' : 'text-down'}`}>
-                  {roleMsg.text}
-                </p>
-              )}
-              {confirmRole ? (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={submitRole}
-                    disabled={roleBusy || roleInput === user.role}
-                    className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
-                  >
-                    {roleBusy ? 'Saving…' : `Confirm: make ${roleInput}`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRole(false)}
-                    disabled={roleBusy}
-                    className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmRole(true)}
-                  disabled={roleBusy || roleInput === user.role}
-                  className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
-                >
-                  Change role
-                </button>
-              )}
-            </div>
-          </>
-        )}
-      </div>
     </div>
   )
 }

@@ -735,7 +735,7 @@ export default function Admin({
                   </div>
                   <p className="mt-3 text-xs text-slate-500">
                     Online means the user&apos;s last presence heartbeat was within the last 90
-                    seconds. Click a user to adjust their balance or change their role.
+                    seconds. Click a user to adjust their balance.
                   </p>
                 </section>
 
@@ -746,13 +746,12 @@ export default function Admin({
                       <UserDetailPanel
                         user={selectedUser}
                         adminUid={user.uid}
-                        isSelf={selectedUser.uid === user.uid}
                         onClose={() => setSelectedUid(null)}
                         onChanged={() => void refresh()}
                       />
                     ) : (
                       <div className="rounded-2xl border border-dashed border-ink-600 bg-ink-900/60 px-4 py-10 text-center text-sm text-slate-400">
-                        Select a user from the list to adjust their balance or change their role.
+                        Select a user from the list to adjust their balance.
                       </div>
                     )}
                   </div>
@@ -899,7 +898,7 @@ export default function Admin({
 
           {activeSection === 'audit' && (
             <>
-              {sectionHeading('Audit Log', 'Every balance adjustment, real-balance change, role change, indicator change and deposit/withdrawal approval/rejection, latest first.')}
+              {sectionHeading('Audit Log', 'Every balance adjustment, real-balance change, indicator change and deposit/withdrawal approval/rejection, latest first.')}
               <div className="mt-6"><AuditLog records={audit} /></div>
             </>
           )}

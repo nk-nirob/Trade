@@ -11,6 +11,7 @@
  */
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
+import { friendlyAdminError } from '../../services/firestoreErrors'
 import { useAuth } from '../../context/AuthContext'
 import {
   getPaymentSettingsForAdmin,
@@ -38,6 +39,8 @@ export default function PaymentSettingsControls({
   const [usdToBdtRate, setUsdToBdtRate] = useState('122')
   const [minDepositUsd, setMinDepositUsd] = useState('1')
   const [maxDepositUsd, setMaxDepositUsd] = useState('10000')
+  const [depositsEnabled, setDepositsEnabled] = useState(true)
+  const [withdrawalsEnabled, setWithdrawalsEnabled] = useState(true)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
@@ -54,10 +57,12 @@ export default function PaymentSettingsControls({
         setUsdToBdtRate(String(saved.usdToBdtRate))
         setMinDepositUsd(String(saved.minDepositUsd))
         setMaxDepositUsd(String(saved.maxDepositUsd))
+        setDepositsEnabled(saved.depositsEnabled)
+        setWithdrawalsEnabled(saved.withdrawalsEnabled)
       } catch (err) {
         if (!cancelled) {
           setError(
-            err instanceof Error ? err.message : 'Failed to load payment settings.',
+            friendlyAdminError(err, 'Failed to load payment settings.', 'Payment settings'),
           )
           const defaults = normalizePaymentSettings(null)
           setMethods(defaults.methods)
@@ -132,6 +137,8 @@ export default function PaymentSettingsControls({
         : method.id,
     }))
     const input: PaymentSettings = {
+      depositsEnabled,
+      withdrawalsEnabled,
       methods: prepared,
       usdToBdtRate: Number(usdToBdtRate),
       minDepositUsd: Number(minDepositUsd),
@@ -144,11 +151,13 @@ export default function PaymentSettingsControls({
       setUsdToBdtRate(String(saved.usdToBdtRate))
       setMinDepositUsd(String(saved.minDepositUsd))
       setMaxDepositUsd(String(saved.maxDepositUsd))
+      setDepositsEnabled(saved.depositsEnabled)
+      setWithdrawalsEnabled(saved.withdrawalsEnabled)
       setSuccess(
         'Payment settings saved. Enabled methods with an account number/address are now offered to users.',
       )
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save payment settings.')
+      setError(friendlyAdminError(err, 'Failed to save payment settings.', 'Payment settings'))
     } finally {
       setSaving(false)
     }
@@ -182,6 +191,46 @@ export default function PaymentSettingsControls({
         >
           <Plus className="h-4 w-4" /> Add method
         </button>
+        )}
+      </div>
+
+      <div className="mt-5 rounded-2xl border border-ink-700 bg-ink-950 p-4">
+        <h4 className="text-sm font-bold text-white">Deposit / Withdraw availability</h4>
+        <p className="mt-1 text-sm text-slate-400">
+          Turn deposits or withdrawals off for all users. Pending requests
+          can still be reviewed in Deposit Request / Withdraw Request.
+          Save payment settings to apply.
+        </p>
+        <div className="mt-3 flex flex-col gap-2.5">
+          <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold text-slate-200">
+            <input
+              type="checkbox"
+              checked={depositsEnabled}
+              onChange={(e) => setDepositsEnabled(e.target.checked)}
+              disabled={saving}
+              className="h-4 w-4 accent-emerald-500"
+            />
+            Deposits enabled — users can submit deposit requests
+          </label>
+          <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold text-slate-200">
+            <input
+              type="checkbox"
+              checked={withdrawalsEnabled}
+              onChange={(e) => setWithdrawalsEnabled(e.target.checked)}
+              disabled={saving}
+              className="h-4 w-4 accent-emerald-500"
+            />
+            Withdrawals enabled — users can submit withdraw requests
+          </label>
+        </div>
+        {(!depositsEnabled || !withdrawalsEnabled) && (
+          <p className="mt-3 text-xs font-semibold text-amber-300">
+            {!depositsEnabled && !withdrawalsEnabled
+              ? 'Deposits and withdrawals are currently unavailable to users.'
+              : !depositsEnabled
+                ? 'Deposits are currently unavailable to users.'
+                : 'Withdrawals are currently unavailable to users.'}
+          </p>
         )}
       </div>
 
