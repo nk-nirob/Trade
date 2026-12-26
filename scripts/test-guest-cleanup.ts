@@ -56,6 +56,12 @@ for (const f of ['src/context/AuthContext.tsx', 'src/services/auth.ts', 'src/App
 check('AuthContext deletes leftover anonymous', read('src/context/AuthContext.tsx').includes('deleteAnonymousGuestAccount'))
 check('pagehide cleanup wired', read('src/context/AuthContext.tsx').includes('pagehide'))
 check('scheduled cleanup function exists', read('functions/src/index.ts').includes('cleanupGuestOrphans'))
+check('mixed providers never anonymous', !isAnonymousAuthUser({ uid: 'u', providerData: [{ providerId: 'anonymous' }, { providerId: 'password' }] }))
+check('google user never orphan', !isGuestOrphan({ uid: 'u', providerData: [{ providerId: 'google.com' }], metadata: { creationTime: old } }, now))
+check('phone user never orphan', !isGuestOrphan({ uid: 'u', providerData: [{ providerId: 'phone' }], metadata: { creationTime: old } }, now))
+check('admin callable cleanup exists', read('functions/src/index.ts').includes('cleanupGuestOrphansNow'))
+check('callable verifies admin role', read('functions/src/index.ts').includes("role !== 'admin'"))
+check('admin dashboard cleanup button', read('src/pages/Admin.tsx').includes('GuestCleanupCard'))
 check('rules allow anonymous owner delete only', read('firestore.rules').includes('isAnonymousOwner(uid)'))
 
 if (failures > 0) {

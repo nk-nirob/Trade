@@ -24,6 +24,25 @@ const STEPS = [
   },
 ]
 
+const FAQS = [
+  {
+    q: 'What is CRYPTONIXX?',
+    a: 'CRYPTONIXX is an online trading website and crypto trading platform where you can trade crypto and OTC markets such as USD/BDT and EUR/USD with advanced live charts, Demo and Live accounts, and free trading signals.',
+  },
+  {
+    q: 'Is CRYPTONIXX a trading website I can use on my phone?',
+    a: 'Yes. This trade website works on phone, tablet and desktop, and you can install the CRYPTONIXX app to your home screen for faster access and notifications.',
+  },
+  {
+    q: 'How do I start trading on this website?',
+    a: 'Create a free account, start with the $10,000 Demo balance to practise, then deposit and place UP / DOWN trades with a Live account on the Trade page.',
+  },
+  {
+    q: 'Which markets can I trade on CRYPTONIXX?',
+    a: 'USD/BDT (OTC), EUR/USD (OTC) and the NKB market, with payouts up to 95%, candlestick charts from 5 seconds to 1 day, and indicators including MA, EMA, RSI, MACD and Bollinger Bands.',
+  },
+]
+
 export default function Home({
   onGoTrade,
   onGoSignIn,
@@ -72,7 +91,7 @@ export default function Home({
               <span className="text-accent">on one powerful platform.</span>
             </h1>
             <p className="mt-5 max-w-2xl text-base leading-relaxed text-slate-400 sm:text-lg">
-              CRYPTONIXX is a professional trading platform with advanced charts,
+              CRYPTONIXX is a professional online trading website and crypto trading platform with advanced charts,
               flexible Demo and Live accounts, and fast UP / DOWN positions.
             </p>
             <div className="mt-8">
@@ -138,6 +157,22 @@ export default function Home({
               and track every position from one secure dashboard.
             </p>
           </div>
+        </div>
+      </section>
+
+
+      {/* FAQ — what this trading website is */}
+      <section id="faq" className="mx-auto max-w-7xl scroll-mt-24 px-4 pb-14 sm:px-6 lg:px-8">
+        <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+          CRYPTONIXX trading website — frequently asked questions
+        </h2>
+        <div className="mt-6 grid gap-5 md:grid-cols-2">
+          {FAQS.map((f) => (
+            <article key={f.q} className="rounded-2xl border border-white/10 bg-ink-900 p-6">
+              <h3 className="text-base font-semibold text-white">{f.q}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-slate-400">{f.a}</p>
+            </article>
+          ))}
         </div>
       </section>
 

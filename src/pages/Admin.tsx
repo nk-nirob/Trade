@@ -98,6 +98,7 @@ import ChangePasswordControls from '../components/admin/ChangePasswordControls'
 import SignIn from './SignIn'
 import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
 import RepeatedTradeAlerts from '../components/admin/RepeatedTradeAlerts'
+import GuestCleanupCard from '../components/admin/GuestCleanupCard'
 import { subscribeAllLiveTrades } from '../services/liveTrades'
 import { detectRepeatedCandleAlerts } from '../services/repeatedCandleAlerts'
 import {
@@ -1142,6 +1143,7 @@ export default function Admin({
 
               <DuplicateEmailAlerts />
               <RepeatedTradeAlerts />
+              <GuestCleanupCard />
 
               <div className="mt-6">
                 {stats ? (

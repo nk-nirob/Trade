@@ -45,16 +45,23 @@ const PAGES = [
   {
     route: '/',
     file: 'index.html',
-    title: 'CRYPTONIXX — Crypto Trading Platform | Trade Crypto & OTC Markets Online',
+    title: 'CRYPTONIXX — Trading Website | Crypto Trading Platform, Trade Online',
     description:
-      'CRYPTONIXX is a professional crypto trading platform with advanced live charts, OTC markets like USD/BDT and EUR/USD, Demo and Live accounts, free trading signals, fast deposits and withdrawals.',
+      'CRYPTONIXX is a professional online trading website and crypto trading platform. Trade crypto and OTC markets like USD/BDT and EUR/USD with advanced live charts, Demo and Live accounts, free trading signals, fast deposits and withdrawals.',
     body: `
-      <h1>CRYPTONIXX — Crypto Trading Platform</h1>
-      <p>Trade crypto with confidence on one powerful platform. CRYPTONIXX is a professional trading platform with advanced live charts, flexible Demo and Live accounts, and fast UP / DOWN positions.</p>
+      <h1>CRYPTONIXX — Online Trading Website &amp; Crypto Trading Platform</h1>
+      <p>Trade crypto with confidence on one powerful platform. CRYPTONIXX is a professional online trading website and trading platform with advanced live charts, flexible Demo and Live accounts, and fast UP / DOWN positions.</p>
       <h2>Markets on CRYPTONIXX</h2>
       <p>Trade OTC markets including USD/BDT (OTC) and EUR/USD (OTC), plus the NKB market, with payouts up to 95%.</p>
       <h2>Everything you need to trade</h2>
       <p>Advanced candlestick charts with timeframes from 5 seconds to 1 day, technical indicators (MA, EMA, RSI, MACD, Bollinger Bands), drawing tools, free auto trading signals, a live leaderboard, and fast deposits and withdrawals via bKash, Nagad and Binance.</p>
+      <h2>CRYPTONIXX trading website — frequently asked questions</h2>
+      <h3>What is CRYPTONIXX?</h3>
+      <p>CRYPTONIXX is an online trading website and crypto trading platform where you can trade crypto and OTC markets such as USD/BDT and EUR/USD with advanced live charts, Demo and Live accounts, and free trading signals.</p>
+      <h3>Is this trade website free to start?</h3>
+      <p>Yes — create a free account and start with a $10,000 Demo balance, then deposit and trade with a Live account when you are ready.</p>
+      <h3>Can I use this trading website on my phone?</h3>
+      <p>Yes, CRYPTONIXX works on phone, tablet and desktop, and installs as an app on your home screen.</p>
       <p><a href="/trade">Start trading on CRYPTONIXX</a> or <a href="/signup">create a free account</a>.</p>`,
   },
   {

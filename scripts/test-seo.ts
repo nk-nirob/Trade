@@ -56,5 +56,11 @@ check('index has canonical', index.includes('rel="canonical"'))
 check('index has JSON-LD', index.includes('application/ld+json'))
 check('index links llms.txt', index.includes('/llms.txt'))
 
+check('llms.txt has trade website terms', llms.includes('trading website') && llms.includes('trade website'))
+check('index keywords have trading website', index.includes('trading website') && index.includes('trade website'))
+check('index JSON-LD FAQ', index.includes('FAQPage'))
+check('prerender home FAQ', prerender.includes('frequently asked questions'))
+check('home visible FAQ', read('src/pages/Home.tsx').includes('trading website — frequently asked questions'))
+
 console.log(`test-seo: ${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)

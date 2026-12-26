@@ -27,6 +27,7 @@ import {
   onDocumentWritten,
 } from 'firebase-functions/v2/firestore'
 import { onSchedule } from 'firebase-functions/v2/scheduler'
+import { HttpsError, onCall } from 'firebase-functions/v2/https'
 import { GUEST_ORPHAN_MAX_AGE_MS, isGuestOrphan } from './guestCleanup'
 import {
   alertUrl,
@@ -311,26 +312,54 @@ export const onDeviceSessionWritten = onDocumentWritten(
  * This deletes the anonymous accounts left over from before
  * (and any future strays) once they have been inactive for
  * 24 hours, together with their Firestore profile/state/devices.
- * Email/password users are never touched (see guestCleanup.ts).
+ * Real users are NEVER touched: selection requires no email and
+ * no non-anonymous provider (see guestCleanup.ts isAnonymousAuthUser).
  */
+async function sweepGuestOrphans(nowMs: number): Promise<number> {
+  const auth = getAuth()
+  let pageToken: string | undefined
+  let deleted = 0
+  do {
+    const page = await auth.listUsers(1000, pageToken)
+    pageToken = page.pageToken
+    const orphans = page.users.filter((user) =>
+      isGuestOrphan(user, nowMs, GUEST_ORPHAN_MAX_AGE_MS),
+    )
+    for (const user of orphans) {
+      await db.recursiveDelete(db.collection('users').doc(user.uid)).catch(() => {})
+    }
+    // Batch delete (max 1000 per call); count only real successes.
+    for (let i = 0; i < orphans.length; i += 1000) {
+      const batch = orphans.slice(i, i + 1000).map((u) => u.uid)
+      const result = await auth.deleteUsers(batch).catch(() => null)
+      deleted += result ? result.successCount : 0
+    }
+  } while (pageToken)
+  logger.info(`cleanupGuestOrphans deleted ${deleted} anonymous guest account(s)`)
+  return deleted
+}
+
 export const cleanupGuestOrphans = onSchedule(
-  { schedule: 'every 24 hours', timeoutSeconds: 300 },
+  { schedule: 'every 6 hours', timeoutSeconds: 300 },
   async () => {
-    const auth = getAuth()
-    const nowMs = Date.now()
-    let pageToken: string | undefined
-    let deleted = 0
-    do {
-      const page = await auth.listUsers(1000, pageToken)
-      pageToken = page.pageToken
-      for (const user of page.users) {
-        if (!isGuestOrphan(user, nowMs, GUEST_ORPHAN_MAX_AGE_MS)) continue
-        const userRef = db.collection('users').doc(user.uid)
-        await db.recursiveDelete(userRef).catch(() => {})
-        await auth.deleteUser(user.uid).catch(() => {})
-        deleted += 1
-      }
-    } while (pageToken)
-    logger.info(`cleanupGuestOrphans deleted ${deleted} anonymous guest account(s)`)
+    await sweepGuestOrphans(Date.now())
   },
 )
+
+/**
+ * Admin-triggered immediate sweep: the "Delete anonymous guest
+ * accounts" button in the Admin Panel Dashboard. Admin role is
+ * verified server-side from Firestore; anyone else is rejected.
+ * Same selection as the schedule — real (email) users can never
+ * be selected, so this button cannot delete a real user.
+ */
+export const cleanupGuestOrphansNow = onCall(async (request) => {
+  const uid = request.auth?.uid
+  if (!uid) throw new HttpsError('unauthenticated', 'Sign in first.')
+  const profile = await db.collection('users').doc(uid).get()
+  if (profile.data()?.role !== 'admin') {
+    throw new HttpsError('permission-denied', 'Admins only.')
+  }
+  const deleted = await sweepGuestOrphans(Date.now())
+  return { deleted }
+})
