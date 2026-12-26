@@ -707,6 +707,41 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ---- Duplicate-email sign-up attempts -------------------------
+    // Same email creating an account a second time is blocked by
+    // Firebase Auth; the attempting client records it here so the
+    // Admin Panel gets a red-dot notification (NIrob, 2026-12-26).
+    // Create is open to the attempting client (signed-out or guest)
+    // with an exact shape; only admins read / mark seen / delete.
+    // Client rate-limits (1 per email/hour, 5 per device/hour).
+    function validDuplicateEmailAttemptCreate() {
+      let d = request.resource.data;
+      return d.email is string
+        && d.email.size() >= 3
+        && d.email.size() <= 254
+        && d.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && d.attemptedAtMs is number
+        && d.deviceLabel is string
+        && d.deviceLabel.size() <= 60
+        && (d.deviceType == 'phone' || d.deviceType == 'tablet'
+          || d.deviceType == 'desktop')
+        && (d.uid == null
+          || (isSignedIn() && d.uid == request.auth.uid))
+        && d.seen == false
+        && d.createdAt == request.time
+        && d.keys().hasOnly(['email', 'attemptedAtMs', 'deviceLabel',
+            'deviceType', 'uid', 'seen', 'createdAt']);
+    }
+
+    match /duplicateEmailAttempts/{attemptId} {
+      allow read, delete: if isAdmin();
+      allow create: if validDuplicateEmailAttemptCreate();
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).changedKeys()
+            .hasOnly(['seen'])
+        && request.resource.data.seen is bool;
+    }
+
     // ---- Market settings + candle control + live totals -----------
     // settings/markets holds admin-added custom markets, built-in
     // overrides (payout/min/max/enabled) and per-market Auto Mode

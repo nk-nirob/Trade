@@ -11,11 +11,16 @@
  * Pure helpers here so the logic is unit-testable.
  */
 
-export type BadgeSectionId = 'deposits' | 'withdrawals' | 'support'
+export type BadgeSectionId = 'deposits' | 'withdrawals' | 'support' | 'duplicateEmails'
 
 export type AdminSeenState = Record<BadgeSectionId, number>
 
-export const EMPTY_SEEN: AdminSeenState = { deposits: 0, withdrawals: 0, support: 0 }
+export const EMPTY_SEEN: AdminSeenState = {
+  deposits: 0,
+  withdrawals: 0,
+  support: 0,
+  duplicateEmails: 0,
+}
 
 function storageKey(adminUid: string): string {
   return `nk-admin-seen-${adminUid}`
@@ -35,6 +40,8 @@ export function loadAdminSeen(adminUid: string): AdminSeenState {
       deposits: typeof parsed.deposits === 'number' ? parsed.deposits : 0,
       withdrawals: typeof parsed.withdrawals === 'number' ? parsed.withdrawals : 0,
       support: typeof parsed.support === 'number' ? parsed.support : 0,
+      duplicateEmails:
+        typeof parsed.duplicateEmails === 'number' ? parsed.duplicateEmails : 0,
     }
   } catch {
     return { ...EMPTY_SEEN }

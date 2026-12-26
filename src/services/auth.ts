@@ -54,6 +54,7 @@ import {
   REGISTERED_STARTING_BALANCE_USD,
 } from './WalletService'
 import { resetTradingAccount } from './firestoreAccount'
+import { recordDuplicateEmailAttempt } from './duplicateEmailAttempts'
 import {
   displayPublicUid,
   isValidPublicUid,
@@ -478,7 +479,17 @@ async function createFreshEmailAccount(
   displayName: string,
 ): Promise<UserProfile> {
   const { auth } = getFirebase()
-  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password)
+  let cred
+  try {
+    cred = await createUserWithEmailAndPassword(auth, email.trim(), password)
+  } catch (err) {
+    // Same email creating an account a second time: Firebase blocks
+    // it — record the attempt for the Admin Panel notification.
+    if ((err as { code?: string } | null)?.code === 'auth/email-already-in-use') {
+      await recordDuplicateEmailAttempt(email, null)
+    }
+    throw err
+  }
   const name = displayName.trim()
   if (name) {
     await updateProfile(cred.user, { displayName: name })
@@ -524,6 +535,8 @@ export async function signUp(
       return profile
     } catch (err) {
       if ((err as { code?: string } | null)?.code === 'auth/credential-already-in-use') {
+        // Same email second account attempt — notify Admin Panel.
+        await recordDuplicateEmailAttempt(email, current.uid)
         // The email belongs to another account: drop the guest session
         // and register a fresh account with that email instead.
         await firebaseSignOut(auth)

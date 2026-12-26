@@ -39,7 +39,6 @@
 import {
   collection,
   doc,
-  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -211,19 +210,27 @@ async function readLiveBalance(uid: string): Promise<number | null> {
 }
 
 /**
- * List users, newest first (limit 100), with live balances and
- * presence. Caller must be an admin. Live balances are read per user
- * from `demoAccount/state`; a missing state doc falls back to the
- * profile's starting grant.
+ * List EMAIL-REGISTERED users only, newest first (limit 100), with
+ * live balances and presence. Anonymous guests are hidden (NIrob,
+ * 2026-12-26: "guest user show korar dorkar nai, jara email diye
+ * account create korbe tader show korbe"). A wider window is read
+ * first so guests cannot crowd registered users out of the list.
+ * Caller must be an admin.
  */
 export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
   await requireAdmin(adminUid)
   const { db } = getFirebase()
   const snap = await getDocs(
-    query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(ADMIN_USER_LIST_LIMIT)),
+    query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
   )
+  const registered = snap.docs
+    .filter((d) => {
+      const data = d.data()
+      return data.isAnonymous !== true && typeof data.email === 'string' && data.email !== ''
+    })
+    .slice(0, ADMIN_USER_LIST_LIMIT)
   const rows = await Promise.all(
-    snap.docs.map(async (d) =>
+    registered.map(async (d) =>
       toAdminUserRow(
         d.id,
         d.data(),
@@ -236,24 +243,29 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
 }
 
 /**
- * Totals for the stat cards. Caller must be an admin. Online is
- * counted from `lastSeen` within the 90s window (same rule as
- * `isOnlineFromLastSeen`); offline is the remainder. The presence
- * scan reads up to 500 user docs — fine at this scale.
+ * Totals for the stat cards — EMAIL-REGISTERED accounts only;
+ * anonymous guests are excluded from total, online and offline
+ * (NIrob, 2026-12-26). Online is counted from `lastSeen` within
+ * the 90s window; offline is the remainder. The scan reads up to
+ * 500 user docs — fine at this scale.
  */
 export async function getUserStats(adminUid: string): Promise<UserStats> {
   await requireAdmin(adminUid)
   const { db } = getFirebase()
   const usersRef = collection(db, 'users')
-  const countSnap = await getCountFromServer(usersRef)
-  const totalRegistered = countSnap.data().count
   const snap = await getDocs(query(usersRef, limit(500)))
   const now = serverNowMs()
+  let totalRegistered = 0
   let onlineNow = 0
   snap.forEach((d) => {
-    const lastSeenMs = timestampToMs(d.data().lastSeen)
+    const data = d.data()
+    if (data.isAnonymous === true || typeof data.email !== 'string' || data.email === '') {
+      return
+    }
+    totalRegistered += 1
+    const lastSeenMs = timestampToMs(data.lastSeen)
     if (
-      d.data().isOnline === true &&
+      data.isOnline === true &&
       lastSeenMs !== null &&
       now - lastSeenMs <= ONLINE_WINDOW_MS
     ) {

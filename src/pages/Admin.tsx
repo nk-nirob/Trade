@@ -85,6 +85,7 @@ import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
 import SupportMessagesControls from '../components/admin/SupportMessagesControls'
+import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
 import {
   hasUnseen,
   loadAdminSeen,
@@ -464,7 +465,7 @@ export default function Admin({
   const [seen, setSeen] = useState<AdminSeenState>(EMPTY_SEEN)
   const [latestBadgeMs, setLatestBadgeMs] = useState<
     Record<BadgeSectionId, number | null>
-  >({ deposits: null, withdrawals: null, support: null })
+  >({ deposits: null, withdrawals: null, support: null, duplicateEmails: null })
   useEffect(() => {
     if (gate === 'admin' && uid) setSeen(loadAdminSeen(uid))
   }, [gate, uid])
@@ -506,6 +507,8 @@ export default function Admin({
         watch('depositRequests', 'deposits', (d) => d.status === 'pending'),
         watch('withdrawRequests', 'withdrawals', (d) => d.status === 'pending'),
         watch('supportMessages', 'support', (d) => d.status === 'new'),
+        // Duplicate-email sign-up attempts dot the Dashboard option.
+        watch('duplicateEmailAttempts', 'duplicateEmails', (d) => d.seen !== true),
       ]
     } catch {
       unsubs = []
@@ -513,19 +516,31 @@ export default function Admin({
     return () => unsubs.forEach((u) => u())
   }, [gate])
   const badgeFor = useCallback(
-    (id: AdminSectionId): boolean =>
-      (id === 'deposits' || id === 'withdrawals' || id === 'support') &&
-      hasUnseen(latestBadgeMs[id], seen[id]),
+    (id: AdminSectionId): boolean => {
+      if (id === 'dashboard') {
+        return hasUnseen(latestBadgeMs.duplicateEmails, seen.duplicateEmails)
+      }
+      return (
+        (id === 'deposits' || id === 'withdrawals' || id === 'support') &&
+        hasUnseen(latestBadgeMs[id], seen[id])
+      )
+    },
     [latestBadgeMs, seen],
   )
   const clearBadge = useCallback(
     (id: AdminSectionId) => {
-      if (id !== 'deposits' && id !== 'withdrawals' && id !== 'support') return
+      const badgeId: BadgeSectionId | null =
+        id === 'dashboard'
+          ? 'duplicateEmails'
+          : id === 'deposits' || id === 'withdrawals' || id === 'support'
+            ? id
+            : null
+      if (badgeId === null) return
       setSeen((prev) => {
         const next = markSeen(
           prev,
-          id,
-          Math.max(serverNowMs(), latestBadgeMs[id] ?? 0),
+          badgeId,
+          Math.max(serverNowMs(), latestBadgeMs[badgeId] ?? 0),
         )
         if (uid && next !== prev) saveAdminSeen(uid, next)
         return next
@@ -802,6 +817,8 @@ export default function Admin({
                   {error}
                 </p>
               )}
+
+              <DuplicateEmailAlerts />
 
               <div className="mt-6">
                 {stats ? (
