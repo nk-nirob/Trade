@@ -45,6 +45,7 @@ import {
   ShieldAlert,
   Store,
   TrendingUp,
+  Upload,
   Wallet,
   X,
   type LucideIcon,
@@ -76,6 +77,7 @@ import PaymentSettingsControls from '../components/admin/PaymentSettingsControls
 import IndicatorControls from '../components/admin/IndicatorControls'
 import CandleControls from '../components/admin/CandleControls'
 import MarketControls from '../components/admin/MarketControls'
+import ChartUploadControls from '../components/admin/ChartUploadControls'
 import NotificationControls from '../components/admin/NotificationControls'
 import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
@@ -98,6 +100,7 @@ type AdminSectionId =
   | 'dashboard'
   | 'add'
   | 'candle'
+  | 'chart-upload'
   | 'markets'
   | 'auto'
   | 'deposits'
@@ -123,6 +126,7 @@ const ADMIN_NAV: {
     label: 'Trading Control',
     items: [
       { id: 'candle', label: 'Candle Control', icon: ChartCandlestick },
+      { id: 'chart-upload', label: 'Chart Upload', icon: Upload },
       { id: 'markets', label: 'Markets', icon: Store },
       { id: 'auto', label: 'Auto Mode', icon: Bot },
     ],
@@ -764,6 +768,13 @@ export default function Admin({
             </>
           )}
 
+          {activeSection === 'chart-upload' && (
+            <>
+              {sectionHeading('Chart Upload', 'Markets following an uploaded OHLC chart, and the dollar threshold above which the larger UP/DOWN side loses. Upload a new chart from Add & Manage.')}
+              <div className="mt-6"><ChartUploadControls /></div>
+            </>
+          )}
+
           {activeSection === 'markets' && (
             <>
               {sectionHeading('Markets', 'Edit payout and trade limits, enable or disable any market. New markets are added from Add & Manage.')}
@@ -827,7 +838,7 @@ export default function Admin({
 
           {activeSection === 'add' && (
             <>
-              {sectionHeading('Add & Manage', 'Everything you can add, in one place — market, indicator, deposit option, notification and logo. Each form below is the same one from its own section; nothing works differently here.')}
+              {sectionHeading('Add & Manage', 'Everything you can add, in one place — market, indicator, deposit option, notification, chart and logo. Each form below is the same one from its own section; nothing works differently here.')}
               <div className="mt-5 flex flex-wrap gap-2">
                 {[
                   ['add-market', 'Add Market'],
@@ -835,6 +846,7 @@ export default function Admin({
                   ['add-deposit-option', 'Add Deposit Option'],
                   ['add-notification', 'Add Notification'],
                   ['add-logo', 'Add Logo'],
+                  ['add-chart', 'Add Chart'],
                 ].map(([id, label]) => (
                   <button
                     key={id}
@@ -869,6 +881,12 @@ export default function Admin({
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Bell className="h-5 w-5 text-accent" /> Add Notification</h2>
                 <p className="mt-1 text-sm text-slate-400">Add an announcement behind the Trade bell, or edit, enable/disable the notifications below.</p>
                 <div className="mt-4"><NotificationControls showAdd /></div>
+              </section>
+
+              <section id="add-chart" className="mt-12 scroll-mt-24">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Upload className="h-5 w-5 text-accent" /> Add Chart</h2>
+                <p className="mt-1 text-sm text-slate-400">Upload an OHLC chart (CSV/JSON) for a market — its candles will follow that same chart on every device, looping after the last candle.</p>
+                <div className="mt-4"><ChartUploadControls showAdd /></div>
               </section>
 
               <section id="add-logo" className="mt-12 scroll-mt-24">

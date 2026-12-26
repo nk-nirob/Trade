@@ -87,13 +87,18 @@ import {
   latestCandleDirectives,
   marketIdOf,
   nextAutoCloseMs,
+  decideSignal,
   nextAutoEventIndex,
   parseAutoEventId,
+  runningCandleBucket,
+  totalsExpiringAtClose,
+  trendSignal,
   runningCandleOpenPrice,
   sizeAutoRampMove,
   type CandleDirective,
   type LiveTradeDoc,
   type MarketSettings,
+  type SignalEntry,
 } from './marketControl'
 import {
   marketEventsCollection,
@@ -103,6 +108,9 @@ import {
 import { subscribeMarketSettings } from './marketSettings'
 import { serverNowMs, subscribeServerClock } from './serverClock'
 import { subscribeAllLiveTrades } from './liveTrades'
+import { CHART_TIMEFRAMES } from './otcPairs'
+import { publishSignals } from './signals'
+import { subscribeChartUploads } from './chartUploads'
 
 /** Firestore collection holding NKB execution records (legacy export). */
 export const NKB_EXECUTIONS_COLLECTION = 'markets/nkb/executions'
@@ -123,6 +131,7 @@ let started = false
 let sweepTimer: ReturnType<typeof setInterval> | null = null
 let candleHoldTimer: ReturnType<typeof setInterval> | null = null
 let settingsUnsub: (() => void) | null = null
+let chartUploadsUnsub: (() => void) | null = null
 let clockUnsub: (() => void) | null = null
 /** Pending events per market, from each market's snapshot. */
 const pendingByMarket = new Map<string, MarketEvent[]>()
@@ -637,6 +646,51 @@ function sweepCandleHolds(): void {
 }
 
 /**
+ * Free-signal publisher (admin clients only): for every enabled
+ * market and every timeframe, the signal for the running candle is
+ * the minority/profit side when Auto Mode will decide that close
+ * (larger live-dollar side above the threshold loses), else the
+ * labelled trend direction. Entries go to settings/signals for all
+ * signed-in users (direction/strength only, never dollar totals).
+ * publishSignals throttles/dedupes the writes.
+ */
+function sweepSignals(): void {
+  if (!isAdminClient || latestSettings === null) return
+  const now = serverNowMs()
+  const entries: SignalEntry[] = []
+  for (const market of latestMarkets) {
+    if (market.enabled === false) continue
+    const marketId = marketIdOf(market)
+    const setting = latestSettings.autoMode[marketId]
+    const events = allEventsByMarket.get(marketId) ?? []
+    for (const timeframe of CHART_TIMEFRAMES) {
+      const { bucketStartMs, closeMs } = runningCandleBucket(now, timeframe.seconds)
+      const totals = totalsExpiringAtClose(liveTradesCache, marketId, closeMs, now)
+      const trend = trendSignal(
+        adjustedPriceAtMs(market.symbol, market.basePrice, events, bucketStartMs),
+        adjustedPriceAtMs(market.symbol, market.basePrice, events, closeMs - 1),
+      )
+      const signal = decideSignal({
+        totals,
+        thresholdUsd: setting?.thresholdUsd ?? 100,
+        autoEnabled: setting?.enabled === true,
+        trend,
+      })
+      entries.push({
+        marketId,
+        symbol: market.symbol,
+        timeframeSeconds: timeframe.seconds,
+        direction: signal.direction,
+        source: signal.source,
+        strength: signal.strength,
+        expiryMs: closeMs,
+      })
+    }
+  }
+  void publishSignals(entries, now)
+}
+
+/**
  * Start the in-app scheduler. Safe to call repeatedly — the second
  * call is a no-op until `stopNkbScheduler()` runs. Never throws.
  */
@@ -649,6 +703,10 @@ export function startNkbScheduler(): void {
       latestMarkets = markets
       syncMarketListeners(markets)
     })
+    // Admin-uploaded charts: keep the price-engine registry filled
+    // on every client (Home, Trade, Admin) so candles follow the
+    // uploaded series everywhere.
+    chartUploadsUnsub = subscribeChartUploads(() => {})
     void refreshAdminClient()
     // A corrected clock can make events due (or un-due) instantly:
     // sweep right away instead of waiting for the next interval.
@@ -666,6 +724,7 @@ export function startNkbScheduler(): void {
     candleHoldTimer = setInterval(() => {
       sweepCandleHolds()
       sweepAutoMode()
+      sweepSignals()
     }, 200)
   } catch {
     // Scheduler failures must never break the app.
@@ -685,6 +744,10 @@ export function stopNkbScheduler(): void {
   if (settingsUnsub !== null) {
     settingsUnsub()
     settingsUnsub = null
+  }
+  if (chartUploadsUnsub !== null) {
+    chartUploadsUnsub()
+    chartUploadsUnsub = null
   }
   if (clockUnsub !== null) {
     clockUnsub()

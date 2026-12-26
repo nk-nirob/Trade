@@ -24,6 +24,7 @@ import {
   LifeBuoy,
   Pencil,
   Plus,
+  Radio,
   Receipt,
   Search,
   Store,
@@ -66,6 +67,7 @@ export type TradePanelId =
   | 'support'
   | 'account'
   | 'leaderboard'
+  | 'signals'
   | 'market'
   | 'more'
   | 'transactions'
@@ -125,6 +127,7 @@ const SIDEBAR_ITEMS = [
   { id: 'support', label: 'Support', icon: LifeBuoy },
   { id: 'account', label: 'Account', icon: User },
   { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+  { id: 'signals', label: 'Signals', icon: Radio },
   { id: 'market', label: 'Market', icon: Store },
   { id: 'transactions', label: 'Transactions', icon: Receipt },
   { id: 'more', label: 'More', icon: Ellipsis },
@@ -1088,6 +1091,8 @@ export function MoreModal({
     { id: 'support', label: 'Support', icon: LifeBuoy },
     { id: 'account', label: 'Account', icon: User },
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+    { id: 'signals', label: 'Free signals', icon: Radio },
+  { id: 'signals', label: 'Signals', icon: Radio },
     { id: 'market', label: 'Add a market', icon: Store },
     { id: 'transactions', label: 'Transactions', icon: Receipt },
     { id: 'withdraw', label: 'Withdraw', icon: Receipt },

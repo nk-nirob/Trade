@@ -80,6 +80,7 @@ const DepositModal = lazy(() => import('../components/DepositModal'))
 const NotificationsModal = lazy(() => import('../components/NotificationsModal'))
 const WithdrawModal = lazy(() => import('../components/WithdrawModal'))
 const TransactionsModal = lazy(() => import('../components/TransactionsModal'))
+const SignalsPanel = lazy(() => import('../components/SignalsPanel'))
 import PairBadges from '../components/PairBadges'
 import { serverNowMs, subscribeServerClock } from '../services/serverClock'
 import { deviceCapability } from '../services/deviceCapability'
@@ -133,6 +134,7 @@ import {
   type DeterministicCandle,
 } from '../services/deterministicPrice'
 import {
+  activeUploadedChart,
   adjustedClosedCandle,
   adjustedLiveCandle,
   adjustedPriceAtMs,
@@ -157,6 +159,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
+import { subscribeChartUploads } from '../services/chartUploads'
 import {
   continuousDisplayPrice,
   shouldSnapPrice,
@@ -876,6 +879,12 @@ export default function Trade({
   const [notifications, setNotifications] = useState<SiteNotification[]>([])
   const [showNotifications, setShowNotifications] = useState(false)
   useEffect(() => subscribeNotifications(setNotifications), [])
+  /** Admin-uploaded chart version: bump rebuilds the chart onto the uploaded series. */
+  const [chartUploadVersion, setChartUploadVersion] = useState(0)
+  useEffect(
+    () => subscribeChartUploads(() => setChartUploadVersion((v) => v + 1)),
+    [],
+  )
   /** Desktop/tablet: the hamburger in the top bar collapses the left sidebar. */
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true)
   /** Local demo-account creation date, kept on this device for the Account panel. */
@@ -1583,7 +1592,8 @@ export default function Trade({
     // backfills during idle time below and is prepended.
     const capability = deviceCapability()
     const initialCount = Math.min(SEED_CANDLES, capability.initialCandles)
-    const adjusted = hasAppliedEvents(marketEventsForChart)
+    const adjusted =
+      hasAppliedEvents(marketEventsForChart) || activeUploadedChart(pair.symbol) !== null
     const candles = (
       adjusted
         ? buildAdjustedChartCandles(
@@ -1917,7 +1927,7 @@ export default function Trade({
       if (timerId !== null) window.clearTimeout(timerId)
       cleanups.forEach((fn) => fn())
     }
-  }, [pair, timeframeSeconds, chartType, marketEventsForChart, clockVersion])
+  }, [pair, timeframeSeconds, chartType, marketEventsForChart, clockVersion, chartUploadVersion])
 
   // Live simulated prices for ALL markets — built-ins, admin customs
   // and disabled ones (so positions keep settling even when the user
@@ -1995,7 +2005,7 @@ export default function Trade({
               // match the history exactly. NKB uses the
               // admin-event-adjusted series instead.
               const updated = toChartCandle(
-                hasAppliedEvents(marketEventsRef.current)
+                (hasAppliedEvents(marketEventsRef.current) || activeUploadedChart(livePair.symbol) !== null)
                   ? adjustedLiveCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, bucket, candleSeconds, tick.timestamp)
                   : liveCandle(livePair.symbol, livePair.basePrice, bucket, candleSeconds, tick.timestamp),
               )
@@ -2036,7 +2046,7 @@ export default function Trade({
               // skipped while the tab was in the background, then start
               // the new live candle — all from the same series.
               const finalized = toChartCandle(
-                hasAppliedEvents(marketEventsRef.current)
+                (hasAppliedEvents(marketEventsRef.current) || activeUploadedChart(livePair.symbol) !== null)
                   ? adjustedClosedCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, lastTime, candleSeconds)
                   : closedCandle(livePair.symbol, livePair.basePrice, lastTime, candleSeconds),
               )
@@ -2044,7 +2054,7 @@ export default function Trade({
               pushToAll(finalized, updateHa(finalized, false))
               for (let t = lastTime + candleSeconds; t < bucket; t += candleSeconds) {
                 const c = toChartCandle(
-                  hasAppliedEvents(marketEventsRef.current)
+                  (hasAppliedEvents(marketEventsRef.current) || activeUploadedChart(livePair.symbol) !== null)
                     ? adjustedClosedCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, t, candleSeconds)
                     : closedCandle(livePair.symbol, livePair.basePrice, t, candleSeconds),
                 )
@@ -2057,7 +2067,7 @@ export default function Trade({
                 pushToAll(c, updateHa(c, true))
               }
               const next = toChartCandle(
-                hasAppliedEvents(marketEventsRef.current)
+                (hasAppliedEvents(marketEventsRef.current) || activeUploadedChart(livePair.symbol) !== null)
                   ? adjustedLiveCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, bucket, candleSeconds, tick.timestamp)
                   : liveCandle(livePair.symbol, livePair.basePrice, bucket, candleSeconds, tick.timestamp),
               )
@@ -5595,6 +5605,18 @@ export default function Trade({
           authResolved={authResolved}
           onClose={() => setPanel(null)}
         />
+        </Suspense>
+      )}
+      {panel === 'signals' && (
+        <Suspense fallback={null}>
+          <SignalsPanel
+            onSelect={(market, seconds) => {
+              addPair(market)
+              applyTimeframe(seconds)
+              setPanel(null)
+            }}
+            onClose={() => setPanel(null)}
+          />
         </Suspense>
       )}
       {panel === 'more' && (

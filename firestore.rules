@@ -70,6 +70,10 @@ rules_version = '2';
 //  markets/{marketId}/executions/{id} — scheduler execution records
 //  liveTrades/{tradeId}          — open LIVE trades for admin UP/DOWN totals;
 //                                  owner-write own, admin-read all, nobody else reads
+//  chartUploads/{marketId}       — Admin-uploaded OHLC chart per market;
+//                                  admin-write, signed-in read
+//  settings/signals              — free auto signals published by an admin
+//                                  client; admin-write, signed-in read
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -839,6 +843,64 @@ service cloud.firestore {
       allow create, update: if isSignedIn() && validLiveTradeDoc()
         && (resource == null || resource.data.uid == request.auth.uid);
       allow delete: if isOwner(resource.data.uid) || isAdmin();
+    }
+
+    // ---- Uploaded charts ------------------------------------------
+    // Admin-uploaded OHLC series per market (see
+    // `src/services/chartUploads.ts` / `uploadedChart.ts` and the
+    // Admin Panel Chart Upload section). Signed-in users read them
+    // (every chart follows the uploaded series); only admins write.
+    // Rows are one flat [o,h,l,c,...] number list, capped at 2000
+    // rows (8000 numbers) so the doc stays far below the 1 MiB limit.
+    function validChartUpload(marketId) {
+      let d = request.resource.data;
+      return marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && d.marketId == marketId
+        && d.symbol is string
+        && d.symbol.size() > 0
+        && d.symbol.size() <= 40
+        && d.enabled is bool
+        && d.intervalSeconds is number
+        && d.intervalSeconds in [5, 10, 15, 30, 60, 120, 300, 600, 900,
+            1800, 3600, 7200, 14400, 43200, 86400]
+        && d.startMs is number
+        && d.startMs > 0
+        && d.ohlc is list
+        && d.ohlc.size() >= 8
+        && d.ohlc.size() <= 8000
+        && d.rowCount is number
+        && d.rowCount * 4 == d.ohlc.size()
+        && d.updatedAt is timestamp
+        && d.updatedBy == request.auth.uid
+        && d.keys().hasOnly(['marketId', 'symbol', 'enabled',
+            'intervalSeconds', 'startMs', 'ohlc', 'rowCount',
+            'updatedAt', 'updatedBy']);
+    }
+
+    match /chartUploads/{marketId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() && validChartUpload(marketId);
+      allow delete: if isAdmin();
+    }
+
+    // ---- Free signals ---------------------------------------------
+    // Aggregate auto-signal entries published by an admin client
+    // (see `src/services/signals.ts`): direction/strength/expiry per
+    // market+timeframe, never the live dollar totals behind them.
+    // Signed-in read; only admins write.
+    function validSignals() {
+      let d = request.resource.data;
+      return d.entries is list
+        && d.entries.size() <= 1000
+        && d.publishedAtMs is number
+        && d.publishedAtMs > 0
+        && d.updatedAt is timestamp
+        && d.keys().hasOnly(['entries', 'publishedAtMs', 'updatedAt']);
+    }
+
+    match /settings/signals {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() && validSignals();
     }
 
     // Everything else denied by default.

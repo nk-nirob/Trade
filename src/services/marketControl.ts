@@ -26,6 +26,14 @@ import {
   type DeterministicCandle,
 } from './deterministicPrice'
 import { localBucketStartMs } from './localTime'
+import {
+  activeUploadedChart,
+  uploadedChartFingerprint,
+  uploadedExtremeInstantsMs,
+  uploadedPriceAtMs,
+} from './uploadedChart'
+
+export { activeUploadedChart } from './uploadedChart'
 
 /* ------------------------------------------------------------------ */
 /* Market identity                                                     */
@@ -980,6 +988,32 @@ export function computeEventMultiplier(
   )
 }
 
+/**
+ * Base series price at `atMs` BEFORE admin-event multipliers: the
+ * Admin-uploaded OHLC chart when one is enabled for this market
+ * (uploadedChart.ts — deterministic, looping, same on every
+ * device), otherwise the built-in deterministic series.
+ */
+export function basePriceAtMs(symbol: string, basePrice: number, atMs: number): number {
+  const uploaded = activeUploadedChart(symbol)
+  if (uploaded !== null) return uploadedPriceAtMs(uploaded, atMs)
+  return priceAtSecond(symbol, basePrice, Math.floor(atMs / 1000))
+}
+
+/**
+ * Log of the base price at a 5-second knot, relative to
+ * log(basePrice) — the knot-range input of the candle builders.
+ * With an uploaded chart this is log(uploaded / basePrice), so
+ * exp(logBase + w) reproduces the uploaded price exactly.
+ */
+function baseLogAtKnot(symbol: string, basePrice: number, knotIndex: number): number {
+  const uploaded = activeUploadedChart(symbol)
+  if (uploaded !== null) {
+    return Math.log(uploadedPriceAtMs(uploaded, knotIndex * KNOT_SECONDS * 1000) / basePrice)
+  }
+  return knotLogPrice(symbol, knotIndex)
+}
+
 /** Adjusted price of one market at `atMs` (epoch ms). */
 export function adjustedPriceAtMs(
   symbol: string,
@@ -987,8 +1021,7 @@ export function adjustedPriceAtMs(
   events: readonly MarketEvent[],
   atMs: number,
 ): number {
-  const second = Math.floor(atMs / 1000)
-  return priceAtSecond(symbol, basePrice, second) * computeEventMultiplier(events, atMs)
+  return basePriceAtMs(symbol, basePrice, atMs) * computeEventMultiplier(events, atMs)
 }
 
 /**
@@ -1092,6 +1125,17 @@ function includeEventExtremes(
       if (price < range.low) range.low = price
     }
   }
+  // Uploaded-chart extremes: the instants the uploaded path touches
+  // a row high/low, so the uploaded wicks appear exactly (with any
+  // event multiplier on top) at the base interval and above.
+  const uploaded = activeUploadedChart(symbol)
+  if (uploaded !== null) {
+    for (const instantMs of uploadedExtremeInstantsMs(uploaded, fromMs, toMs)) {
+      const price = adjustedPriceAtMs(symbol, basePrice, events, instantMs)
+      if (price > range.high) range.high = price
+      if (price < range.low) range.low = price
+    }
+  }
 }
 
 /** Adjusted 5-second candle (reference implementation). */
@@ -1148,7 +1192,7 @@ export function adjustedClosedCandle(
   bucketStartSec: number,
   bucketSeconds: number,
 ): DeterministicCandle {
-  const key = `${symbol}|${basePrice}|${eventsSignature(events)}|${bucketSeconds}|${bucketStartSec}`
+  const key = `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${eventsSignature(events)}|${bucketSeconds}|${bucketStartSec}`
   const cached = adjustedCache.get(key)
   if (cached !== undefined) return { ...cached }
 
@@ -1206,7 +1250,7 @@ export function adjustedClosedCandle(
         ei++
       }
       const w =
-        knotLogPrice(symbol, n) +
+        baseLogAtKnot(symbol, basePrice, n) +
         Math.log(multiplier) +
         Math.log(driftFactorFromSegments(segments, knotMs)) +
         Math.log(confirmRampFactorFromSegments(rampSegments, knotMs)) +
@@ -1294,7 +1338,7 @@ export function adjustedLiveCandle(
       ei++
     }
     const w =
-      knotLogPrice(symbol, n) +
+      baseLogAtKnot(symbol, basePrice, n) +
       Math.log(multiplier) +
       Math.log(driftFactorFromSegments(segments, knotMs)) +
       Math.log(confirmRampFactorFromSegments(rampSegments, knotMs)) +
@@ -1473,6 +1517,95 @@ export function decideAutoMode(
     upUsd,
     downUsd,
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Free signals (2026-12-26)                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * NIrob's free-signal rule: an auto signal for every market and
+ * timeframe whose direction is the side that PROFITS under Auto
+ * Mode — the minority-dollar side, because the majority side loses.
+ * Live totals are admin-read only, so an admin client publishes
+ * aggregate signal entries (settings/signals — direction/strength
+ * only, never the dollar totals) and users read those. When Auto
+ * Mode cannot decide (off, no live trades, larger side at/below the
+ * threshold, or no admin client online), the signal falls back to
+ * the candle's trend direction and is LABELLED a trend signal —
+ * never dressed up as an auto signal. Exactly equal totals above
+ * the threshold are the refund/loss case: direction null, "wait".
+ */
+export type SignalSource = 'auto' | 'trend' | 'wait'
+
+export interface SignalDecision {
+  direction: Direction | null
+  source: SignalSource
+  /** 50-95. Auto signals scale with the dollar imbalance; trend caps at 65. */
+  strength: number
+}
+
+/** Trend fallback from a candle's open vs its projected close. */
+export function trendSignal(
+  openPrice: number,
+  projectedClosePrice: number,
+): SignalDecision {
+  if (
+    !Number.isFinite(openPrice) ||
+    !Number.isFinite(projectedClosePrice) ||
+    openPrice <= 0 ||
+    projectedClosePrice === openPrice
+  ) {
+    return { direction: null, source: 'wait', strength: 50 }
+  }
+  const movePct = Math.abs(projectedClosePrice / openPrice - 1) * 100
+  return {
+    direction: projectedClosePrice > openPrice ? 'UP' : 'DOWN',
+    source: 'trend',
+    strength: Math.round(Math.min(65, 50 + movePct * 30)),
+  }
+}
+
+/**
+ * The signal for one market/timeframe candle close: minority side
+ * when Auto Mode will decide it, wait on exact equality above the
+ * threshold, otherwise the labelled trend fallback.
+ */
+export function decideSignal(input: {
+  totals: Pick<DirectionTotals, 'upUsd' | 'downUsd'>
+  thresholdUsd: number
+  autoEnabled: boolean
+  trend: SignalDecision
+}): SignalDecision {
+  const { upUsd, downUsd } = input.totals
+  if (input.autoEnabled) {
+    if (upUsd === downUsd && upUsd > input.thresholdUsd) {
+      return { direction: null, source: 'wait', strength: 50 }
+    }
+    const decision = decideAutoMode(input.totals, input.thresholdUsd)
+    if (decision !== null) {
+      const total = upUsd + downUsd
+      const imbalance = total > 0 ? Math.abs(upUsd - downUsd) / total : 0
+      return {
+        direction: decision.gapDirection,
+        source: 'auto',
+        strength: Math.round(Math.min(95, 55 + imbalance * 40)),
+      }
+    }
+  }
+  return input.trend
+}
+
+/** One published signal entry (settings/signals; no dollar totals). */
+export interface SignalEntry {
+  marketId: string
+  symbol: string
+  timeframeSeconds: number
+  direction: Direction | null
+  source: SignalSource
+  strength: number
+  /** Candle close this signal is for, epoch ms. */
+  expiryMs: number
 }
 
 /* ------------------------------------------------------------------ */
