@@ -1,0 +1,37 @@
+# CRYPTONIXX
+
+> CRYPTONIXX is a professional crypto trading platform with advanced live charts, OTC markets, Demo and Live accounts, free trading signals, and fast deposits and withdrawals.
+
+Website: https://cryptonixx.vercel.app/
+
+## Pages
+
+- [Home](https://cryptonixx.vercel.app/): CRYPTONIXX crypto trading platform overview, markets, features, and how trading works.
+- [Trade](https://cryptonixx.vercel.app/trade): Trade crypto and OTC markets online with advanced live charts, indicators, drawing tools, free signals, and Demo or Live accounts.
+- [Sign Up](https://cryptonixx.vercel.app/signup): Create a free CRYPTONIXX account and start with a Demo balance.
+- [Sign In](https://cryptonixx.vercel.app/signin): Sign in to your CRYPTONIXX account and continue trading.
+
+## Markets
+
+- USD/BDT (OTC)
+- EUR/USD (OTC)
+- NKB
+
+## Features
+
+- Advanced live candlestick charts with multiple timeframes (5s to 1d)
+- Technical indicators: MA, EMA, RSI, MACD, Bollinger Bands
+- Drawing tools and chart types (Candles, Heiken Ashi, Line, Bars)
+- Demo account with editable practice balance and Live account
+- Free auto trading signals
+- Leaderboard for live traders
+- Deposits and withdrawals via bKash, Nagad, and Binance (TRC20)
+- Affiliate program with referral links
+- Installable web app for phone and desktop
+- Support messaging inside the platform
+
+## Notes
+
+- Brand name: CRYPTONIXX (one word, capitalised).
+- Official website: https://cryptonixx.vercel.app/
+- Sitemap: https://cryptonixx.vercel.app/sitemap.xml

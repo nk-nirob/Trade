@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/prerender-seo.mjs",
     "test:deterministic": "node scripts/test-deterministic-price.ts",
     "test:local-time": "TZ=America/New_York node scripts/test-local-time.ts",
     "test:account-mode": "node_modules/.bin/tsc --ignoreConfig scripts/test-account-mode.ts --outDir /tmp/nk-trader-test-account-mode --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck && node /tmp/nk-trader-test-account-mode/scripts/test-account-mode.js",
@@ -29,7 +29,8 @@
     "test:install-pill": "node scripts/test-install-pill.ts",
     "test:guest-cleanup": "node scripts/test-guest-cleanup.ts",
     "test:app-mode-login": "node scripts/test-app-mode-login.ts",
-    "test:password-flows": "node scripts/test-password-flows.ts"
+    "test:password-flows": "node scripts/test-password-flows.ts",
+    "test:seo": "node scripts/test-seo.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
