@@ -26,7 +26,8 @@
     "test:admin-notifications": "node scripts/test-admin-notifications.ts",
     "test:uid-stability": "node scripts/test-uid-stability.ts",
     "test:push-sender": "node scripts/test-push-sender.ts",
-    "test:install-pill": "node scripts/test-install-pill.ts"
+    "test:install-pill": "node scripts/test-install-pill.ts",
+    "test:guest-cleanup": "node scripts/test-guest-cleanup.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

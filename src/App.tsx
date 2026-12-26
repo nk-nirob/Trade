@@ -107,7 +107,10 @@ function AppContent() {
   // sign-out / unmount. (Presence writes are best-effort and logged,
   // never thrown — see src/services/presence.ts.)
   useEffect(() => {
-    if (!user) return
+    // Presence/device registry are for registered accounts only:
+    // local guests have no Firebase account (NIrob, 2026-12-27),
+    // so writing presence for them would only fail.
+    if (!user || user.isAnonymous) return
     // Loaded lazily so presence/scheduler code stays out of the
     // entry bundle a low-end phone parses first.
     let cancelled = false

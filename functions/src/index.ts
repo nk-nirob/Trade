@@ -18,6 +18,7 @@
  */
 import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, Timestamp } from 'firebase-admin/firestore'
+import { getAuth } from 'firebase-admin/auth'
 import { getMessaging } from 'firebase-admin/messaging'
 import { logger } from 'firebase-functions'
 import { setGlobalOptions } from 'firebase-functions/v2'
@@ -25,6 +26,8 @@ import {
   onDocumentCreated,
   onDocumentWritten,
 } from 'firebase-functions/v2/firestore'
+import { onSchedule } from 'firebase-functions/v2/scheduler'
+import { GUEST_ORPHAN_MAX_AGE_MS, isGuestOrphan } from './guestCleanup'
 import {
   alertUrl,
   countActiveDevices,
@@ -299,5 +302,35 @@ export const onDeviceSessionWritten = onDocumentWritten(
     if (alert) {
       await notifyOnce(alert.id, alert, 6 * 60 * 60 * 1000)
     }
+  },
+)
+
+/**
+ * Guest-account orphan sweep (NIrob, 2026-12-27): guests are
+ * local-only now, so no new anonymous accounts are created.
+ * This deletes the anonymous accounts left over from before
+ * (and any future strays) once they have been inactive for
+ * 24 hours, together with their Firestore profile/state/devices.
+ * Email/password users are never touched (see guestCleanup.ts).
+ */
+export const cleanupGuestOrphans = onSchedule(
+  { schedule: 'every 24 hours', timeoutSeconds: 300 },
+  async () => {
+    const auth = getAuth()
+    const nowMs = Date.now()
+    let pageToken: string | undefined
+    let deleted = 0
+    do {
+      const page = await auth.listUsers(1000, pageToken)
+      pageToken = page.pageToken
+      for (const user of page.users) {
+        if (!isGuestOrphan(user, nowMs, GUEST_ORPHAN_MAX_AGE_MS)) continue
+        const userRef = db.collection('users').doc(user.uid)
+        await db.recursiveDelete(userRef).catch(() => {})
+        await auth.deleteUser(user.uid).catch(() => {})
+        deleted += 1
+      }
+    } while (pageToken)
+    logger.info(`cleanupGuestOrphans deleted ${deleted} anonymous guest account(s)`)
   },
 )

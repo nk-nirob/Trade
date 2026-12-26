@@ -15,30 +15,21 @@
  * `authResolved` tells the Admin page — the only place that must not
  * act on a placeholder identity — when the Firebase identity is
  * definitive: it turns true once a real Firebase user has landed, or
- * once the anonymous sign-in attempt has failed (local-guest fallback
- * confirmed). There is deliberately NO time-based backstop: marking
+ * once authStateReady confirms there is no email session (local guest). There is deliberately NO time-based backstop: marking
  * the placeholder local guest "resolved" after a few seconds made
  * the Admin gate deny a genuine admin on slow networks until the
- * real identity landed (or never, if the anonymous sign-in had
- * clobbered the restoring email session). Home/Trade never wait on it.
+ * real identity landed. Home/Trade never wait on it.
  *
- * Visitors never hit a login wall: when there is no signed-in user,
- * the context signs in anonymously with Firebase Anonymous Auth and
- * creates a guest profile (`isAnonymous: true`, $10,000 demo balance),
- * so Trade works for everyone. `isAnonymous` is exposed for the UI
- * (the demo-balance editor only shows for guests).
- *
- * Local-only guest fallback: when Anonymous Auth is not enabled in
- * the Firebase console, `signInAnonymously` throws
- * `auth/operation-not-allowed`. The context then falls back to a
- * local-only guest: a stable guest uid is generated and stored in
- * localStorage (`nk-trader:local-guest`), and the app runs on that uid
- * with `LocalStorageAccountPersistence` semantics — Trade works
- * offline with a $10,000 demo balance, but nothing syncs to Firestore
- * (no profile doc, no cross-device state) until Anonymous Auth is
- * enabled and the user reloads. `isLocalGuest` tells the UI this mode
- * is active. The fallback never throws: a failed anonymous sign-in
- * must never leave the app stuck.
+ * Visitors never hit a login wall and are LOCAL-ONLY guests
+ * (NIrob, 2026-12-27): no Firebase Anonymous Auth account is
+ * created for a visit, hard refresh or leave — the guest is a
+ * device-local identity with localStorage demo state ($10,000,
+ * balance/history persist on this device). Signing up creates a
+ * real email account; the guest demo state stays on the device.
+ * A leftover anonymous session from before this change is
+ * deleted (auth user + docs) as soon as it lands, so guest
+ * accounts no longer accumulate in the Firebase console.
+ * `isLocalGuest` tells the UI this mode is active.
  *
  * Trading-state seeding: after the profile is ensured, a fresh
  * trading account is seeded when the user has no persisted state yet
@@ -60,13 +51,13 @@ import {
 } from 'react'
 import type { User } from 'firebase/auth'
 import {
-  ensureAnonymousProfile,
+  deleteAnonymousGuestAccount,
   ensureUserProfile,
   onAuthChanged,
-  signInAnonymouslyUser,
   signOut as authSignOut,
   subscribeUserProfile,
 } from '../services/auth'
+import { authLandingAction, shouldDeleteOnLeave } from '../services/guestCleanupRules'
 import {
   ANONYMOUS_DEMO_BALANCE_USD,
   REGISTERED_STARTING_BALANCE_USD,
@@ -155,11 +146,11 @@ export interface AuthContextValue {
   profile: UserProfile | null
   /** Always false now: the app renders immediately on a local guest and never shows a loading screen. Kept so existing consumers keep compiling. */
   loading: boolean
-  /** True once the Firebase identity is definitive — a real Firebase user has landed, or the anonymous sign-in attempt failed (local-guest fallback confirmed). Never set by a timer: a slow identity must keep the Admin gate on "Checking access…", not deny the placeholder guest. The Admin page waits on this; Home/Trade never do. */
+  /** True once the Firebase identity is definitive — a registered user has landed, or no email session exists (local guest). Never set by a timer: a slow identity must keep the Admin gate on "Checking access…", not deny the placeholder guest. The Admin page waits on this; Home/Trade never do. */
   authResolved: boolean
   /** True for anonymous Firebase guests and local-only guests. */
   isAnonymous: boolean
-  /** True only when Firebase anonymous sign-in failed and the local-only guest fallback is active. */
+  /** True when the device-local guest is active (no email session). */
   isLocalGuest: boolean
   signOut: () => Promise<void>
 }
@@ -203,8 +194,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading] = useState(false)
   const [authResolved, setAuthResolved] = useState(false)
   const [isLocalGuest, setIsLocalGuest] = useState(true)
-  /** Dedupe the anonymous sign-in attempt across re-subscriptions. */
-  const anonAttemptedRef = useRef(false)
+  /** Leftover anonymous user awaiting deletion, for pagehide cleanup. */
+  const anonymousUserRef = useRef<User | null>(null)
   /** Set once the Firebase identity is definitive (markResolved is idempotent). */
   const resolvedRef = useRef(false)
 
@@ -272,7 +263,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       markResolved()
     }
 
-    /** A real Firebase user (anonymous guest or registered) landed. */
+    /** A registered Firebase user landed. */
     const handleRealUser = (nextUser: User) => {
       // 3-day inactivity rule (NIrob, 2026-12-26): a registered
       // account not entered on this device for a continuous 3 days
@@ -286,9 +277,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         recordActivity(nextUser.uid, Date.now())
       }
-      // A later sign-out fires a null callback, which re-enters the
-      // anonymous flow — so reset the dedupe flag here.
-      anonAttemptedRef.current = false
       markResolved()
       stopProfileSubscription()
       profileUidRef.current = nextUser.uid
@@ -303,9 +291,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // ensure* also backfills a missing 8-char public UID (and
           // attaches a stored referral on upgrade), so it runs for
           // existing profiles too, guests included.
-          const ensured = nextUser.isAnonymous
-            ? await ensureAnonymousProfile(nextUser)
-            : await ensureUserProfile(nextUser)
+          const ensured = await ensureUserProfile(nextUser)
           if (cancelled) return
           setProfile(ensured)
           // Seed a fresh trading account when the user has no persisted
@@ -313,9 +299,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await seedTradingAccountIfNeeded(
             nextUser.uid,
             ensured.demoBalanceUsd,
-            nextUser.isAnonymous
-              ? ANONYMOUS_DEMO_BALANCE_USD
-              : REGISTERED_STARTING_BALANCE_USD,
+            REGISTERED_STARTING_BALANCE_USD,
           )
           if (!cancelled && profileUidRef.current === nextUser.uid) {
             startProfileSubscription(nextUser.uid)
@@ -336,44 +320,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let unsubscribe: (() => void) | null = null
     try {
       unsubscribe = onAuthChanged((nextUser) => {
-        if (nextUser === null) {
-          stopProfileSubscription()
-          profileUidRef.current = null
-          // Clear any previous identity at once: until the anonymous
-          // guest lands, the session is the local guest — never the
-          // just-signed-out user (the Admin gate must not judge a
-          // stale identity).
-          setUser(makeLocalGuestUser(guestIdentity))
-          setProfile(makeLocalGuestProfile(guestIdentity))
-          setIsLocalGuest(true)
-          // No signed-in user: try Firebase Anonymous Auth so Trade
-          // works for visitors. signInAnonymouslyUser first waits
-          // for authStateReady, so a still-restoring email session
-          // is never clobbered by a guest sign-in (that race made
-          // the Admin gate deny a genuine admin until a lucky
-          // reload). The sign-in triggers a second callback with
-          // the guest user.
-          if (!anonAttemptedRef.current) {
-            anonAttemptedRef.current = true
-            void signInAnonymouslyUser()
-              .then((landed) => {
-                // Safety net: authStateReady resolved with a real
-                // email user but no second callback followed —
-                // adopt that identity now instead of sitting on the
-                // placeholder guest forever.
-                if (!cancelled && !landed.isAnonymous) {
-                  handleRealUser(landed)
-                }
-              })
-              .catch(() => {
-                // Anonymous Auth is not enabled (or unreachable): fall back
-                // to a local-only guest so Trade still works offline.
-                void activateLocalGuest()
-              })
-          }
+        const action = authLandingAction(nextUser)
+        if (action === 'registered' && nextUser) {
+          anonymousUserRef.current = null
+          handleRealUser(nextUser)
           return
         }
-        handleRealUser(nextUser)
+        // Local guest (no session) or leftover anonymous session:
+        // the session is the device-local guest — never a stale
+        // identity, and NO new anonymous Firebase account is
+        // created on visit / hard refresh / leave (NIrob,
+        // 2026-12-27). authStateChanged's first callback is
+        // definitive (persisted session restored first), so the
+        // Admin gate can judge this guest immediately.
+        stopProfileSubscription()
+        profileUidRef.current = null
+        setUser(makeLocalGuestUser(guestIdentity))
+        setProfile(makeLocalGuestProfile(guestIdentity))
+        setIsLocalGuest(true)
+        markResolved()
+        if (action === 'delete-anonymous' && nextUser) {
+          // Delete the leftover guest account + its docs so it
+          // does not stay in the Firebase console. Registered
+          // users never reach this branch.
+          anonymousUserRef.current = nextUser
+          void deleteAnonymousGuestAccount(nextUser).finally(() => {
+            if (anonymousUserRef.current === nextUser) anonymousUserRef.current = null
+          })
+        }
       })
     } catch {
       // Firebase itself failed to initialise: stay on the init guest
@@ -394,6 +368,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       stopProfileSubscription()
       unsubscribe?.()
     }
+  }, [])
+
+  // Leaving/hard-refreshing must not leave a guest account
+  // behind (NIrob, 2026-12-27): guests are local-only so there
+  // is normally nothing to delete; if a leftover anonymous
+  // session is still being cleaned up, best-effort delete it on
+  // pagehide too. Registered users are never deleted on leave.
+  useEffect(() => {
+    const onPageHide = () => {
+      const anon = anonymousUserRef.current
+      if (anon && shouldDeleteOnLeave(anon)) {
+        void deleteAnonymousGuestAccount(anon)
+      }
+    }
+    window.addEventListener('pagehide', onPageHide)
+    return () => window.removeEventListener('pagehide', onPageHide)
   }, [])
 
   // Keep the 3-day inactivity clock honest while a registered

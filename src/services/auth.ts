@@ -32,15 +32,18 @@ import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   linkWithCredential,
+  deleteUser,
   onAuthStateChanged,
-  signInAnonymously,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
   updateProfile,
   type User,
 } from 'firebase/auth'
 import {
+  collection,
+  deleteDoc,
   doc,
+  getDocs,
   getDoc,
   getDocFromServer,
   onSnapshot,
@@ -413,19 +416,6 @@ async function legacyEnsureUserProfile(user: User): Promise<UserProfile> {
   return profile
 }
 
-/**
- * Create the Firestore profile for an ANONYMOUS guest — inside a
- * transaction, only when `users/{uid}` does not exist yet. Guests get
- * the $10,000 demo balance, the `user` role, `isAnonymous: true`,
- * displayName 'Guest' and an empty email. Safe to call on every
- * auth-state change: existing profiles are left untouched except a
- * missing public UID backfill (the guest UID is stable — the same
- * uid survives the later upgrade to a registered account).
- */
-export async function ensureAnonymousProfile(user: User): Promise<UserProfile> {
-  return ensureProfile(user, true)
-}
-
 /** Legacy anonymous-profile ensure (pre-UID shape) — rules fallback. */
 async function legacyEnsureAnonymousProfile(user: User): Promise<UserProfile> {
   const { db } = getFirebase()
@@ -450,26 +440,40 @@ async function legacyEnsureAnonymousProfile(user: User): Promise<UserProfile> {
 }
 
 /**
- * Sign in anonymously (Firebase Anonymous Auth) and return the guest
- * user. The caller (AuthContext) ensures the guest profile. Throws
- * `auth/operation-not-allowed` when Anonymous sign-in is not enabled
- * in the Firebase console — the AuthContext then falls back to a
- * local-only guest mode.
+ * Delete a leftover Firebase ANONYMOUS guest account (NIrob,
+ * 2026-12-27): its Firestore profile + trading state + device
+ * docs first (best-effort; rules allow an anonymous owner to
+ * delete only their own guest docs), then the Auth user itself.
+ * Registered users are NEVER deleted here. Guests are local-only
+ * now (see AuthContext), so this only cleans sessions created
+ * before that change. Returns true when the auth user is gone.
  */
-export async function signInAnonymouslyUser(): Promise<User> {
-  const { auth } = getFirebase()
-  // NEVER race a restoring persisted session: on reload the first
-  // auth callback can report null before the saved email session has
-  // been restored from IndexedDB. Signing in anonymously at that
-  // moment clobbers the email session with a guest session — the
-  // Admin gate then judges the guest uid and denies a genuine admin
-  // until a lucky reload restores the email user first. Wait until
-  // the initial auth state is definitive, and only go anonymous if
-  // there is still nobody signed in.
-  await auth.authStateReady()
-  if (auth.currentUser) return auth.currentUser
-  const cred = await signInAnonymously(auth)
-  return cred.user
+export async function deleteAnonymousGuestAccount(user: User): Promise<boolean> {
+  if (!user.isAnonymous) return false
+  const { db } = getFirebase()
+  const deletions: Promise<unknown>[] = [
+    deleteDoc(doc(db, PROFILE_COLLECTION, user.uid)).catch(() => {}),
+    deleteDoc(doc(db, PROFILE_COLLECTION, user.uid, 'demoAccount', 'state')).catch(() => {}),
+  ]
+  try {
+    const devices = await getDocs(collection(db, PROFILE_COLLECTION, user.uid, 'devices'))
+    for (const d of devices.docs) deletions.push(deleteDoc(d.ref).catch(() => {}))
+  } catch {
+    // No device docs / rules not published yet: auth delete still runs.
+  }
+  await Promise.allSettled(deletions)
+  try {
+    await deleteUser(user)
+    return true
+  } catch {
+    // Recent-login requirement etc.: sign out so the orphan is at
+    // least not reused; the scheduled cleanup function removes it.
+    try {
+      const { auth } = getFirebase()
+      await firebaseSignOut(auth)
+    } catch { /* already gone */ }
+    return false
+  }
 }
 
 /** Register a fresh email/password account and create its profile ($10,000 demo). */

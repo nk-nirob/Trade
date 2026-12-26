@@ -98,6 +98,15 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    // Leftover anonymous guest cleaning up after itself (NIrob,
+    // 2026-12-27): guests are local-only now, so an anonymous
+    // owner may delete ONLY its own guest profile/state. A
+    // registered owner can never delete their account docs.
+    function isAnonymousOwner(uid) {
+      return isOwner(uid)
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
     // True when the caller is an admin. `get()` on a missing profile
     // errors, which denies the request — a caller with no profile is
     // never an admin.
@@ -874,7 +883,8 @@ service cloud.firestore {
         && ((isOwner(uid) && (validOwnerProfileUpdate(uid)
           || validGuestUpgradeUpdate(uid) || validAffiliateClaimCredit(uid)))
         || (isAdmin() && (validAdminRealBalanceUpdate() || validAdminBanUpdate())));
-      allow delete: if false;
+      allow delete: if isAnonymousOwner(uid)
+        && resource.data.get('isAnonymous', false) == true;
 
       // Live demo trading state (balance, open positions, history,
       // active market tabs). Owners have full access; admins may read
@@ -884,7 +894,7 @@ service cloud.firestore {
         allow read: if isOwner(uid) || isAdmin();
         allow update: if isOwner(uid) || (isAdmin() && validAdminBalanceUpdate());
         allow create: if isOwner(uid) || (isAdmin() && validAdminBalanceCreate(uid));
-        allow delete: if false;
+        allow delete: if isAnonymousOwner(uid);
       }
 
       // Device sessions: owner registers/heartbeats own devices;
@@ -928,12 +938,12 @@ service cloud.firestore {
     // Any signed-in user may read market state; only admins may write
     // it. The scheduler claim exception applies to events only.
     match /markets/nkb {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
     }
 
     match /markets/nkb/state {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
     }
 
@@ -944,7 +954,7 @@ service cloud.firestore {
     // only admins create (scheduled / GAP / Auto) or delete; updates
     // are admin-cancel or the scheduler claim/execute transitions.
     match /markets/{marketId}/events/{eventId} {
-      allow read: if isSignedIn()
+      allow read: if true
         && marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$');
       allow create: if isAdmin()
         && marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
@@ -967,7 +977,7 @@ service cloud.firestore {
     }
 
     match /markets/config {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
     }
 
@@ -979,7 +989,7 @@ service cloud.firestore {
     // chart subscribes to it); only admins may write it. The Trade
     // chart falls back to built-in defaults when no document exists.
     match /settings/indicators {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin();
     }
 
@@ -1001,7 +1011,7 @@ service cloud.firestore {
     // Settings section). Any signed-in user may read them (the
     // deposit screen renders methods from here); only admins write.
     match /settings/payments {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin() && validPaymentSettings();
     }
 
@@ -1010,7 +1020,7 @@ service cloud.firestore {
     // `src/services/notifications.ts`). Any signed-in user may read
     // them; only admins may write them.
     match /settings/notifications {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin() && validNotificationSettings();
     }
 
@@ -1080,7 +1090,7 @@ service cloud.firestore {
     // section). Signed-in read (Trade picker, price provider,
     // scheduler); only admins write.
     match /settings/markets {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin() && validMarketSettings();
     }
 
@@ -1130,7 +1140,7 @@ service cloud.firestore {
     }
 
     match /chartUploads/{marketId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow create, update: if isAdmin() && validChartUpload(marketId);
       allow delete: if isAdmin();
     }
@@ -1151,7 +1161,7 @@ service cloud.firestore {
     }
 
     match /settings/signals {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isAdmin() && validSignals();
     }
 

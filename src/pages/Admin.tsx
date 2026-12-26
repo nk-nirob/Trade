@@ -293,10 +293,9 @@ export default function Admin({
     if (!uid || uid.startsWith('local-guest-') || isAnonymousUser) {
       // No email account signed in (local guest, Firebase anonymous
       // guest, or signed out): denied promptly, per NIrob's rule.
-      // authResolved + the authStateReady guard in
-      // signInAnonymouslyUser mean an anonymous identity here is
-      // definitive — a still-restoring email session can no longer
-      // be clobbered by, or mistaken for, a guest.
+      // Guests are local-only (no anonymous Firebase account is
+      // created), and authResolved waits for the definitive
+      // auth state, so a guest here is definitive.
       dispatchGate({ type: 'guest-definitive' })
       return
     }
