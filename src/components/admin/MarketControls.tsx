@@ -513,7 +513,7 @@ export default function MarketControls({
                   Exactly equal UP/DOWN totals: one side is refunded, the
                   other loses. The
                   deciding gap % is the margin beyond those entries (one candle
-                  can be pushed at most 3% tall). Confirming UP or DOWN in the last 20 seconds
+                  can be pushed at most 1% tall). Confirming UP or DOWN in the last 20 seconds
                   always wins over Auto.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">

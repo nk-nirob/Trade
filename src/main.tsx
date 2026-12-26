@@ -3,6 +3,11 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { startServerClockSync } from './services/serverClock'
+import { captureInstallPromptEarly } from './services/installApp'
+
+// Adopt Chrome's install offer immediately (also captured inline in
+// index.html), so Install/download starts the install dialog.
+captureInstallPromptEarly()
 
 // Measure the device clock against the server immediately, so phone,
 // tablet and desktop agree on "now" (and therefore on the live

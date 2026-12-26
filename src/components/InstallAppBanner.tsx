@@ -4,13 +4,10 @@ import {
   INSTALL_BANNER_DISMISS_KEY,
   isInstalledAppDisplay,
   isIosDevice,
+  promptInstall,
   shouldShowInstallBanner,
+  subscribeInstallPrompt,
 } from '../services/installApp'
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>
-  userChoice?: Promise<{ outcome: 'accepted' | 'dismissed' }>
-}
 
 /**
  * User-panel Install app banner (NIrob, 2026-12-26): like the Admin
@@ -26,8 +23,8 @@ export default function InstallAppBanner({
 }: {
   isRegistered: boolean
 }) {
-  const [installPrompt, setInstallPrompt] =
-    useState<BeforeInstallPromptEvent | null>(null)
+  const [installPrompt, setInstallPrompt] = useState(false)
+  const [showGuidance, setShowGuidance] = useState(false)
   const [installed, setInstalled] = useState(isInstalledAppDisplay)
   const [sessionDismissed, setSessionDismissed] = useState<boolean>(() => {
     try {
@@ -38,15 +35,11 @@ export default function InstallAppBanner({
   })
 
   useEffect(() => {
-    const onBeforeInstall = (event: Event) => {
-      event.preventDefault()
-      setInstallPrompt(event as BeforeInstallPromptEvent)
-    }
+    const unsubscribe = subscribeInstallPrompt(setInstallPrompt)
     const onInstalled = () => setInstalled(true)
-    window.addEventListener('beforeinstallprompt', onBeforeInstall)
     window.addEventListener('appinstalled', onInstalled)
     return () => {
-      window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+      unsubscribe()
       window.removeEventListener('appinstalled', onInstalled)
     }
   }, [])
@@ -85,23 +78,24 @@ export default function InstallAppBanner({
             notifications, right from your home screen.
             {isIosDevice()
               ? ' On iPhone: tap Share, then Add to Home Screen.'
-              : installPrompt
-                ? ''
-                : ' If no install button appears, use the browser menu: Install app / Add to Home screen.'}
+              : showGuidance && !installPrompt
+                ? ' If Chrome does not start the install, use the browser menu: Install app / Add to Home screen.'
+                : ''}
           </p>
           <div className="mt-2.5 flex flex-wrap gap-2">
-            {installPrompt && (
-              <button
-                type="button"
-                onClick={() => {
-                  void installPrompt.prompt()
-                  setInstallPrompt(null)
-                }}
-                className="rounded-xl bg-accent px-4 py-2 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
-              >
-                Install app
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                // Pressing download starts Chrome's install dialog
+                // immediately when Chrome has offered it.
+                void promptInstall().then((outcome) => {
+                  if (outcome === 'unavailable') setShowGuidance(true)
+                })
+              }}
+              className="rounded-xl bg-accent px-4 py-2 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+            >
+              Install app
+            </button>
             <button
               type="button"
               onClick={dismiss}

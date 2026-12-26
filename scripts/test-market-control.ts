@@ -329,7 +329,7 @@ function ev(partial: Partial<MarketEvent> & { id: string }): MarketEvent {
   }
 }
 const events = [ev({ id: 'g1' })]
-check('gap multiplier 1.02 after executeAt', approx(computeEventMultiplier(events, T + 30_000), 1.02))
+check('gap multiplier capped at 1.01 after executeAt (1% height limit)', approx(computeEventMultiplier(events, T + 30_000), 1.01))
 check('no multiplier before executeAt', computeEventMultiplier(events, T + 29_999) === 1)
 check(
   'pending event never moves price',
@@ -355,16 +355,17 @@ check(
 )
 const priceBefore = adjustedPriceAtMs('GBP/USD', 1.2725, events, T + 29_000)
 const priceAfter = adjustedPriceAtMs('GBP/USD', 1.2725, events, T + 31_000)
-check('gap jumps price up ~2%', priceAfter > priceBefore * 1.015, `${priceBefore} -> ${priceAfter}`)
+check('gap jumps price up ~1% (height limit)', priceAfter > priceBefore * 1.005 && priceAfter < priceBefore * 1.015, `${priceBefore} -> ${priceAfter}`)
 
 console.log('running-candle direction + hold')
-// Open 100, price 99 (red). UP candle with 0.1% margin -> target 100.10.
-const upMove = candleDirectionMove('UP', 100, 99, 0.1)
-check('UP candle crosses open by margin', upMove !== null && approx(upMove.targetPrice, 100.1) && approx(99 * (1 + upMove.magnitudePct / 100), 100.1), JSON.stringify(upMove))
+// Open 100, price 99.5 (red). UP candle with 0.1% margin -> target 100.10
+// (within the 1% height limit).
+const upMove = candleDirectionMove('UP', 100, 99.5, 0.1)
+check('UP candle crosses open by margin', upMove !== null && approx(upMove.targetPrice, 100.1) && approx(99.5 * (1 + upMove.magnitudePct / 100), 100.1), JSON.stringify(upMove))
 check('UP candle not already beyond', upMove?.alreadyBeyondMargin === false)
-// Open 100, price 101 (green). DOWN candle 0.1% -> target 99.90.
-const downMove = candleDirectionMove('DOWN', 100, 101, 0.1)
-check('DOWN candle crosses open by margin', downMove !== null && approx(downMove.targetPrice, 99.9) && approx(101 * (1 - downMove.magnitudePct / 100), 99.9), JSON.stringify(downMove))
+// Open 100, price 100.5 (green). DOWN candle 0.1% -> target 99.90.
+const downMove = candleDirectionMove('DOWN', 100, 100.5, 0.1)
+check('DOWN candle crosses open by margin', downMove !== null && approx(downMove.targetPrice, 99.9) && approx(100.5 * (1 - downMove.magnitudePct / 100), 99.9), JSON.stringify(downMove))
 // Already beyond margin: the tap still visibly moves in the chosen
 // direction by the full margin (NIrob: tap UP -> candle moves UP).
 const armed = candleDirectionMove('UP', 100, 100.5, 0.1)
@@ -393,10 +394,10 @@ check('hold DOWN corrects drift up', decideCandleHold('DOWN', 100, 100.05, 0.1) 
 check('bad inputs -> null', candleDirectionMove('UP', 0, 99, 0.1) === null && candleDirectionMove('UP', 100, 99, 0) === null)
 
 // Candle-height limit (NIrob, 2026-12-26): one candle
-// pushed at most 3% tall — never a giant candle, even via
+// pushed at most 1% tall (reference-pic height) — never a giant candle, even via
 // chained events. Normal confirm (price near open) still crosses;
 // extreme distance is shortened by the cap (cap wins, disclosed).
-check('candle height limit is 3%', MAX_ADMIN_CANDLE_MOVE_PCT === 3 && CANDLE_HEIGHT_LIMIT_PCT === 3)
+check('candle height limit is 1% (reference pic, auto + admin)', MAX_ADMIN_CANDLE_MOVE_PCT === 1 && CANDLE_HEIGHT_LIMIT_PCT === 1)
 for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
   const far = candleDirectionMove(direction, 100, current, CONFIRM_MARGIN_PCT)
   const compounded = (far?.magnitudesPct ?? []).reduce(
@@ -404,7 +405,7 @@ for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
     current,
   )
   check(
-    `confirm ${direction} from ${current} (open 100) capped at 3% total, no giant candle`,
+    `confirm ${direction} from ${current} (open 100) capped at 1% total, no giant candle`,
     far !== null &&
       far.capped === true &&
       Math.abs(compounded / current - 1) <= MAX_ADMIN_CANDLE_MOVE_PCT / 100 + 1e-12 &&
@@ -413,9 +414,9 @@ for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
   )
 }
 const farHold = decideCandleHold('UP', 100, 60, CONFIRM_MARGIN_PCT)
-check('hold correction also capped at 3% total from far below',
+check('hold correction also capped at 1% total from far below',
   farHold !== null && farHold.capped === true &&
-  farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60) <= 60 * 1.03 + 1e-9,
+  farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60) <= 60 * 1.01 + 1e-9,
   JSON.stringify(farHold))
 // Normal conditions: price near the open, confirm still closes the
 // chosen colour within the cap, both directions.
@@ -425,48 +426,48 @@ for (const [direction, current] of [['UP', 99.8], ['DOWN', 100.2]] as const) {
     `normal confirm ${direction} from ${current} crosses open within cap`,
     near !== null && near.capped === false &&
       (direction === 'UP' ? near.targetPrice > 100 : near.targetPrice < 100) &&
-      Math.abs(near.targetPrice / current - 1) <= 0.03 + 1e-12,
+      Math.abs(near.targetPrice / current - 1) <= 0.01 + 1e-12,
     JSON.stringify(near),
   )
 }
 // GAP clamp + chained-magnitude defence in depth.
-check('gap tap clamped to 3% maximum',
-  clampAdminGapPct(15) === 3 && clampAdminGapPct(0.5) === 0.5 && clampAdminGapPct(0) === 0)
-check('chained magnitudes trimmed to 3% compounded total',
+check('gap tap clamped to 1% maximum',
+  clampAdminGapPct(15) === 1 && clampAdminGapPct(0.5) === 0.5 && clampAdminGapPct(0) === 0)
+check('chained magnitudes trimmed to 1% compounded total',
   approx(
     capAdminMagnitudes('UP', [15, 15, 15]).reduce((f, pct) => f * (1 + pct / 100), 1),
-    1.03, 1e-12) &&
+    1.01, 1e-12) &&
   approx(
     capAdminMagnitudes('DOWN', [15, 15]).reduce((f, pct) => f * (1 - pct / 100), 1),
-    0.97, 1e-12))
+    0.99, 1e-12))
 
 // Engine height cap (NIrob, 2026-12-26: "big candle remove option
 // lagbe na, tumi remove dew"): an already-happened oversized event
-// renders within the 3% limit on every device, no removal tap.
+// renders within the 1% limit on every device, no removal tap.
 {
   const spike = [
     ev({ id: 'spike', direction: 'UP', magnitudePct: 15, executeAtMs: T + 30_000, createdAtMs: T + 30_000 }),
     ev({ id: 'spike-chain', direction: 'UP', magnitudePct: 15, executeAtMs: T + 30_000, createdAtMs: T + 30_000 }),
   ]
-  check('oversized same-instant chain applies at most +3% in engine',
-    approx(computeEventMultiplier(spike, T + 30_000), 1.03, 1e-12),
+  check('oversized same-instant chain applies at most +1% in engine',
+    approx(computeEventMultiplier(spike, T + 30_000), 1.01, 1e-12),
     String(computeEventMultiplier(spike, T + 30_000)))
   const spikeCandle = adjustedClosedCandle('NKB', 100, spike, T / 1000, 60)
-  check('oversized historical candle renders within ~3% height',
-    (spikeCandle.high - spikeCandle.low) / spikeCandle.open <= 0.035 &&
-      spikeCandle.close / spikeCandle.open <= 1.035,
+  check('oversized historical candle renders within ~1% height',
+    (spikeCandle.high - spikeCandle.low) / spikeCandle.open <= 0.015 &&
+      spikeCandle.close / spikeCandle.open <= 1.015,
     JSON.stringify(spikeCandle))
   const downSpike = [
     ev({ id: 'down-spike', direction: 'DOWN', magnitudePct: 15, executeAtMs: T + 30_000, createdAtMs: T + 30_000 }),
   ]
-  check('oversized DOWN event applies at most -3% in engine',
-    approx(computeEventMultiplier(downSpike, T + 30_000), 0.97, 1e-12))
+  check('oversized DOWN event applies at most -1% in engine',
+    approx(computeEventMultiplier(downSpike, T + 30_000), 0.99, 1e-12))
   // Repeated push state: at the limit, further same-direction push
   // is blocked ("Candle height limit crossed"); opposite is fine.
   const atLimit = [
-    ev({ id: 'push-3', direction: 'UP', magnitudePct: 3, executeAtMs: T + 10_000, createdAtMs: T + 10_000 }),
+    ev({ id: 'push-1', direction: 'UP', magnitudePct: 1, executeAtMs: T + 10_000, createdAtMs: T + 10_000 }),
   ]
-  check('height limit crossed after 3% push in one candle',
+  check('height limit crossed after 1% push in one candle',
     candleHeightLimitState(atLimit, T, T + 60_000, T + 20_000, 'UP').limitCrossed === true &&
       candleHeightLimitState(atLimit, T, T + 60_000, T + 20_000, 'DOWN').limitCrossed === false)
   check('height limit not crossed before any push',
@@ -480,9 +481,9 @@ check('chained magnitudes trimmed to 3% compounded total',
       direction: 'UP', magnitudePct: 15,
       executeAtMs: T + 40_000, createdAtMs: T + 40_000, candleCloseMs: T + 60_000,
     }))
-  check('oversized confirm chain applies at most +3% for that candle',
-    confirmRampFactorAt(confirmSpike, T + 59_999) <= 1.03 + 1e-12 &&
-      confirmRampFactorAt(confirmSpike, T + 59_999) > 1.02,
+  check('oversized confirm chain applies at most +1% for that candle',
+    confirmRampFactorAt(confirmSpike, T + 59_999) <= 1.01 + 1e-12 &&
+      confirmRampFactorAt(confirmSpike, T + 59_999) > 1.005,
     String(confirmRampFactorAt(confirmSpike, T + 59_999)))
   // Oversized auto segments for one close cap per close.
   const autoSpike = [0, 1].map((i) =>
@@ -491,9 +492,9 @@ check('chained magnitudes trimmed to 3% compounded total',
       direction: 'UP', magnitudePct: 15, source: 'auto',
       executeAtMs: T + 41_000, createdAtMs: T + 41_000, candleCloseMs: T + 60_000,
     }))
-  check('oversized auto segments apply at most +3% for that candle',
-    autoRampFactorAt(autoSpike, T + 59_999) <= 1.03 + 1e-12 &&
-      autoRampFactorAt(autoSpike, T + 59_999) > 1.02,
+  check('oversized auto segments apply at most +1% for that candle',
+    autoRampFactorAt(autoSpike, T + 59_999) <= 1.01 + 1e-12 &&
+      autoRampFactorAt(autoSpike, T + 59_999) > 1.005,
     String(autoRampFactorAt(autoSpike, T + 59_999)))
 }
 // Directive id round-trip + latest-wins + expiry.
@@ -1092,12 +1093,12 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
     alreadyMove !== null && approx(alreadyMove.magnitudePct, 0.2, 1e-9) &&
     alreadyMove.crossesMajorityEntries)
 
-  // Cap: entries farther than the 3% height limit cannot be fully crossed — flagged.
+  // Cap: entries farther than the 1% height limit cannot be fully crossed — flagged.
   const cappedMove = sizeAutoGapMove({
     gapDirection: 'UP', majorityEntryExtreme: 130, currentPrice: 100, gapPct: 0.2,
   })
-  check('cap: magnitude capped at 3 and crossing flagged false',
-    cappedMove !== null && cappedMove.magnitudePct === 3 && cappedMove.capped &&
+  check('cap: magnitude capped at 1 and crossing flagged false',
+    cappedMove !== null && cappedMove.magnitudePct === 1 && cappedMove.capped &&
     !cappedMove.crossesMajorityEntries, JSON.stringify(cappedMove))
 
   // No gap without tap/auto: at/below threshold decides nothing.
@@ -1189,14 +1190,14 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   check('reverse: active drift is DOWN',
     activeDrift(reversed, T + 25_000)?.direction === 'DOWN')
 
-  // Cap: total drift per segment never exceeds the 3%
-  // candle-height limit (300 seconds at the fixed slow rate),
+  // Cap: total drift per segment never exceeds the 1%
+  // candle-height limit (100 seconds at the fixed slow rate),
   // even for a legacy 15% magnitude event.
   const cappedDrift = [driftUp(T, 15, 1)]
-  check('cap: drift rests at +3% total, never beyond (no giant candle)',
-    approx(driftFactorAt(cappedDrift, T + 300_000), 1.03) &&
-    approx(driftFactorAt(cappedDrift, T + 3_000_000), 1.03) &&
-    MAX_DRIFT_TOTAL_PCT === 3)
+  check('cap: drift rests at +1% total, never beyond (no giant candle)',
+    approx(driftFactorAt(cappedDrift, T + 300_000), 1.01) &&
+    approx(driftFactorAt(cappedDrift, T + 3_000_000), 1.01) &&
+    MAX_DRIFT_TOTAL_PCT === 1)
   check('cap: active drift reports capped',
     activeDrift(cappedDrift, T + 310_000)?.capped === true)
 
@@ -1400,8 +1401,8 @@ console.log('slow confirm ramp')
     direction: 'UP', magnitudePct: 2,
     executeAtMs: pressMs, createdAtMs: pressMs, candleCloseMs: close,
   })]
-  check('legacy directive still instant (factor 1.02 at press)',
-    approx(computeEventMultiplier(legacy, pressMs), 1.02, 1e-12))
+  check('legacy directive still instant, capped at height limit (factor 1.01 at press)',
+    approx(computeEventMultiplier(legacy, pressMs), 1.01, 1e-12))
 }
 
 // Smooth chart display (Quotex-like): interpolation glides between

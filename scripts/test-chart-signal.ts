@@ -195,8 +195,8 @@ const gapEvent: MarketEvent = {
   createdAtMs: START,
 } as MarketEvent
 check(
-  'admin event multiplies on top of uploaded series (3% height cap)',
-  near(adjustedPriceAtMs('NKB', 100, [gapEvent], START), 103),
+  'admin event multiplies on top of uploaded series (1% height cap)',
+  near(adjustedPriceAtMs('NKB', 100, [gapEvent], START), 101),
 )
 
 setUploadedCharts([{ ...chart, enabled: false }])

@@ -13,6 +13,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>NS Trader — Crypto Trading Platform</title>
     <meta name="description" content="NS Trader — a professional cryptocurrency and OTC trading platform with advanced charts, Demo and Live accounts, and secure deposits." />
+    <script>
+      // Capture Chrome's install offer the moment it fires, before
+      // any app code loads: pressing Install/download later must
+      // start Chrome's install dialog immediately, not show
+      // "use the browser menu" guidance (NIrob, 2026-12-26).
+      window.addEventListener('beforeinstallprompt', function (event) {
+        event.preventDefault()
+        window.__nsTraderInstallPrompt = event
+        window.dispatchEvent(new Event('ns-trader-install-ready'))
+      })
+      window.addEventListener('appinstalled', function () {
+        window.__nsTraderInstallPrompt = null
+      })
+    </script>
   </head>
   <body>
     <div id="root"></div>

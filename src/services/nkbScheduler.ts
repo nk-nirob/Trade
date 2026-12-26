@@ -505,7 +505,7 @@ function sweepAutoMode(): void {
           ? markerNow !== result.refundDirection
           : markerNow !== null
       // Height limit: if this candle's auto move already applied
-      // the full 3%, more segments cannot enlarge it (engine caps
+      // the full 1%, more segments cannot enlarge it (engine caps
       // per close) — do not spam corrections trying to cross
       // entries farther than the limit allows.
       const autoFactor = autoRampFactorAt(events, candleCloseMs - 1)
@@ -544,7 +544,7 @@ function sweepAutoMode(): void {
 
 /**
  * Write one running-candle hold correction (deterministic id).
- * The correction total is capped at the 3% Admin
+ * The correction total is capped at the 1% Admin
  * candle-size limit (see decideCandleHold), so it can never
  * create a giant candle.
  */

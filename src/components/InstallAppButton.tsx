@@ -3,13 +3,10 @@ import { Download, X } from 'lucide-react'
 import {
   isInstalledAppDisplay,
   isIosDevice,
+  promptInstall,
   shouldShowInstallButton,
+  subscribeInstallPrompt,
 } from '../services/installApp'
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>
-  userChoice?: Promise<{ outcome: 'accepted' | 'dismissed' }>
-}
 
 /**
  * Install option beside the notification bell (NIrob, 2026-12-26):
@@ -24,22 +21,17 @@ export default function InstallAppButton({
 }: {
   className?: string
 }) {
-  const [installPrompt, setInstallPrompt] =
-    useState<BeforeInstallPromptEvent | null>(null)
+  const [installPrompt, setInstallPrompt] = useState(false)
   const [installed, setInstalled] = useState(isInstalledAppDisplay)
   const [showGuidance, setShowGuidance] = useState(false)
   const wrapRef = useRef<HTMLSpanElement>(null)
 
   useEffect(() => {
-    const onBeforeInstall = (event: Event) => {
-      event.preventDefault()
-      setInstallPrompt(event as BeforeInstallPromptEvent)
-    }
+    const unsubscribe = subscribeInstallPrompt(setInstallPrompt)
     const onInstalled = () => setInstalled(true)
-    window.addEventListener('beforeinstallprompt', onBeforeInstall)
     window.addEventListener('appinstalled', onInstalled)
     return () => {
-      window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+      unsubscribe()
       window.removeEventListener('appinstalled', onInstalled)
     }
   }, [])
@@ -66,8 +58,8 @@ export default function InstallAppButton({
         className={className}
         onClick={() => {
           if (installPrompt) {
-            void installPrompt.prompt()
-            setInstallPrompt(null)
+            // Pressing download starts Chrome's install dialog now.
+            void promptInstall()
           } else {
             setShowGuidance((v) => !v)
           }

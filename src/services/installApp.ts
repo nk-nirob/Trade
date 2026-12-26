@@ -48,3 +48,106 @@ export function isIosDevice(): boolean {
     /iphone|ipad|ipod/i.test(navigator.userAgent)
   )
 }
+
+/**
+ * Early install-prompt capture (NIrob, 2026-12-26: "download e chap
+ * dile auto Chrome e download howa start hobe"). Chrome fires
+ * `beforeinstallprompt` once, early; the banner/button/Admin chunk
+ * mount late (lazy pages), so their own listeners missed it and
+ * only the "use the browser menu" guidance showed. An inline script
+ * in index.html now captures the event the moment Chrome offers it
+ * (window.__nsTraderInstallPrompt) and this module adopts + shares
+ * it, so pressing Install/download calls prompt() and Chrome's
+ * install dialog starts immediately. Guidance remains only when
+ * Chrome truly has not offered a prompt (iOS, already installed,
+ * or installability/engagement criteria not yet met).
+ */
+export interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>
+  userChoice?: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
+
+type InstallPromptListener = (available: boolean) => void
+
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null
+let captureInstalled = false
+const installPromptListeners = new Set<InstallPromptListener>()
+
+function notifyInstallPromptListeners(): void {
+  const available = deferredInstallPrompt !== null
+  for (const listener of installPromptListeners) listener(available)
+}
+
+function adoptStoredInstallPrompt(): void {
+  if (typeof window === 'undefined') return
+  const stored = (
+    window as unknown as {
+      __nsTraderInstallPrompt?: BeforeInstallPromptEvent | null
+    }
+  ).__nsTraderInstallPrompt
+  if (stored && deferredInstallPrompt === null) {
+    deferredInstallPrompt = stored
+  }
+}
+
+/** Start listening for Chrome's install offer (call once, early). */
+export function captureInstallPromptEarly(): void {
+  if (typeof window === 'undefined' || captureInstalled) return
+  captureInstalled = true
+  adoptStoredInstallPrompt()
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault()
+    deferredInstallPrompt = event as BeforeInstallPromptEvent
+    notifyInstallPromptListeners()
+  })
+  window.addEventListener('ns-trader-install-ready', () => {
+    adoptStoredInstallPrompt()
+    notifyInstallPromptListeners()
+  })
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null
+    notifyInstallPromptListeners()
+  })
+}
+
+/** True when Chrome has offered an install prompt we can fire. */
+export function hasInstallPrompt(): boolean {
+  adoptStoredInstallPrompt()
+  return deferredInstallPrompt !== null
+}
+
+/** Subscribe to install-prompt availability; returns unsubscribe. */
+export function subscribeInstallPrompt(
+  listener: InstallPromptListener,
+): () => void {
+  captureInstallPromptEarly()
+  installPromptListeners.add(listener)
+  listener(hasInstallPrompt())
+  return () => {
+    installPromptListeners.delete(listener)
+  }
+}
+
+/**
+ * Fire Chrome's install dialog now. Returns 'accepted'/'dismissed'
+ * when the dialog showed, or 'unavailable' when Chrome has not
+ * offered a prompt (caller then shows guidance).
+ */
+export async function promptInstall(): Promise<
+  'accepted' | 'dismissed' | 'unavailable'
+> {
+  captureInstallPromptEarly()
+  adoptStoredInstallPrompt()
+  const promptEvent = deferredInstallPrompt
+  if (!promptEvent) return 'unavailable'
+  // A prompt event can be used only once.
+  deferredInstallPrompt = null
+  notifyInstallPromptListeners()
+  try {
+    await promptEvent.prompt()
+    const choice = await promptEvent.userChoice
+    return choice?.outcome ?? 'accepted'
+  } catch {
+    return 'unavailable'
+  }
+}

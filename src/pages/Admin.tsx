@@ -87,6 +87,7 @@ import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
+import { promptInstall, subscribeInstallPrompt } from '../services/installApp'
 import SupportMessagesControls from '../components/admin/SupportMessagesControls'
 import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
 import RepeatedTradeAlerts from '../components/admin/RepeatedTradeAlerts'
@@ -498,9 +499,8 @@ export default function Admin({
   // notifications; web not working offline is fine). Capture the
   // browser install prompt; installed (standalone) app gets the
   // same permission flow, ready for push delivery.
-  const [installPrompt, setInstallPrompt] = useState<{
-    prompt: () => Promise<void>
-  } | null>(null)
+  const [installPrompt, setInstallPrompt] = useState(false)
+  const [installGuidance, setInstallGuidance] = useState(false)
   const [installDismissed, setInstallDismissed] = useState(false)
   const isInstalledApp =
     typeof window !== 'undefined' &&
@@ -509,15 +509,7 @@ export default function Admin({
   const isIosDevice =
     typeof navigator !== 'undefined' &&
     /iphone|ipad|ipod/i.test(navigator.userAgent)
-  useEffect(() => {
-    const onBeforeInstall = (event: Event) => {
-      event.preventDefault()
-      setInstallPrompt(event as unknown as { prompt: () => Promise<void> })
-    }
-    window.addEventListener('beforeinstallprompt', onBeforeInstall)
-    return () =>
-      window.removeEventListener('beforeinstallprompt', onBeforeInstall)
-  }, [])
+  useEffect(() => subscribeInstallPrompt(setInstallPrompt), [])
   const permissionRef = useRef<AdminNotificationPermission>('default')
   const notifiedRef = useRef<Set<string>>(new Set())
   const baselineRef = useRef<Set<string>>(new Set())
@@ -1103,23 +1095,22 @@ export default function Admin({
                 is open or in the background.
                 {isIosDevice
                   ? ' On iPhone: tap Share, then Add to Home Screen, open the app, sign in to the Admin Panel and allow notifications.'
-                  : installPrompt
-                    ? ''
-                    : ' If no install button appears, use the browser menu: Install app / Add to Home screen.'}
+                  : installGuidance && !installPrompt
+                    ? ' If Chrome does not start the install, use the browser menu: Install app / Add to Home screen.'
+                    : ''}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
-                {installPrompt && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void installPrompt.prompt()
-                      setInstallPrompt(null)
-                    }}
-                    className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
-                  >
-                    Install app
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void promptInstall().then((outcome) => {
+                      if (outcome === 'unavailable') setInstallGuidance(true)
+                    })
+                  }}
+                  className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+                >
+                  Install app
+                </button>
                 <button
                   type="button"
                   onClick={() => setInstallDismissed(true)}

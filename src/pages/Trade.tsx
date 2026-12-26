@@ -674,9 +674,14 @@ function TextDraftInput({
   )
 }
 
+/** How long the WIN/LOSS result pill stays on the chart after a
+    trade ends (NIrob, 2026-12-26): 5 seconds, then it disappears.
+    The result remains in Trade History. */
+export const RESULT_PILL_VISIBLE_MS = 5_000
+
 /** The most recently settled trade — its result is shown as a pill on
-    the chart (WIN +$X.XX / LOSS -$X.XX with the trade amount) until the
-    next trade is placed, instead of a big banner under the panel. */
+    the chart (WIN +$X.XX / LOSS -$X.XX with the trade amount) for
+    5 seconds after settlement, instead of a big banner. */
 interface SettledMark {
   id: string
   symbol: string
@@ -687,6 +692,8 @@ interface SettledMark {
   entryPriceUsd: number
   createdAt: number
   entryAt?: number
+  /** When the result pill appeared (settlement time, epoch ms). */
+  settledAtMs: number
 }
 
 /** One open trade's markers on the chart (entry pill + expiry line). */
@@ -1050,6 +1057,19 @@ export default function Trade({
   const [stepNotice, setStepNotice] = useState<string | null>(null)
   /** Most recently settled trade — shown as a result pill on the chart. */
   const [lastSettled, setLastSettled] = useState<SettledMark | null>(null)
+  // Result pill auto-hide: 5 seconds after the trade ends it is gone
+  // (phone + desktop share this state). A newer settlement replaces
+  // the pill and restarts its own 5 seconds.
+  useEffect(() => {
+    if (lastSettled === null) return
+    const id = lastSettled.id
+    const timer = window.setTimeout(() => {
+      setLastSettled((current) =>
+        current !== null && current.id === id ? null : current,
+      )
+    }, RESULT_PILL_VISIBLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [lastSettled])
   const [currentPrice, setCurrentPrice] = useState<number | null>(null)
   const [sessionOpen, setSessionOpen] = useState<number | null>(null)
   const [lastCandle, setLastCandle] = useState<Candle | null>(null)
@@ -1376,7 +1396,8 @@ export default function Trade({
   /**
    * Record a settled trade so its result shows as a pill on the chart
    * (WIN +$X.XX / LOSS -$X.XX with the trade amount) instead of a big
-   * banner. The pill stays until the next trade is placed.
+   * banner. The pill disappears 5 seconds after the trade ends
+   * (NIrob, 2026-12-26); Trade History keeps the result.
    */
   const recordSettled = (settled: SettledTrade[]) => {
     if (settled.length === 0) return
@@ -1391,6 +1412,7 @@ export default function Trade({
       entryPriceUsd: s.position.entryPriceUsd,
       createdAt: s.position.createdAt,
       entryAt: s.position.entryAt,
+      settledAtMs: serverNowMs(),
     })
   }
 
@@ -4177,7 +4199,7 @@ export default function Trade({
    * Settled-trade result pill on the chart: coordinates of the settled
    * trade's entry candle/price, or null when it is not on this pair
    * or is off-screen. The pill (WIN +$X.XX / LOSS -$X.XX with the
-   * trade amount) stays until the next trade is placed.
+   * trade amount) shows for 5 seconds after settlement.
    */
   const settledMarkFor = (
     chart: IChartApi | null,

@@ -295,7 +295,7 @@ export function normalizeMarketSettings(data: unknown): MarketSettings {
     autoMode[id] = {
       enabled: item.enabled === true,
       thresholdUsd: threshold !== null && threshold > 0 ? threshold : 100,
-      gapPct: gap !== null && gap > 0 ? clamp(gap, 0.01, 15) : DEFAULT_AUTO_GAP_PCT,
+      gapPct: gap !== null && gap > 0 ? clamp(gap, 0.01, CANDLE_HEIGHT_LIMIT_PCT) : DEFAULT_AUTO_GAP_PCT,
     }
   }
 
@@ -431,8 +431,8 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
     if (!Number.isFinite(raw.thresholdUsd) || raw.thresholdUsd <= 0) {
       throw new Error('Auto Mode threshold must be above $0.')
     }
-    if (!Number.isFinite(raw.gapPct) || raw.gapPct <= 0 || raw.gapPct > 15) {
-      throw new Error('Auto Mode gap must be between 0.01% and 15%.')
+    if (!Number.isFinite(raw.gapPct) || raw.gapPct <= 0 || raw.gapPct > CANDLE_HEIGHT_LIMIT_PCT) {
+      throw new Error('Auto Mode gap must be between 0.01% and 1% (candle height limit).')
     }
     autoMode[id] = {
       enabled: raw.enabled === true,
@@ -470,9 +470,9 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
  *   drift-stop-{createdMs}-{sequence}  stop drifting
  * The price function INTEGRATES drift segments: a segment that
  * started at S contributes a factor of
- * 1 ± min(0.1 x elapsed/10s, 3)/100 at any time t, capped at 3%
- * total per segment (the moderate Admin candle-size limit; at the
- * fixed rate the cap is reached after 300 seconds and the drift then rests). The
+ * 1 ± min(0.1 x elapsed/10s, 1)/100 at any time t, capped at 1%
+ * total per segment (the candle-height limit; at the
+ * fixed rate the cap is reached after 100 seconds and the drift then rests). The
  * segment ends at the next drift event (stop or reverse) and its
  * factor then stays frozen, exactly like a gap that arrived
  * gradually. Because the factor is a pure function of the event
@@ -486,17 +486,23 @@ export const DRIFT_RATE_WINDOW_MS = 10_000
 /** Fixed slow drift rate: 0.1% per 10 seconds (0.01%/second). */
 export const DRIFT_RATE_PCT_PER_10S = 0.1
 /**
- * Candle-height limit (NIrob, 2026-12-26):
- * no single manual action may create a giant candle. Confirm ramp,
- * one drift segment and one GAP tap each move price at most this
- * percent — comparable to a large Auto Mode candle, far below the
- * old 15% jumps that destroyed the chart axis. Auto Mode sizing is
- * unchanged (its candle size was already fine).
+ * Candle-height limit (NIrob, 2026-12-26, reference screenshot):
+ * a candle's pushed height will be "this big like the 1st pic" —
+ * in Auto Mode too, and in Admin candle control too; trying to
+ * make it bigger must not work. The reference candle is roughly
+ * 2-3x the normal candles beside it; a normal 1m candle here is
+ * ~0.06% median height (p99 ~0.17%), so the old 3% cap was far
+ * taller than the picture. The cap is therefore 1%: a tall candle
+ * like the reference, never a giant one. It binds EVERY push
+ * source equally — Auto deciding ramp/gap, Confirm ramp, one
+ * drift segment, one GAP tap, chained events, and the engine's
+ * applied effect of already-stored oversized events. Pushing past
+ * it shows "Candle height limit crossed" in the Admin Panel.
  */
-export const CANDLE_HEIGHT_LIMIT_PCT = 3
+export const CANDLE_HEIGHT_LIMIT_PCT = 1
 export const MAX_ADMIN_CANDLE_MOVE_PCT = CANDLE_HEIGHT_LIMIT_PCT
 
-/** Clamp one pushed factor to the 3% candle-height limit. */
+/** Clamp one pushed factor to the 1% candle-height limit. */
 export function clampCandleHeightFactor(factor: number): number {
   if (!Number.isFinite(factor) || factor <= 0) return 1
   return Math.min(
@@ -640,7 +646,7 @@ export interface ActiveDrift {
   startMs: number
   /** Drift % accumulated so far in this segment. */
   driftedPct: number
-  /** True once the 3% height limit is reached (drift rests). */
+  /** True once the 1% height limit is reached (drift rests). */
   capped: boolean
 }
 
@@ -898,7 +904,7 @@ function autoRampFactorFromSegments(
 ): number {
   // Per-close cap: however many correction segments Auto wrote for
   // one candle (including old oversized ones), their combined
-  // applied effect on that candle never exceeds the 3% height
+  // applied effect on that candle never exceeds the 1% height
   // limit — the already-happened big candle renders within limit
   // on every device with no removal tap needed.
   const byClose = new Map<number, number>()
@@ -991,7 +997,7 @@ export function equalRefundDirectionForClose(
 
 /**
  * Same-instant instant-event groups with each group's net factor
- * clamped to the 3% candle-height limit. This is the engine
+ * clamped to the 1% candle-height limit. This is the engine
  * guarantee behind "you remove it" (NIrob, 2026-12-26): an old
  * oversized GAP / chained push already in Firestore renders
  * within the limit on every device immediately — no removal
@@ -1075,7 +1081,7 @@ export function computeEventMultiplier(
  * How far Admin/Auto pushes have already moved the running candle
  * (event-multiplier change since bucket start, projected to the
  * close so an in-flight confirm ramp counts in full), and whether
- * pushing further in `direction` would cross the 3% candle-height
+ * pushing further in `direction` would cross the 1% candle-height
  * limit. The Admin Panel shows "Candle height limit crossed" and
  * blocks the push when this is true (NIrob, 2026-12-26).
  */
@@ -1766,15 +1772,15 @@ export interface CandleDirectionMove {
   /**
    * Event magnitude(s) (%) to apply now, compounding exactly to the
    * target. The TOTAL move never exceeds MAX_ADMIN_CANDLE_MOVE_PCT
-   * (3%) — chained events may not compound past the Admin
+   * (1%) — chained events may not compound past the Admin
    * candle-size limit, so no giant candle can be created.
    */
   magnitudesPct: number[]
   /** True when price was already beyond the open by the full margin. */
   alreadyBeyondMargin: boolean
-  /** True when the 3% candle-height limit shortened the move:
+  /** True when the 1% candle-height limit shortened the move:
    * price was too far from the open for the confirmed colour to be
-   * guaranteed within the 3% height limit (cap wins). */
+   * guaranteed within the 1% height limit (cap wins). */
   capped: boolean
 }
 
@@ -1806,7 +1812,7 @@ export function runningCandleBucket(
  * Automatic Confirm margin: Confirm UP/DOWN lands price this far
  * beyond the candle open. NIrob removed the margin % setting
  * (2026-12-20) — sizing is automatic. Since 2026-12-26 the total
- * Confirm move is capped at MAX_ADMIN_CANDLE_MOVE_PCT (3%) so the
+ * Confirm move is capped at MAX_ADMIN_CANDLE_MOVE_PCT (1%) so the
  * candle never becomes giant; in normal conditions (price near the
  * open) the confirmed colour still closes, and only an extreme
  * distance from the open can prevent the flip.
@@ -1817,7 +1823,7 @@ export const CANDLE_ARM_MARKER_PCT = 0.01
 /** Event magnitude cap enforced by firestore.rules. */
 export const MAX_EVENT_MAGNITUDE_PCT = 15
 
-/** Clamp one manual GAP tap to the 3% candle-height limit. */
+/** Clamp one manual GAP tap to the 1% candle-height limit. */
 export function clampAdminGapPct(magnitudePct: number): number {
   if (!Number.isFinite(magnitudePct) || magnitudePct <= 0) return 0
   return Math.min(magnitudePct, MAX_ADMIN_CANDLE_MOVE_PCT)
@@ -1917,7 +1923,7 @@ function sizeCandleMove(
       : Math.min(marginTargetPrice, visibleTargetPrice)
     : marginTargetPrice
   // Candle-height limit (NIrob, 2026-12-26): one Admin action
-  // moves price at most MAX_ADMIN_CANDLE_MOVE_PCT (3%), even via
+  // moves price at most MAX_ADMIN_CANDLE_MOVE_PCT (1%), even via
   // chained events — never a giant candle. If price sits extremely
   // far from the open, the cap wins and the colour may not flip;
   // near the open (normal conditions) the target is reached exactly.
@@ -2301,7 +2307,7 @@ function confirmRampFactorFromSegments(
 ): number {
   // Per-close cap (see autoRampFactorFromSegments): repeated
   // Confirm pushes on one candle — and any old oversized chained
-  // confirm — apply at most the 3% candle-height limit in total.
+  // confirm — apply at most the 1% candle-height limit in total.
   const byClose = new Map<number, number>()
   for (const segment of segments) {
     if (atMs <= segment.startMs) continue
@@ -2608,7 +2614,7 @@ export function sizeAutoRampMove(input: {
   if (Math.abs(factor - 1) < 0.00005) {
     return { targetPrice, factor: 1, magnitudesPct: [], needed: false }
   }
-  // Height limit wins: one candle's auto move applies at most 3%
+  // Height limit wins: one candle's auto move applies at most 1%
   // (engine also caps per close), even if crossing the majority
   // entries would need more.
   const cappedFactor = clampCandleHeightFactor(factor)
