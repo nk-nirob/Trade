@@ -12,6 +12,6 @@ interface SiteLogoProps {
   alt?: string
 }
 
-export default function SiteLogo({ className = 'h-8 w-8', alt = 'CRYPTONIXX' }: SiteLogoProps) {
-  return <img src={BRAND_LOGO_URL} alt={alt} className={className} />
+export default function SiteLogo({ className = 'h-8 w-8', alt = 'CRYPTONIXX crypto trading platform logo' }: SiteLogoProps) {
+  return <img src={BRAND_LOGO_URL} alt={alt} width={256} height={256} decoding="async" className={className} />
 }

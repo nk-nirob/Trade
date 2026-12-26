@@ -17,7 +17,22 @@
 
 export type AppMode = 'user' | 'admin'
 
-export type AppPage = 'home' | 'trade' | 'signin' | 'signup' | 'admin'
+export const CONTENT_PAGE_SLUGS = [
+  'about',
+  'contact',
+  'privacy-policy',
+  'terms-and-conditions',
+  'risk-disclosure',
+  'cryptocurrency-trading-guide',
+  'bitcoin-trading-guide',
+  'crypto-market-information',
+  'faq',
+] as const
+export type ContentPageSlug = (typeof CONTENT_PAGE_SLUGS)[number]
+export type AppPage = 'home' | 'trade' | 'signin' | 'signup' | 'admin' | ContentPageSlug
+export function isContentPage(page: AppPage): page is ContentPageSlug {
+  return (CONTENT_PAGE_SLUGS as readonly string[]).includes(page)
+}
 
 /** Anything that is not exactly "admin" is the user website. */
 export function parseAppMode(value: string | undefined): AppMode {
@@ -38,6 +53,8 @@ export function pageFromPathForMode(mode: AppMode, pathname: string): AppPage {
   // User website: /nkadmin is deliberately NOT an admin route —
   // it falls through to Home like any unknown path.
   if (pathname === '/trade') return 'trade'
+  const slug = pathname.replace(/^\//, '').replace(/\/$/, '')
+  if ((CONTENT_PAGE_SLUGS as readonly string[]).includes(slug)) return slug as ContentPageSlug
   return 'home'
 }
 
@@ -52,7 +69,9 @@ export function pathForPageForMode(mode: AppMode, page: AppPage): string {
       return mode === 'admin' ? '/' : '/trade'
     case 'admin':
     case 'home':
-    default:
       return '/'
+    default:
+      // SEO content pages live at /<slug> on the user website only.
+      return mode === 'admin' ? '/' : `/${page}`
   }
 }

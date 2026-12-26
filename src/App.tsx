@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { applyAppManifestForMode } from './services/installApp'
 import {
+  isContentPage,
   pageFromPathForMode,
   parseAppMode,
   pathForPageForMode,
@@ -48,6 +49,7 @@ const InstallAppBanner = IS_ADMIN_MODE
   ? null
   : lazy(() => import('./components/InstallAppBanner'))
 const SignIn = lazy(() => import('./pages/SignIn'))
+const ContentPage = IS_ADMIN_MODE ? null : lazy(() => import('./pages/ContentPage'))
 const SignUp = IS_ADMIN_MODE ? null : lazy(() => import('./pages/SignUp'))
 const Admin = IS_ADMIN_MODE ? lazy(() => import('./pages/Admin')) : null
 
@@ -56,7 +58,7 @@ function PageLoading() {
   return <div className="min-h-dvh bg-[#0b1120]" aria-hidden="true" />
 }
 
-const PAGE_SEO: Record<Page, { title: string; description: string }> = {
+const PAGE_SEO: Partial<Record<Page, { title: string; description: string }>> = {
   home: {
     title: 'CRYPTONIXX — Crypto Trading Platform | Trade Crypto & OTC Markets Online',
     description:
@@ -189,10 +191,12 @@ function AppContent() {
     }
     // Per-page SEO: title, description and canonical follow the page.
     const seo = PAGE_SEO[page]
-    document.title = seo.title
-    document
-      .querySelector('meta[name="description"]')
-      ?.setAttribute('content', seo.description)
+    if (seo) {
+      document.title = seo.title
+      document
+        .querySelector('meta[name="description"]')
+        ?.setAttribute('content', seo.description)
+    }
     document
       .querySelector('link[rel="canonical"]')
       ?.setAttribute('href', window.location.origin + target)
@@ -283,6 +287,19 @@ function AppContent() {
         onGoSignIn={() => setPage('signin')}
         onGoSignUp={() => setPage('signup')}
         initialPair={tradePair}
+        />
+      </Suspense>
+    )
+  }
+
+  if (isContentPage(page) && ContentPage) {
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <ContentPage
+          slug={page}
+          onGoHome={() => setPage('home')}
+          onGoTrade={() => goTrade()}
+          onGoSignIn={() => setPage('signin')}
         />
       </Suspense>
     )

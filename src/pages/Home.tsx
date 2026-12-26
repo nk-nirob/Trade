@@ -69,6 +69,7 @@ export default function Home({
     <div id="top" className="min-h-screen bg-ink-950 text-slate-200">
       <Navbar page="home" onGoTrade={onGoTrade} onGoSignIn={onGoSignIn} />
       <MarketTicker />
+      <main>
 
       {/* Hero */}
       <section className="relative overflow-hidden">
@@ -161,6 +162,31 @@ export default function Home({
       </section>
 
 
+      {/* Guides — internal links to educational content */}
+      <section id="guides" className="mx-auto max-w-7xl scroll-mt-24 px-4 pb-14 sm:px-6 lg:px-8">
+        <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+          Learn cryptocurrency trading
+        </h2>
+        <p className="mt-2 mb-8 max-w-2xl text-sm text-slate-400 sm:text-base">
+          Original guides on digital asset trading, the Bitcoin market and
+          risk management — read before you deposit, and practise on Demo first.
+        </p>
+        <div className="grid gap-5 md:grid-cols-3">
+          {[
+            { href: '/cryptocurrency-trading-guide', title: 'Cryptocurrency Trading Guide', text: 'How online crypto trading works, chart basics and common beginner mistakes.' },
+            { href: '/bitcoin-trading-guide', title: 'Bitcoin Trading Guide', text: 'What moves the Bitcoin market, BTC volatility and position sizing.' },
+            { href: '/crypto-market-information', title: 'Crypto Market Information', text: 'Available markets, chart tools, signals and how platform prices work.' },
+          ].map((guide) => (
+            <article key={guide.href} className="rounded-2xl border border-white/10 bg-ink-900 p-6">
+              <h3 className="text-base font-semibold text-white">
+                <a href={guide.href} className="hover:text-accent">{guide.title}</a>
+              </h3>
+              <p className="mt-2 text-sm leading-relaxed text-slate-400">{guide.text}</p>
+            </article>
+          ))}
+        </div>
+      </section>
+
       {/* FAQ — what this trading website is */}
       <section id="faq" className="mx-auto max-w-7xl scroll-mt-24 px-4 pb-14 sm:px-6 lg:px-8">
         <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
@@ -206,6 +232,7 @@ export default function Home({
         </div>
       </section>
 
+      </main>
       <Footer onGoTrade={() => onGoTrade?.()} />
     </div>
   )
