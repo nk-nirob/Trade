@@ -1139,6 +1139,12 @@ export default function CandleControls() {
           100 or 1000). An admin must be signed in online during the last
           19 seconds for Auto Mode to fire.
         </p>
+        <p className="mt-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-200">
+          Only LIVE (Real account) trades count — Demo trades never count
+          in Auto Mode, so test equal UP/DOWN with the Live account. Auto
+          must be ON and Saved for this market, and an admin must be
+          signed in online near the close.
+        </p>
         <div className="mt-3 grid grid-cols-2 gap-3 sm:max-w-md">
           <div>
             <label className="mb-1.5 block text-xs font-bold tracking-wider text-slate-400 uppercase" htmlFor="candle-auto-threshold">

@@ -536,7 +536,10 @@ export default function MarketControls({
                   refunded (stake back) and the other side loses. The
                   deciding gap % is the margin beyond those entries (one candle
                   can be pushed at most 1% tall). Confirming UP or DOWN in the last 20 seconds
-                  always wins over Auto.
+                  always wins over Auto. Only LIVE (Real account) trades
+                  count — Demo trades never count, so test with the Live
+                  account; Auto must be ON and Saved, with an admin signed
+                  in online near the close.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">
                   <div>

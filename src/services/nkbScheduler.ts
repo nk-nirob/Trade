@@ -86,7 +86,8 @@ import {
   decideAutoForClose,
   decideCandleHold,
   equalRefundDirectionForClose,
-  isAutoRampWindow,
+  isAutoSweepWindow,
+  AUTO_POST_CLOSE_GRACE_MS,
   largestTimeframeClosingAt,
   latestCandleDirectives,
   marketIdOf,
@@ -424,8 +425,12 @@ function sweepAutoMode(): void {
   // candle he actively controls (manual directive for that close,
   // checked in decideAutoForClose) is exempt — that close only.
   const closes: number[] = []
+  // Include closes up to AUTO_POST_CLOSE_GRACE_MS in the past: a
+  // last-second trade's liveTrades snapshot can reach this admin
+  // client just after the close, and settlement waits 3s — the
+  // equal refund marker must still be writable in that gap.
   for (
-    let close = nextAutoCloseMs(now);
+    let close = nextAutoCloseMs(now - AUTO_POST_CLOSE_GRACE_MS - 1);
     close <= now + AUTO_RAMP_WINDOW_MS;
     close += 5000
   ) {
@@ -440,7 +445,8 @@ function sweepAutoMode(): void {
 
     for (const candleCloseMs of closes) {
       const timeframeSeconds = largestTimeframeClosingAt(candleCloseMs)
-      if (!isAutoRampWindow(now, candleCloseMs, timeframeSeconds)) continue
+      if (!isAutoSweepWindow(now, candleCloseMs, timeframeSeconds)) continue
+      const postClose = now >= candleCloseMs
       // Deploy-straddle guard: a legacy instant auto gap already
       // decided this close the old way; never stack a ramp on it.
       if (
@@ -461,7 +467,9 @@ function sweepAutoMode(): void {
         events,
         marketId,
         candleCloseMs,
-        nowMs: now,
+        // Post-close grace: count trades expiring at this close as
+        // they stood in its final instant (totals exclude expired).
+        nowMs: Math.min(now, candleCloseMs - 1),
         thresholdUsd: setting.thresholdUsd,
         projectedClosePrice,
       })
@@ -474,7 +482,7 @@ function sweepAutoMode(): void {
       if (!result) {
         // Totals stopped being equal (or fell under threshold) after
         // a marker was written: clear it so settlement is ordinary.
-        if (markerNow !== null) {
+        if (markerNow !== null && !postClose) {
           autoInFlight.add(flightKey)
           void fireAutoRampEvents({
             market,
@@ -490,7 +498,7 @@ function sweepAutoMode(): void {
             timeframeSeconds,
           })
             .catch(() => {
-              autoRetryAfter.set(`${marketId}:${candleCloseMs}`, serverNowMs() + 5000)
+              autoRetryAfter.set(`${marketId}:${candleCloseMs}`, serverNowMs() + 750)
             })
             .finally(() => autoInFlight.delete(flightKey))
         }
@@ -531,7 +539,8 @@ function sweepAutoMode(): void {
         market,
         marketId,
         direction: result.decision.gapDirection,
-        magnitudesPct: move?.needed && !autoAtLimit ? move.magnitudesPct : [],
+        magnitudesPct:
+          move?.needed && !autoAtLimit && !postClose ? move.magnitudesPct : [],
         markerRefundDirection: markerNeeded
           ? result.kind === 'equal'
             ? result.refundDirection
@@ -547,7 +556,7 @@ function sweepAutoMode(): void {
         .catch(() => {
           // Already written elsewhere or rules not published; back
           // off briefly, then re-decide from fresh events/totals.
-          autoRetryAfter.set(`${marketId}:${candleCloseMs}`, serverNowMs() + 5000)
+          autoRetryAfter.set(`${marketId}:${candleCloseMs}`, serverNowMs() + 750)
         })
         .finally(() => autoInFlight.delete(flightKey))
     }

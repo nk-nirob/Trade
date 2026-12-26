@@ -1565,22 +1565,32 @@ export default function Trade({
         void removeLiveTrade(id)
       }
     }
-    for (const pos of openReal) {
-      if (publishedLiveTradeIdsRef.current.has(pos.id)) continue
-      publishedLiveTradeIdsRef.current.add(pos.id)
-      void publishLiveTrade({
-        id: pos.id,
-        uid: user.uid,
-        marketId: marketIdForSymbol(pos.symbol),
-        symbol: pos.symbol,
-        direction: pos.direction,
-        amountUsd: pos.amountUsd,
-        entryPrice: pos.entryPriceUsd,
-        expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
-        createdAtMs: pos.createdAt,
-        timeframeSeconds: pos.durationSeconds,
-      })
+    const publishOpen = () => {
+      for (const pos of openReal) {
+        if (publishedLiveTradeIdsRef.current.has(pos.id)) continue
+        // Mark only when the write lands: a failed publish retries
+        // on the interval below instead of silently never reaching
+        // Auto Mode totals (equal $1 UP + $1 DOWN must both count).
+        publishedLiveTradeIdsRef.current.add(pos.id)
+        void publishLiveTrade({
+          id: pos.id,
+          uid: user.uid,
+          marketId: marketIdForSymbol(pos.symbol),
+          symbol: pos.symbol,
+          direction: pos.direction,
+          amountUsd: pos.amountUsd,
+          entryPrice: pos.entryPriceUsd,
+          expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
+          createdAtMs: pos.createdAt,
+          timeframeSeconds: pos.durationSeconds,
+        }).then((landed) => {
+          if (!landed) publishedLiveTradeIdsRef.current.delete(pos.id)
+        })
+      }
     }
+    publishOpen()
+    const retryTimer = setInterval(publishOpen, 2000)
+    return () => clearInterval(retryTimer)
   }, [snapshot, user, isLocalGuest])
 
   // Subscribe to the engine so balance / positions / history re-render.

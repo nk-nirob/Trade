@@ -29,8 +29,11 @@ import { serverNowMs } from './serverClock'
 
 export const LIVE_TRADES_COLLECTION = 'liveTrades'
 
-/** Publish (or refresh) one open live trade. Best-effort, never throws. */
-export async function publishLiveTrade(trade: LiveTradeDoc): Promise<void> {
+/** Publish (or refresh) one open live trade. Best-effort, never
+ * throws; returns false when the write did not land so the caller
+ * retries — a silently unpublished trade never reaches Auto Mode
+ * totals (NIrob's equal $1/$1 test). */
+export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
   try {
     const { db } = getFirebase()
     const base = {
@@ -50,14 +53,17 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<void> {
           ? { timeframeSeconds: trade.timeframeSeconds }
           : {}),
       })
+      return true
     } catch {
       // Older published rules reject the timeframeSeconds field —
       // retry without it so live totals/Auto keep working until
       // NIrob publishes the latest rules.
       await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), base)
+      return true
     }
   } catch {
-    // Rules not published yet / offline — totals simply stay empty.
+    // Rules not published yet / offline — caller retries.
+    return false
   }
 }
 

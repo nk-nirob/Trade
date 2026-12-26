@@ -85,6 +85,8 @@ import {
   effectivePayoutPercent,
   equalRefundDirectionForClose,
   isAutoRampWindow,
+  isAutoSweepWindow,
+  AUTO_POST_CLOSE_GRACE_MS,
   nextAutoEventIndex,
   parseAutoEqualEventId,
   parseAutoRampEventId,
@@ -1656,15 +1658,15 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
     trade({ id: 'late2', direction: 'DOWN', amountUsd: 100, entryPrice: 100.2, expiryMs: closeMs }),
   ]
   const projected2 = adjustedPriceAtMs('NKB', 100, rampEvents, closeMs - 1)
-  const lateDecision = decideAutoForClose({
+  const lateEqualDecision = decideAutoForClose({
     trades: lateTrades, events: rampEvents, marketId: 'nkb', candleCloseMs: closeMs,
     nowMs: closeMs - 5_000, thresholdUsd: 100, projectedClosePrice: projected2,
   })
   check('late trades flip majority (UP now loses)',
-    lateDecision?.kind === 'majority' && lateDecision.decision.gapDirection === 'DOWN' &&
-    lateDecision.majorityEntryExtreme === 99.5)
+    lateEqualDecision?.kind === 'majority' && lateEqualDecision.decision.gapDirection === 'DOWN' &&
+    lateEqualDecision.majorityEntryExtreme === 99.5)
   const correction = sizeAutoRampMove({
-    direction: 'DOWN', entryExtreme: lateDecision?.majorityEntryExtreme ?? null,
+    direction: 'DOWN', entryExtreme: lateEqualDecision?.majorityEntryExtreme ?? null,
     projectedClosePrice: projected2, gapPct: 0.2,
   })
   const correctedEvents = [...rampEvents, ...(correction?.magnitudesPct ?? []).map((magnitudePct, i) =>
@@ -1796,6 +1798,49 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
     createdAtMs: startMs + 2000, source: 'gap', marketId: 'nkb', candleCloseMs: closeMs,
   })]
   check('manual confirm after marker voids refund', equalRefundDirectionForClose(manualAfterMarker, closeMs) === null)
+
+  // NIrob's exact test (2026-12-26): SAME user, $1 UP + $1 DOWN on
+  // the same candle, second trade placed in the last seconds. The
+  // decision must be equal/refund, the sweep window must still be
+  // open just after the close (snapshot can land late; settlement
+  // waits 3s), and a marker written in that grace must settle one
+  // side REFUND (stake back) and the other LOSS.
+  const nirobTrades: LiveTradeDoc[] = [
+    trade({ id: 'n1', uid: 'nirob', direction: 'UP', amountUsd: 1, entryPrice: 122.5, expiryMs: closeMs, createdAtMs: closeMs - 30_000 }),
+    trade({ id: 'n2', uid: 'nirob', direction: 'DOWN', amountUsd: 1, entryPrice: 122.52, expiryMs: closeMs, createdAtMs: closeMs - 2_000 }),
+  ]
+  const nirobDecision = decideAutoForClose({
+    trades: nirobTrades, events: [], marketId: 'nkb', candleCloseMs: closeMs,
+    nowMs: closeMs - 2_000, thresholdUsd: 100, projectedClosePrice: 122.51,
+  })
+  check('same user $1 UP + $1 DOWN same candle decides equal refund/loss',
+    nirobDecision?.kind === 'equal' && nirobDecision.refundDirection !== null &&
+    nirobDecision.refundEntryLevel !== null &&
+    nirobDecision.decision.upUsd === 1 && nirobDecision.decision.downUsd === 1,
+    JSON.stringify(nirobDecision))
+  check('auto sweep window covers final instants + post-close grace',
+    isAutoSweepWindow(closeMs - 100, closeMs, 60) &&
+    isAutoSweepWindow(closeMs + AUTO_POST_CLOSE_GRACE_MS, closeMs, 60) &&
+    !isAutoSweepWindow(closeMs + AUTO_POST_CLOSE_GRACE_MS + 1, closeMs, 60) &&
+    !isAutoSweepWindow(closeMs - 20_000, closeMs, 60))
+  // Post-close decision (effective now = final instant) still sees
+  // both just-expired trades as equal.
+  const postCloseDecision = decideAutoForClose({
+    trades: nirobTrades, events: [], marketId: 'nkb', candleCloseMs: closeMs,
+    nowMs: Math.min(closeMs + 1500, closeMs - 1), thresholdUsd: 100,
+    projectedClosePrice: 122.51,
+  })
+  check('late snapshot after close still decides equal from final-instant totals',
+    postCloseDecision?.kind === 'equal' && postCloseDecision.refundDirection === nirobDecision?.refundDirection,
+    JSON.stringify(postCloseDecision))
+  const lateMarker = ev({
+    id: buildAutoEqualEventId(60, closeMs, 0, nirobDecision?.refundDirection ?? 'UP'),
+    direction: nirobDecision?.refundDirection ?? 'UP', magnitudePct: 0.01,
+    executeAtMs: closeMs + 1500, createdAtMs: closeMs + 1500,
+    source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
+  })
+  check('marker written in post-close grace settles refund side',
+    equalRefundDirectionForClose([lateMarker], closeMs) === nirobDecision?.refundDirection)
 
 }
 

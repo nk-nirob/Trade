@@ -748,6 +748,32 @@ export function isAutoRampWindow(
   return msToClose <= autoRampWindowMs(timeframeSeconds) && msToClose >= AUTO_RAMP_CUTOFF_MS
 }
 
+/**
+ * Post-close grace for the Auto sweep (NIrob's $1 UP + $1 DOWN test,
+ * 2026-12-26): a trade placed in the last 1-2 seconds publishes to
+ * liveTrades and reaches the admin client by snapshot — that can
+ * land just AFTER the candle close. Settlement waits 3s, so the
+ * sweep keeps deciding a close for this long after it: the equal
+ * refund marker (and only the marker — a ramp segment starting
+ * after the close cannot move that candle) can still be written
+ * and reach the trader before settlement. Without this, a
+ * last-second equal pair silently settled by ordinary price.
+ */
+export const AUTO_POST_CLOSE_GRACE_MS = 2000
+
+/** Sweep window: ramp window, the final instants, + post-close grace. */
+export function isAutoSweepWindow(
+  nowMs: number,
+  candleCloseMs: number,
+  timeframeSeconds: number,
+): boolean {
+  const msToClose = candleCloseMs - nowMs
+  return (
+    msToClose <= autoRampWindowMs(timeframeSeconds) &&
+    msToClose >= -AUTO_POST_CLOSE_GRACE_MS
+  )
+}
+
 export function buildAutoRampEventId(
   timeframeSeconds: number,
   candleCloseMs: number,
