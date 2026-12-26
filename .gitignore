@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Cloud Functions (admin push sender)
+functions/node_modules/
+functions/lib/
+.firebase/
