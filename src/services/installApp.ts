@@ -12,38 +12,35 @@ export const INSTALL_BANNER_DISMISS_KEY =
   'ns-trader-install-banner-dismissed-session'
 
 /**
- * Two separate installable apps (NIrob, 2026-12-26): downloading
- * from the user panel installs "CRYPTONIXX" (opens the user panel);
- * downloading from the Admin Panel installs "CRYPTONIXX Admin"
- * (opens /nkadmin directly). Distinct manifest id/scope/start_url
- * and an ADMIN-badged icon, so both apps sit side by side on the
- * home screen. index.html swaps the manifest during head parsing;
- * this keeps it correct on in-app navigation too.
+ * Two separate installable apps, two separate deployments
+ * (NIrob, 2026-12-27): the user website (VITE_APP_MODE=user)
+ * installs "CRYPTONIXX"; the separate Admin deployment
+ * (VITE_APP_MODE=admin, e.g. cryptonixx-admin.vercel.app)
+ * installs "CRYPTONIXX Admin" opening the panel at "/".
+ * The build swaps the manifest link in index.html; this keeps
+ * it correct at runtime too.
  */
 export const USER_MANIFEST_HREF = '/manifest.webmanifest'
 export const ADMIN_MANIFEST_HREF = '/manifest-admin.webmanifest'
-export const ADMIN_APP_PATH = '/nkadmin'
 
-export function manifestHrefForPath(pathname: string): string {
-  return pathname === ADMIN_APP_PATH
-    ? ADMIN_MANIFEST_HREF
-    : USER_MANIFEST_HREF
+export function manifestHrefForMode(isAdminMode: boolean): string {
+  return isAdminMode ? ADMIN_MANIFEST_HREF : USER_MANIFEST_HREF
 }
 
-export function appNameForPath(pathname: string): string {
-  return pathname === ADMIN_APP_PATH ? 'CRYPTONIXX Admin' : 'CRYPTONIXX'
+export function appNameForMode(isAdminMode: boolean): string {
+  return isAdminMode ? 'CRYPTONIXX Admin' : 'CRYPTONIXX'
 }
 
 /** Point the page's manifest + iOS app title at the right app. */
-export function applyAppManifest(pathname: string): void {
+export function applyAppManifestForMode(isAdminMode: boolean): void {
   if (typeof document === 'undefined') return
   const link = document.getElementById('app-manifest')
-  const href = manifestHrefForPath(pathname)
+  const href = manifestHrefForMode(isAdminMode)
   if (link && link.getAttribute('href') !== href) {
     link.setAttribute('href', href)
   }
   const appleTitle = document.getElementById('apple-app-title')
-  if (appleTitle) appleTitle.setAttribute('content', appNameForPath(pathname))
+  if (appleTitle) appleTitle.setAttribute('content', appNameForMode(isAdminMode))
 }
 
 export function shouldShowInstallBanner(input: {

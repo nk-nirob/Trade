@@ -37,7 +37,7 @@ function notificationFromPayload(payload) {
       tag: data.tag || notification.tag || 'ns-trader-admin',
       icon: '/cryptonixx-logo.png',
       badge: '/cryptonixx-logo.png',
-      data: { url: data.url || '/nkadmin' },
+      data: { url: data.url || '/' },
     },
   }
 }
@@ -56,14 +56,14 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const target =
-    (event.notification.data && event.notification.data.url) || '/nkadmin'
+    (event.notification.data && event.notification.data.url) || '/'
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then((clients) => {
         for (const client of clients) {
           const url = new URL(client.url)
-          if (url.pathname === '/nkadmin' && 'focus' in client) {
+          if (url.pathname === '/' && 'focus' in client) {
             client.navigate(target)
             return client.focus()
           }

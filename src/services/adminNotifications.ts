@@ -283,7 +283,7 @@ export async function registerAdminServiceWorker(): Promise<ServiceWorkerRegistr
  */
 export async function showAdminNotification(alert: AdminAlert): Promise<boolean> {
   if (notificationPermission() !== 'granted') return false
-  const url = `/nkadmin${alert.hash}`
+  const url = `/${alert.hash}`
   const options: NotificationOptions = {
     body: alert.body,
     tag: alert.id,

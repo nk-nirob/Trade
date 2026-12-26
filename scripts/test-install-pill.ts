@@ -102,13 +102,13 @@ check('settlement stamps settledAtMs', trade.includes('settledAtMs: serverNowMs(
 const adminManifest = JSON.parse(read('public/manifest-admin.webmanifest'))
 check('admin manifest name CRYPTONIXX Admin', adminManifest.name === 'CRYPTONIXX Admin')
 check('admin manifest short_name', !!adminManifest.short_name)
-check('admin manifest start_url/scope/id /nkadmin',
-  adminManifest.start_url === '/nkadmin' &&
-    adminManifest.scope === '/nkadmin' &&
-    adminManifest.id === '/nkadmin')
+check('admin manifest start_url/scope/id root (separate deployment)',
+  adminManifest.start_url === '/' &&
+    adminManifest.scope === '/' &&
+    adminManifest.id === '/')
 check('admin manifest display standalone', adminManifest.display === 'standalone')
-check('user/admin manifest ids distinct (separate apps)',
-  manifest.id !== adminManifest.id && manifest.name !== adminManifest.name)
+check('user/admin app names distinct (separate deployments/apps)',
+  manifest.name !== adminManifest.name)
 const adminIconSizes = (adminManifest.icons ?? []).map(
   (i: { sizes: string; purpose?: string }) => `${i.sizes}:${i.purpose ?? 'any'}`,
 )
@@ -121,17 +121,18 @@ for (const icon of adminManifest.icons ?? []) {
   check(`admin icon distinct from user icon ${icon.src}`,
     !(manifest.icons ?? []).some((u: { src: string }) => u.src === icon.src))
 }
-check('index swaps manifest for /nkadmin during head parsing',
-  indexHtml.includes("window.location.pathname === '/nkadmin'") &&
-    indexHtml.includes('/manifest-admin.webmanifest') &&
-    indexHtml.indexOf('/manifest-admin.webmanifest') < indexHtml.indexOf('/src/main.tsx'))
-check('install service maps path to manifest + app name',
-  installApp.includes('manifestHrefForPath') &&
+check('index has no /nkadmin manifest swap (admin is separate deployment)',
+  !indexHtml.includes("window.location.pathname === '/nkadmin'"))
+check('vite config swaps manifest for admin build',
+  read('vite.config.ts').includes('manifest-admin.webmanifest') &&
+    read('vite.config.ts').includes("process.env.VITE_APP_MODE === 'admin'"))
+check('install service maps mode to manifest + app name',
+  installApp.includes('manifestHrefForMode') &&
     installApp.includes('CRYPTONIXX Admin') &&
-    installApp.includes('applyAppManifest'))
-check('main + App apply manifest for current panel',
-  main.includes('applyAppManifest(window.location.pathname)') &&
-    read('src/App.tsx').includes("applyAppManifest(page === 'admin' ? ADMIN_PATH : '/')"))
+    installApp.includes('applyAppManifestForMode'))
+check('main + App apply manifest for build mode',
+  main.includes("applyAppManifestForMode(import.meta.env.VITE_APP_MODE === 'admin')") &&
+    read('src/App.tsx').includes('applyAppManifestForMode(IS_ADMIN_MODE)'))
 check('admin install button labelled CRYPTONIXX Admin',
   admin.includes('appName="CRYPTONIXX Admin"'))
 

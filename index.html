@@ -5,17 +5,6 @@
     <link rel="icon" type="image/png" href="/cryptonixx-logo.png" />
     <link rel="shortcut icon" type="image/png" href="/cryptonixx-logo.png" />
     <link id="app-manifest" rel="manifest" href="/manifest.webmanifest" />
-    <script>
-      // Two separate installable apps (NIrob, 2026-12-26): the user
-      // panel installs as "CRYPTONIXX", the Admin Panel (/nkadmin)
-      // installs as "CRYPTONIXX Admin" — separate name, icon and
-      // start page on the home screen. Swap the manifest during
-      // head parsing, before Chrome reads it for the install offer.
-      if (window.location.pathname === '/nkadmin') {
-        document.getElementById('app-manifest').href =
-          '/manifest-admin.webmanifest'
-      }
-    </script>
     <meta name="theme-color" content="#050812" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />

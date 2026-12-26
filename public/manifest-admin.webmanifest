@@ -22,11 +22,11 @@
       "type": "image/png"
     }
   ],
-  "id": "/nkadmin",
+  "id": "/",
   "name": "CRYPTONIXX Admin",
   "orientation": "any",
-  "scope": "/nkadmin",
+  "scope": "/",
   "short_name": "CRYPTONIXX Admin",
-  "start_url": "/nkadmin",
+  "start_url": "/",
   "theme_color": "#050812"
 }

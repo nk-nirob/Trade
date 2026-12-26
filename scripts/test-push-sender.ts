@@ -32,7 +32,7 @@ const dep = depositPushAlert('r1', {
 })
 assert(dep?.title === 'New deposit request', 'deposit title')
 assert(dep?.body.includes('$50.00') === true, 'deposit amount in body')
-assert(dep !== null && alertUrl(dep) === 'https://cryptonixx.vercel.app/nkadmin#deposits', 'deposit click opens Deposit Request')
+assert(dep !== null && alertUrl(dep) === 'https://cryptonixx-admin.vercel.app/#deposits', 'deposit click opens Deposit Request')
 assert(depositPushAlert('r1', { status: 'approved' }) === null, 'approved deposit does not push')
 
 const wd = withdrawalPushAlert('r2', { status: 'pending', email: 'a@b.c', amountUsd: 25.5 })

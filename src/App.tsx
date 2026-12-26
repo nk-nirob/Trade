@@ -3,10 +3,28 @@ import Home from './pages/Home'
 import InstallAppBanner from './components/InstallAppBanner'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { captureReferralFromUrl } from './services/affiliate'
-import { applyAppManifest } from './services/installApp'
+import { applyAppManifestForMode } from './services/installApp'
+import {
+  pageFromPathForMode,
+  parseAppMode,
+  pathForPageForMode,
+  type AppPage,
+} from './services/appMode'
 import type { OtcPair } from './types'
 
-export type Page = 'home' | 'trade' | 'signin' | 'signup' | 'admin'
+export type Page = AppPage
+
+/**
+ * Build-mode split (NIrob, 2026-12-27): the user website
+ * (VITE_APP_MODE=user, default) ships NO Admin Panel at all —
+ * /nkadmin is not a route and the Admin chunk is not in the
+ * bundle. The Admin Panel is a separate deployment
+ * (VITE_APP_MODE=admin, e.g. cryptonixx-admin.vercel.app) serving
+ * only the panel at "/". The direct env comparison lets the
+ * bundler drop the Admin import from user builds entirely.
+ */
+const IS_ADMIN_MODE = import.meta.env.VITE_APP_MODE === 'admin'
+const APP_MODE = parseAppMode(import.meta.env.VITE_APP_MODE)
 
 /**
  * Code-split pages (NIrob, 2026-12-21 — low-end device support):
@@ -21,28 +39,11 @@ const loadTrade = () => import('./pages/Trade')
 const Trade = lazy(loadTrade)
 const SignIn = lazy(() => import('./pages/SignIn'))
 const SignUp = lazy(() => import('./pages/SignUp'))
-const Admin = lazy(() => import('./pages/Admin'))
+const Admin = IS_ADMIN_MODE ? lazy(() => import('./pages/Admin')) : null
 
 /** Dark placeholder while a page chunk loads — matches the app shell. */
 function PageLoading() {
   return <div className="min-h-dvh bg-[#0b1120]" aria-hidden="true" />
-}
-
-/**
- * The Admin Panel lives at its own URL, /nkadmin — there is NO Admin
- * button or link anywhere in the user UI. A direct visit (or refresh)
- * on /nkadmin opens the Admin page; every other path opens Home.
- * vercel.json rewrites /nkadmin to index.html so the SPA boots.
- */
-const ADMIN_PATH = '/nkadmin'
-
-/** Public, indexable routes (SEO, CRYPTONIXX rebrand 2026-12-27). */
-const PAGE_PATHS: Record<Page, string> = {
-  home: '/',
-  trade: '/trade',
-  signin: '/signin',
-  signup: '/signup',
-  admin: ADMIN_PATH,
 }
 
 const PAGE_SEO: Record<Page, { title: string; description: string }> = {
@@ -71,14 +72,6 @@ const PAGE_SEO: Record<Page, { title: string; description: string }> = {
   },
 }
 
-function pageFromPath(pathname: string): Page {
-  if (pathname === ADMIN_PATH) return 'admin'
-  if (pathname === '/trade') return 'trade'
-  if (pathname === '/signin') return 'signin'
-  if (pathname === '/signup') return 'signup'
-  return 'home'
-}
-
 function AppContent() {
   // Affiliate: capture ?ref=CODE on landing so it survives browsing
   // and the guest -> registered upgrade until sign-up consumes it.
@@ -89,11 +82,15 @@ function AppContent() {
   // user at init, so Home/Trade render on the very first frame.
   const { user } = useAuth()
   const [page, setPage] = useState<Page>(() =>
-    typeof window !== 'undefined' ? pageFromPath(window.location.pathname) : 'home',
+    typeof window !== 'undefined'
+      ? pageFromPathForMode(APP_MODE, window.location.pathname)
+      : IS_ADMIN_MODE
+        ? 'admin'
+        : 'home',
   )
   const [tradePair, setTradePair] = useState<OtcPair | undefined>(undefined)
   // Set when Sign In was opened from the Admin denied screen, so a
-  // successful sign-in returns to /nkadmin (and re-checks the role)
+  // successful sign-in returns to the panel (and re-checks the role)
   // instead of landing on Trade.
   const [returnToAdmin, setReturnToAdmin] = useState(false)
 
@@ -170,12 +167,11 @@ function AppContent() {
     return () => window.clearTimeout(timer)
   }, [page])
 
-  // Keep the URL in sync with the page without a router: entering
-  // Admin shows /nkadmin, and leaving Admin (in-app navigation, e.g.
-  // the denied screen's Go home / Go to Trade buttons) resets the URL
-  // to '/' so a later refresh does not reopen the panel.
+  // Keep the URL in sync with the page without a router. In the
+  // user deployment /nkadmin lands on Home and the URL is rewritten
+  // to '/'; in the admin deployment the panel itself is '/'.
   useEffect(() => {
-    const target = PAGE_PATHS[page]
+    const target = pathForPageForMode(APP_MODE, page)
     if (window.location.pathname !== target) {
       // Preserve query (e.g. ?ref= affiliate code) across page sync.
       window.history.replaceState(null, '', target + window.location.search)
@@ -188,13 +184,13 @@ function AppContent() {
       ?.setAttribute('content', seo.description)
     document
       .querySelector('link[rel="canonical"]')
-      ?.setAttribute('href', 'https://cryptonixx.vercel.app' + (target === '/' ? '/' : target))
+      ?.setAttribute('href', window.location.origin + target)
     document
       .querySelector('meta[name="robots"]')
       ?.setAttribute('content', page === 'admin' ? 'noindex, nofollow' : 'index, follow')
-    // Install identity follows the panel: Admin installs the
-    // separate "CRYPTONIXX Admin" app, everywhere else "CRYPTONIXX".
-    applyAppManifest(page === 'admin' ? ADMIN_PATH : '/')
+    // Install identity follows the deployment: the admin site
+    // installs "CRYPTONIXX Admin", the user site "CRYPTONIXX".
+    applyAppManifestForMode(IS_ADMIN_MODE)
   }, [page])
 
   /**
@@ -209,7 +205,7 @@ function AppContent() {
       <Suspense fallback={<PageLoading />}>
         <SignIn
         onSuccess={() => {
-          if (returnToAdmin) {
+          if (IS_ADMIN_MODE || returnToAdmin) {
             setReturnToAdmin(false)
             setPage('admin')
           } else {
@@ -219,7 +215,7 @@ function AppContent() {
         onGoSignUp={() => setPage('signup')}
         onGoHome={() => {
           setReturnToAdmin(false)
-          setPage('home')
+          setPage(IS_ADMIN_MODE ? 'admin' : 'home')
         }}
         />
       </Suspense>
@@ -231,7 +227,7 @@ function AppContent() {
       <Suspense fallback={<PageLoading />}>
         <SignUp
         onSuccess={() => {
-          if (returnToAdmin) {
+          if (IS_ADMIN_MODE || returnToAdmin) {
             setReturnToAdmin(false)
             setPage('admin')
           } else {
@@ -241,20 +237,26 @@ function AppContent() {
         onGoSignIn={() => setPage('signin')}
         onGoHome={() => {
           setReturnToAdmin(false)
-          setPage('home')
+          setPage(IS_ADMIN_MODE ? 'admin' : 'home')
         }}
         />
       </Suspense>
     )
   }
 
-  if (page === 'admin') {
-    // Admin gates itself: non-admins get its access-denied screen.
+  if (page === 'admin' && Admin) {
+    // Admin deployment only. The panel gates itself: non-admins
+    // get its access-denied screen. "Go home / Go to Trade" leave
+    // for the separate user website.
     return (
       <Suspense fallback={<PageLoading />}>
         <Admin
-        onGoHome={() => setPage('home')}
-        onGoTrade={() => goTrade()}
+        onGoHome={() => {
+          window.location.href = 'https://cryptonixx.vercel.app/'
+        }}
+        onGoTrade={() => {
+          window.location.href = 'https://cryptonixx.vercel.app/trade'
+        }}
         onGoSignIn={() => {
           setReturnToAdmin(true)
           setPage('signin')

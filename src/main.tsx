@@ -4,13 +4,14 @@ import './index.css'
 import App from './App.tsx'
 import { startServerClockSync } from './services/serverClock'
 import {
-  applyAppManifest,
+  applyAppManifestForMode,
   captureInstallPromptEarly,
 } from './services/installApp'
 
-// User panel installs as "CRYPTONIXX", Admin Panel (/nkadmin) as the
-// separate "CRYPTONIXX Admin" app (NIrob, 2026-12-26).
-applyAppManifest(window.location.pathname)
+// User website installs as "CRYPTONIXX"; the separate Admin
+// deployment (VITE_APP_MODE=admin) installs "CRYPTONIXX Admin"
+// (NIrob, 2026-12-27).
+applyAppManifestForMode(import.meta.env.VITE_APP_MODE === 'admin')
 
 // Adopt Chrome's install offer immediately (also captured inline in
 // index.html), so Install/download starts the install dialog.

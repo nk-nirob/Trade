@@ -66,46 +66,12 @@ import {
 } from './affiliateRules'
 import { clearStoredReferral, storedReferral } from './affiliate'
 import type { UserProfile } from '../types'
+import { friendlyAuthError } from './authErrors'
+
+export { friendlyAuthError }
 
 /** Firestore document id for a user's profile. */
 export const PROFILE_COLLECTION = 'users'
-
-/** Turn a Firebase Auth error into a message the user can act on. */
-export function friendlyAuthError(err: unknown): string {
-  const code = (err as { code?: string } | null)?.code ?? ''
-  switch (code) {
-    case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Try signing in instead.'
-    case 'auth/credential-already-in-use':
-      return 'That email is already registered to another account. Sign in with it instead — your guest trading data stays on this device.'
-    case 'auth/provider-already-linked':
-      return 'This guest account is already linked to an email. Try signing in instead.'
-    case 'auth/invalid-email':
-      return 'That email address does not look valid.'
-    case 'auth/weak-password':
-      return 'Password must be at least 6 characters.'
-    case 'auth/invalid-credential':
-    case 'auth/user-not-found':
-    case 'auth/wrong-password':
-      return 'Incorrect email or password. Check both and try again.'
-    case 'auth/too-many-requests':
-      return 'Too many attempts. Wait a few minutes and try again.'
-    case 'auth/network-request-failed':
-      return 'Network error — check your connection and try again.'
-    case 'auth/operation-not-allowed':
-      return 'This sign-in method is not enabled yet. Enable it in the Firebase console (Authentication → Sign-in method → Email/Password and Anonymous).'
-    case 'permission-denied':
-    case 'firestore/permission-denied':
-      // Firestore refused the profile write (e.g. security rules not
-      // published yet). The Auth account itself may already exist,
-      // so signing in is the recovery path once rules are fixed.
-      return 'Account setup was blocked by permissions. If you just signed up, try signing in with the same email and password — otherwise please try again in a few minutes.'
-    default:
-      // Never show a raw Firebase message to the user; the caller
-      // logs the real error to the console for debugging.
-      return 'Something went wrong. Try again.'
-  }
-}
 
 function toUserProfile(uid: string, data: DocumentData): UserProfile {
   const createdAt = data.createdAt
@@ -450,7 +416,15 @@ async function legacyEnsureAnonymousProfile(user: User): Promise<UserProfile> {
  */
 export async function deleteAnonymousGuestAccount(user: User): Promise<boolean> {
   if (!user.isAnonymous) return false
-  const { db } = getFirebase()
+  const { auth, db } = getFirebase()
+  // Race guard (NIrob login issue, 2026-12-27): if the current
+  // session is no longer THIS anonymous guest — e.g. the user just
+  // signed in with email while cleanup was pending — abort. The
+  // old code could delete/sign-out the fresh email session here,
+  // breaking login. Registered sessions are never touched.
+  if (auth.currentUser?.uid !== user.uid || !auth.currentUser.isAnonymous) {
+    return false
+  }
   const deletions: Promise<unknown>[] = [
     deleteDoc(doc(db, PROFILE_COLLECTION, user.uid)).catch(() => {}),
     deleteDoc(doc(db, PROFILE_COLLECTION, user.uid, 'demoAccount', 'state')).catch(() => {}),
@@ -469,8 +443,12 @@ export async function deleteAnonymousGuestAccount(user: User): Promise<boolean> 
     // Recent-login requirement etc.: sign out so the orphan is at
     // least not reused; the scheduled cleanup function removes it.
     try {
-      const { auth } = getFirebase()
-      await firebaseSignOut(auth)
+      // Only sign out if the anonymous guest is still the current
+      // session — never sign out a registered user who signed in
+      // while cleanup was running.
+      if (auth.currentUser?.uid === user.uid) {
+        await firebaseSignOut(auth)
+      }
     } catch { /* already gone */ }
     return false
   }
@@ -552,11 +530,38 @@ export async function signUp(
   return createFreshEmailAccount(email, password, displayName)
 }
 
+/** Minimal profile from the Auth user, used when the Firestore
+ * profile repair fails after a successful sign-in: the login
+ * itself succeeded, so it must not be reported as failed (rules
+ * publish lag etc.). AuthContext retries ensure + subscribes, so
+ * the real profile lands moments later. */
+function fallbackProfile(user: User): UserProfile {
+  return {
+    uid: user.uid,
+    displayName: user.displayName ?? '',
+    email: user.email ?? '',
+    createdAt: 0,
+    demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
+    realBalanceUsd: 0,
+    role: 'user',
+    isAnonymous: false,
+    publicUid: displayPublicUid(user.uid, undefined),
+    totalDepositsUsd: 0,
+  }
+}
+
 /** Sign in with email + password. Also repairs a missing profile. */
 export async function signIn(email: string, password: string): Promise<UserProfile> {
   const { auth } = getFirebase()
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password)
-  return ensureUserProfile(cred.user)
+  try {
+    return await ensureUserProfile(cred.user)
+  } catch (err) {
+    // Auth succeeded; only the profile repair failed. Do not fail
+    // the login for that (NIrob, 2026-12-27).
+    console.error('[cryptonixx] profile repair after sign-in failed:', err)
+    return fallbackProfile(cred.user)
+  }
 }
 
 /** Sign out the current user. */

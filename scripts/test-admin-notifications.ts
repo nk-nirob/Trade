@@ -99,10 +99,10 @@ const manifest = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8'))
 assert(manifest.name === 'CRYPTONIXX' && manifest.display === 'standalone', 'manifest: CRYPTONIXX standalone app')
 assert(manifest.icons.some((i: { sizes: string }) => i.sizes === '192x192'), 'manifest has 192 icon')
 assert(manifest.icons.some((i: { sizes: string }) => i.sizes === '512x512'), 'manifest has 512 icon')
-// Admin is its own separate app now (NIrob, 2026-12-26): no shortcut
-// inside the user app; /nkadmin installs "CRYPTONIXX Admin" instead.
+// Admin is its own separate deployment/app (NIrob, 2026-12-27):
+// no admin route in the user website at all.
 const adminManifest = JSON.parse(readFileSync('public/manifest-admin.webmanifest', 'utf8'))
-assert(adminManifest.name === 'CRYPTONIXX Admin' && adminManifest.start_url === '/nkadmin' && adminManifest.id === '/nkadmin', 'admin manifest: CRYPTONIXX Admin separate app')
+assert(adminManifest.name === 'CRYPTONIXX Admin' && adminManifest.start_url === '/' && adminManifest.id === '/', 'admin manifest: CRYPTONIXX Admin separate app')
 const indexHtml = readFileSync('index.html', 'utf8')
 assert(indexHtml.includes('rel="manifest"'), 'index links manifest')
 assert(indexHtml.includes('apple-touch-icon'), 'iOS home-screen icon linked')

@@ -1,10 +1,45 @@
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
+
+/**
+ * Build-mode split (NIrob, 2026-12-27): VITE_APP_MODE=admin builds
+ * the separate Admin deployment (panel at "/", CRYPTONIXX Admin
+ * app, noindex). Default/user builds are the user website with no
+ * Admin Panel route or chunk at all.
+ */
+const isAdminMode = process.env.VITE_APP_MODE === 'admin'
+
+function adminIndexHtml(): Plugin {
+  return {
+    name: 'cryptonixx-admin-index-html',
+    transformIndexHtml(html) {
+      if (!isAdminMode) return html
+      return html
+        .replace('/manifest.webmanifest', '/manifest-admin.webmanifest')
+        .replace(
+          '<meta id="apple-app-title" name="apple-mobile-web-app-title" content="CRYPTONIXX" />',
+          '<meta id="apple-app-title" name="apple-mobile-web-app-title" content="CRYPTONIXX Admin" />',
+        )
+        .replace(
+          /<title>[^<]*<\/title>/,
+          '<title>CRYPTONIXX Admin</title>',
+        )
+        .replace(
+          '<meta name="robots" content="index, follow" />',
+          '<meta name="robots" content="noindex, nofollow" />',
+        )
+        .replaceAll(
+          'https://cryptonixx.vercel.app/',
+          'https://cryptonixx-admin.vercel.app/',
+        )
+    },
+  }
+}
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), adminIndexHtml()],
   build: {
     rollupOptions: {
       output: {
