@@ -50,6 +50,7 @@ import {
 import { getFirebase } from '../config/firebase'
 import { isOnlineFromLastSeen, ONLINE_WINDOW_MS, timestampToMs } from './presence'
 import { serverNowMs } from './serverClock'
+import { displayPublicUid, isValidPublicUid } from './affiliateRules'
 
 export const MAX_ADMIN_BALANCE_USD = 1_000_000
 export const ADMIN_USER_LIST_LIMIT = 100
@@ -67,6 +68,12 @@ export interface AdminUserRow {
   realBalanceUsd: number
   role: 'user' | 'admin'
   isAnonymous: boolean
+  /** 8-character public UID (stored claim, else deterministic derivation). */
+  publicUid: string
+  /** Referrer's 8-char UID when the account joined via a referral link. */
+  referredByCode?: string
+  /** Lifetime approved deposits (USD) — drives the affiliate tier. */
+  totalDepositsUsd: number
   lastSeenMs: number | null
   isOnline: boolean
 }
@@ -86,6 +93,7 @@ export type AdminAuditType =
   | 'deposit_reject'
   | 'withdraw_approve'
   | 'withdraw_reject'
+  | 'affiliate_credit'
 
 export interface AdminAuditRecord {
   id: string
@@ -145,6 +153,16 @@ function toAdminUserRow(
         : 0,
     role: data.role === 'admin' ? 'admin' : 'user',
     isAnonymous: data.isAnonymous === true,
+    publicUid: displayPublicUid(uid, data.publicUid),
+    referredByCode: isValidPublicUid(data.referredByCode)
+      ? data.referredByCode
+      : undefined,
+    totalDepositsUsd:
+      typeof data.totalDepositsUsd === 'number' &&
+      Number.isFinite(data.totalDepositsUsd) &&
+      data.totalDepositsUsd >= 0
+        ? data.totalDepositsUsd
+        : 0,
     lastSeenMs,
     // Online = lastSeen within the 90s window AND the stored flag agrees
     // (the flag alone can go stale if a tab dies before its unload write).
@@ -400,7 +418,9 @@ export async function listAuditLog(
                   ? 'withdraw_approve'
                   : data.type === 'withdraw_reject'
                     ? 'withdraw_reject'
-                    : 'balance_adjust'
+                    : data.type === 'affiliate_credit'
+                      ? 'affiliate_credit'
+                      : 'balance_adjust'
     return {
       id: d.id,
       type,

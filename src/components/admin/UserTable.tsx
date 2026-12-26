@@ -50,6 +50,7 @@ function UserCard({
             )}
           </div>
           <div className="mt-0.5 truncate text-xs text-slate-400">{user.email || '—'}</div>
+          <div className="mt-0.5 font-mono text-xs text-slate-500">UID {user.publicUid}</div>
         </div>
         <StatusPill online={user.isOnline} />
       </div>
@@ -127,6 +128,7 @@ export default function UserTable({
                     {user.email || '—'}
                     {user.isAnonymous && ' · Anonymous'}
                   </div>
+                  <div className="font-mono text-xs text-slate-500">UID {user.publicUid}</div>
                 </td>
                 <td className="px-4 py-3 font-mono font-bold text-white">
                   {formatUsd(user.liveBalanceUsd)}

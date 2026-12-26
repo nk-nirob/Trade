@@ -14,6 +14,7 @@ import { useState, type FormEvent } from 'react'
 import { Eye, EyeOff, UserPlus } from 'lucide-react'
 import { AuthShell, authInputClassName, authLabelClassName } from '../components/AuthShell'
 import { friendlyAuthError, signUp } from '../services/auth'
+import { storedReferral } from '../services/affiliate'
 
 export default function SignUp({
   onSuccess,
@@ -31,6 +32,7 @@ export default function SignUp({
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [referral] = useState(() => storedReferral())
   const [error, setError] = useState<string | null>(null)
 
   const submit = async (e: FormEvent) => {
@@ -81,6 +83,15 @@ export default function SignUp({
       }
     >
       <form onSubmit={submit} className="space-y-4" noValidate>
+        {referral && (
+          <p className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-center text-xs font-semibold text-slate-200">
+            Referral code{' '}
+            <span className="font-mono font-bold tracking-widest text-white">
+              {referral.code}
+            </span>{' '}
+            will be applied to your account.
+          </p>
+        )}
         <div>
           <label htmlFor="signup-name" className={authLabelClassName}>
             Display name

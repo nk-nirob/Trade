@@ -54,6 +54,13 @@ import {
   REGISTERED_STARTING_BALANCE_USD,
 } from './WalletService'
 import { resetTradingAccount } from './firestoreAccount'
+import {
+  displayPublicUid,
+  isValidPublicUid,
+  publicUidCandidates,
+  shouldApplyReferral,
+} from './affiliateRules'
+import { clearStoredReferral, storedReferral } from './affiliate'
 import type { UserProfile } from '../types'
 
 /** Firestore document id for a user's profile. */
@@ -122,6 +129,19 @@ function toUserProfile(uid: string, data: DocumentData): UserProfile {
         : 0,
     role: data.role === 'admin' ? 'admin' : 'user',
     isAnonymous: data.isAnonymous === true,
+    // 8-character public UID: stored (claimed) value wins; profiles
+    // predating it display the deterministic derivation until the
+    // backfill on next sign-in stores it (see ensureProfile below).
+    publicUid: displayPublicUid(uid, data.publicUid),
+    referredByCode: isValidPublicUid(data.referredByCode)
+      ? data.referredByCode
+      : undefined,
+    totalDepositsUsd:
+      typeof data.totalDepositsUsd === 'number' &&
+      Number.isFinite(data.totalDepositsUsd) &&
+      data.totalDepositsUsd >= 0
+        ? data.totalDepositsUsd
+        : 0,
   }
 }
 
@@ -174,6 +194,165 @@ export function subscribeUserProfile(
   )
 }
 
+/** Sentinel: the candidate UID is already claimed by another account. */
+class PublicUidTaken extends Error {}
+
+function isPermissionDenied(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code ?? ''
+  return code === 'permission-denied' || code === 'firestore/permission-denied'
+}
+
+function profileCreatedAtMs(data: DocumentData): number {
+  const createdAt = data.createdAt
+  return typeof createdAt === 'number'
+    ? createdAt
+    : typeof createdAt?.toMillis === 'function'
+      ? createdAt.toMillis()
+      : 0
+}
+
+/**
+ * Ensure the profile, claiming the 8-character public UID and
+ * attaching any stored referral code (2026-12-26):
+ * - New profile: `publicUid` is claimed in `uidRegistry/{code}`
+ *   (create-only) in the same transaction; on a collision with a
+ *   different account the next salted candidate is tried, so claimed
+ *   codes are unique. A stored `?ref=` code becomes `referredByCode`
+ *   (+ a `referrals/{uid}` doc for the referrer's panel) — never for
+ *   anonymous guest creation, only registered creation / guest
+ *   upgrade, and never self-referral.
+ * - Existing profile: a missing `publicUid` is backfilled (claimed
+ *   the same way) on sign-in; the guest -> registered upgrade also
+ *   attaches a stored referral. `publicUid`/`referredByCode` are
+ *   immutable once set (rules enforce it).
+ * - If the updated firestore.rules are not published yet, the write
+ *   is denied and we fall back to the legacy profile shape so
+ *   sign-up NEVER breaks; the UID still displays via the
+ *   deterministic derivation and backfills after publishing.
+ */
+async function ensureProfile(user: User, anonymous: boolean): Promise<UserProfile> {
+  const { db } = getFirebase()
+  const ref = doc(db, PROFILE_COLLECTION, user.uid)
+  const candidates = publicUidCandidates(user.uid)
+  const stored = anonymous ? null : storedReferral()
+  let consumedReferral = false
+  for (const candidate of candidates) {
+    try {
+      const profile = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref)
+        if (snap.exists()) {
+          const data = snap.data()
+          const storedCode = isValidPublicUid(data.publicUid) ? data.publicUid : null
+          const code = storedCode ?? candidate
+          const registryRef = doc(db, 'uidRegistry', code)
+          const registrySnap = await tx.get(registryRef)
+          const registryOwner = registrySnap.exists() ? registrySnap.data().uid : null
+          if (!storedCode && registryOwner !== null && registryOwner !== user.uid) {
+            throw new PublicUidTaken(code)
+          }
+          const isUpgrade = !anonymous && !user.isAnonymous && data.isAnonymous === true
+          const applyReferral =
+            !anonymous &&
+            shouldApplyReferral({
+              stored,
+              ownCandidateCodes: candidates,
+              existingReferredByCode: data.referredByCode,
+              isNewOrUpgrade: isUpgrade,
+              profileCreatedAtMs: profileCreatedAtMs(data),
+            })
+          const referralRef = doc(db, 'referrals', user.uid)
+          const referralSnap = applyReferral ? await tx.get(referralRef) : null
+          const updates: Record<string, unknown> = {}
+          if (isUpgrade) {
+            updates.displayName = user.displayName ?? data.displayName ?? ''
+            updates.email = user.email ?? data.email ?? ''
+            updates.demoBalanceUsd = REGISTERED_STARTING_BALANCE_USD
+            updates.isAnonymous = false
+          }
+          if (!storedCode) updates.publicUid = code
+          if (applyReferral && stored) updates.referredByCode = stored.code
+          if (registryOwner === null) {
+            tx.set(registryRef, { uid: user.uid, createdAt: serverTimestamp() })
+          }
+          if (applyReferral && stored && referralSnap && !referralSnap.exists()) {
+            tx.set(referralRef, {
+              referredUid: user.uid,
+              referrerCode: stored.code,
+              displayName: (user.displayName ?? data.displayName ?? 'Trader') || 'Trader',
+              totalDepositsUsd: 0,
+              createdAt: serverTimestamp(),
+            })
+          }
+          if (Object.keys(updates).length > 0) tx.update(ref, updates)
+          consumedReferral = applyReferral || isUpgrade
+          return toUserProfile(user.uid, { ...data, ...updates })
+        }
+        // Brand-new profile.
+        const registryRef = doc(db, 'uidRegistry', candidate)
+        const registrySnap = await tx.get(registryRef)
+        if (registrySnap.exists() && registrySnap.data().uid !== user.uid) {
+          throw new PublicUidTaken(candidate)
+        }
+        const applyReferral =
+          !anonymous &&
+          shouldApplyReferral({
+            stored,
+            ownCandidateCodes: candidates,
+            existingReferredByCode: undefined,
+            isNewOrUpgrade: true,
+            profileCreatedAtMs: 0,
+          })
+        const referralRef = doc(db, 'referrals', user.uid)
+        const referralSnap = applyReferral ? await tx.get(referralRef) : null
+        const data: Record<string, unknown> = {
+          uid: user.uid,
+          displayName: anonymous ? 'Guest' : (user.displayName ?? ''),
+          email: anonymous ? '' : (user.email ?? ''),
+          createdAt: serverTimestamp(),
+          demoBalanceUsd: anonymous
+            ? ANONYMOUS_DEMO_BALANCE_USD
+            : REGISTERED_STARTING_BALANCE_USD,
+          realBalanceUsd: 0,
+          totalDepositsUsd: 0,
+          role: 'user',
+          isAnonymous: anonymous,
+          publicUid: candidate,
+          ...(applyReferral && stored ? { referredByCode: stored.code } : {}),
+        }
+        tx.set(ref, data)
+        if (!registrySnap.exists()) {
+          tx.set(registryRef, { uid: user.uid, createdAt: serverTimestamp() })
+        }
+        if (applyReferral && stored && referralSnap && !referralSnap.exists()) {
+          tx.set(referralRef, {
+            referredUid: user.uid,
+            referrerCode: stored.code,
+            displayName: (user.displayName ?? 'Trader') || 'Trader',
+            totalDepositsUsd: 0,
+            createdAt: serverTimestamp(),
+          })
+        }
+        consumedReferral = !anonymous
+        return toUserProfile(user.uid, { ...data, createdAt: Date.now() })
+      })
+      if (consumedReferral) clearStoredReferral()
+      return profile
+    } catch (err) {
+      if (err instanceof PublicUidTaken) continue
+      if (isPermissionDenied(err)) {
+        // Updated rules not published yet — legacy shape, never block
+        // sign-up. The referral stays stored for the recovery path in
+        // shouldApplyReferral once the rules land.
+        return anonymous ? legacyEnsureAnonymousProfile(user) : legacyEnsureUserProfile(user)
+      }
+      throw err
+    }
+  }
+  // Every candidate claimed by someone else (astronomically unlikely):
+  // fall back to the legacy shape; display still derives a UID.
+  return anonymous ? legacyEnsureAnonymousProfile(user) : legacyEnsureUserProfile(user)
+}
+
 /**
  * Create the Firestore profile for a newly REGISTERED user — inside a
  * transaction, only when `users/{uid}` does not exist yet. New
@@ -186,8 +365,16 @@ export function subscribeUserProfile(
  * Firebase user is no longer anonymous, the profile is converted to a
  * registered one in the same transaction: `isAnonymous: false`,
  * `demoBalanceUsd: 10,000`, email/displayName taken from the linked account.
+ *
+ * Also claims/backfills the 8-character public UID and attaches a
+ * stored referral code — see `ensureProfile`.
  */
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
+  return ensureProfile(user, false)
+}
+
+/** Legacy registered-profile ensure (pre-UID shape) — rules fallback. */
+async function legacyEnsureUserProfile(user: User): Promise<UserProfile> {
   const { db } = getFirebase()
   const ref = doc(db, PROFILE_COLLECTION, user.uid)
   const profile = await runTransaction(db, async (tx) => {
@@ -217,16 +404,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
       isAnonymous: false,
     }
     tx.set(ref, data)
-    return {
-      uid: user.uid,
-      displayName: data.displayName,
-      email: data.email,
-      createdAt: Date.now(),
-      demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
-      realBalanceUsd: 0,
-      role: 'user' as const,
-      isAnonymous: false,
-    }
+    return toUserProfile(user.uid, { ...data, createdAt: Date.now() })
   })
   return profile
 }
@@ -236,9 +414,16 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
  * transaction, only when `users/{uid}` does not exist yet. Guests get
  * the $10,000 demo balance, the `user` role, `isAnonymous: true`,
  * displayName 'Guest' and an empty email. Safe to call on every
- * auth-state change: existing profiles are left untouched.
+ * auth-state change: existing profiles are left untouched except a
+ * missing public UID backfill (the guest UID is stable — the same
+ * uid survives the later upgrade to a registered account).
  */
 export async function ensureAnonymousProfile(user: User): Promise<UserProfile> {
+  return ensureProfile(user, true)
+}
+
+/** Legacy anonymous-profile ensure (pre-UID shape) — rules fallback. */
+async function legacyEnsureAnonymousProfile(user: User): Promise<UserProfile> {
   const { db } = getFirebase()
   const ref = doc(db, PROFILE_COLLECTION, user.uid)
   const profile = await runTransaction(db, async (tx) => {
@@ -255,16 +440,7 @@ export async function ensureAnonymousProfile(user: User): Promise<UserProfile> {
       isAnonymous: true,
     }
     tx.set(ref, data)
-    return {
-      uid: user.uid,
-      displayName: data.displayName,
-      email: data.email,
-      createdAt: Date.now(),
-      demoBalanceUsd: ANONYMOUS_DEMO_BALANCE_USD,
-      realBalanceUsd: 0,
-      role: 'user' as const,
-      isAnonymous: true,
-    }
+    return toUserProfile(user.uid, { ...data, createdAt: Date.now() })
   })
   return profile
 }

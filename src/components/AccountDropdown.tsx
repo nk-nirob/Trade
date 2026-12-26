@@ -5,7 +5,7 @@
  * or "DEMO ACCOUNT" (white/slate) over the active balance in bold white —
  * plus a chevron that rotates when open. Tapping the pill toggles a dark
  * panel underneath with:
- *   - profile header: email, "ID: <accountId>", "Currency: USD" (plain
+ *   - profile header: email, "UID: <8-char UID>", "Currency: USD" (plain
  *     text — no CHANGE button, no currency switching, no profit %,
  *     no tier, no daily limit)
  *   - "Live Account" radio row (realBalanceUsd) with ONLY a "Deposit Now"
@@ -159,7 +159,7 @@ export default function AccountDropdown({
             ) : (
               <p className="text-sm font-semibold text-white">Guest</p>
             )}
-            <p className="mt-0.5 truncate text-xs text-slate-400">ID: {accountId}</p>
+            <p className="mt-0.5 truncate text-xs text-slate-400">UID: {accountId}</p>
             <p className="mt-0.5 text-xs text-slate-400">Currency: USD</p>
           </div>
 

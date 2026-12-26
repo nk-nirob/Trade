@@ -81,6 +81,7 @@ const NotificationsModal = lazy(() => import('../components/NotificationsModal')
 const WithdrawModal = lazy(() => import('../components/WithdrawModal'))
 const TransactionsModal = lazy(() => import('../components/TransactionsModal'))
 const SignalsPanel = lazy(() => import('../components/SignalsPanel'))
+const AffiliateModal = lazy(() => import('../components/AffiliateModal'))
 import PairBadges from '../components/PairBadges'
 import { serverNowMs, subscribeServerClock } from '../services/serverClock'
 import { deviceCapability } from '../services/deviceCapability'
@@ -159,6 +160,8 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
+import { reportSettledRealTrades } from '../services/affiliate'
+import { displayPublicUid } from '../services/affiliateRules'
 import { subscribeChartUploads } from '../services/chartUploads'
 import {
   continuousDisplayPrice,
@@ -1412,6 +1415,31 @@ export default function Trade({
     leaderboardSyncKeyRef.current = key
     void syncOwnLeaderboardEntry(user.uid, name, ownRealStats)
   }, [user, isLocalGuest, profile, snapshot, ownRealStats])
+
+  // Affiliate ledger: if this account joined via a referral link,
+  // report settled LIVE trades so the referrer accrues earnings at
+  // the tier set by this account's total approved deposits. Runs on
+  // load (reconciles trades settled while away) and whenever history
+  // changes; deterministic ledger ids + a local reported-set make it
+  // idempotent. Demo trades never count. Best-effort until the
+  // updated rules are published.
+  const affiliateReportKeyRef = useRef('')
+  useEffect(() => {
+    if (!user || isLocalGuest || isAnonymous || !snapshot || !profile?.referredByCode) return
+    const settledReal = snapshot.history.filter(
+      (t) => t.status === 'CLOSED' && (t.accountMode ?? 'demo') === 'real',
+    )
+    if (settledReal.length === 0) return
+    const key = `${user.uid}|${profile.referredByCode}|${profile.totalDepositsUsd ?? 0}|${settledReal.map((t) => t.id).join(',')}`
+    if (affiliateReportKeyRef.current === key) return
+    affiliateReportKeyRef.current = key
+    void reportSettledRealTrades({
+      uid: user.uid,
+      referredByCode: profile.referredByCode,
+      totalDepositsUsd: profile.totalDepositsUsd ?? 0,
+      history: snapshot.history,
+    })
+  }, [user, isLocalGuest, isAnonymous, snapshot, profile])
 
   // Publish open LIVE (Real-mode) trades to liveTrades/{tradeId} for
   // the Admin panel's UP/DOWN totals + Auto Mode, and delete each doc
@@ -4126,7 +4154,7 @@ export default function Trade({
             demoBalanceUsd={demoBalance}
             realBalanceUsd={realBalance}
             email={profile?.email || user?.email || ''}
-            accountId={user?.uid ?? ''}
+            accountId={user ? displayPublicUid(user.uid, profile?.publicUid) : ''}
             align="right"
             onSelectMode={applyAccountMode}
             onDeposit={() => setShowDepositModal(true)}
@@ -4167,7 +4195,7 @@ export default function Trade({
             demoBalanceUsd={demoBalance}
             realBalanceUsd={realBalance}
             email={profile?.email || user?.email || ''}
-            accountId={user?.uid ?? ''}
+            accountId={user ? displayPublicUid(user.uid, profile?.publicUid) : ''}
             align="left"
             onSelectMode={applyAccountMode}
             onDeposit={() => setShowDepositModal(true)}
@@ -5562,7 +5590,7 @@ export default function Trade({
           }}
           onWithdraw={() => setPanel('withdraw')}
           onTransactions={() => setPanel('transactions')}
-          accountId={user?.uid ?? ''}
+          accountId={user ? displayPublicUid(user.uid, profile?.publicUid) : ''}
           displayName={profile?.displayName || user?.displayName || 'Trader'}
           email={profile?.email || user?.email || ''}
           createdAt={profile?.createdAt ?? accountCreatedAt}
@@ -5616,6 +5644,20 @@ export default function Trade({
               setPanel(null)
             }}
             onClose={() => setPanel(null)}
+          />
+        </Suspense>
+      )}
+      {panel === 'affiliate' && (
+        <Suspense fallback={null}>
+          <AffiliateModal
+            uid={user?.uid ?? ''}
+            publicUid={user ? displayPublicUid(user.uid, profile?.publicUid) : ''}
+            canUse={!isLocalGuest && !isAnonymous}
+            onClose={() => setPanel(null)}
+            onGoSignUp={() => {
+              setPanel(null)
+              onGoSignUp()
+            }}
           />
         </Suspense>
       )}

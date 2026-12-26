@@ -62,7 +62,6 @@ import type { User } from 'firebase/auth'
 import {
   ensureAnonymousProfile,
   ensureUserProfile,
-  getUserProfile,
   onAuthChanged,
   signInAnonymouslyUser,
   signOut as authSignOut,
@@ -73,6 +72,7 @@ import {
   REGISTERED_STARTING_BALANCE_USD,
 } from '../services/WalletService'
 import { seedTradingAccountIfNeeded, seedTradingAccountMirrorIfNeeded } from '../services/firestoreAccount'
+import { publicUidFor } from '../services/affiliateRules'
 import type { UserProfile } from '../types'
 
 /** localStorage key for the local-only guest fallback identity. */
@@ -136,6 +136,9 @@ function makeLocalGuestProfile(identity: LocalGuestIdentity): UserProfile {
     realBalanceUsd: 0,
     role: 'user',
     isAnonymous: true,
+    // Stable on this device (derived from the stored local-guest uid).
+    publicUid: publicUidFor(identity.uid),
+    totalDepositsUsd: 0,
   }
 }
 
@@ -279,15 +282,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setProfile(null)
       void (async () => {
         try {
-          const existing = await getUserProfile(nextUser.uid)
-          if (cancelled) return
-          const ensured = existing
-            ? nextUser.isAnonymous
-              ? existing
-              : await ensureUserProfile(nextUser)
-            : nextUser.isAnonymous
-              ? await ensureAnonymousProfile(nextUser)
-              : await ensureUserProfile(nextUser)
+          // ensure* also backfills a missing 8-char public UID (and
+          // attaches a stored referral on upgrade), so it runs for
+          // existing profiles too, guests included.
+          const ensured = nextUser.isAnonymous
+            ? await ensureAnonymousProfile(nextUser)
+            : await ensureUserProfile(nextUser)
           if (cancelled) return
           setProfile(ensured)
           // Seed a fresh trading account when the user has no persisted

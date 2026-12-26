@@ -222,4 +222,25 @@ export interface UserProfile {
   role?: 'user' | 'admin'
   /** True for anonymous guest profiles (no email/password account). */
   isAnonymous?: boolean
+  /**
+   * 8-character public UID (also the referral code), claimed in
+   * `uidRegistry` at profile creation and immutable afterwards.
+   * Absent on profiles created before 2026-12-26 (or before the
+   * updated rules are published) — display falls back to the
+   * deterministic derivation in `src/services/affiliateRules.ts`,
+   * and the stored value is backfilled on next sign-in.
+   */
+  publicUid?: string
+  /**
+   * Referrer's 8-character UID when the account was created via a
+   * `?ref=CODE` link. Set once at creation / guest upgrade, then
+   * immutable (enforced in firestore.rules).
+   */
+  referredByCode?: string
+  /**
+   * Lifetime total of APPROVED deposits (USD), maintained only by
+   * the admin deposit-accept batch. Drives the affiliate tier the
+   * referrer earns on this user's Real turnover. $0 when absent.
+   */
+  totalDepositsUsd?: number
 }

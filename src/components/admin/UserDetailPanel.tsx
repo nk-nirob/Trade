@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react'
-import { ShieldAlert, Wallet, X } from 'lucide-react'
+import { ShieldAlert, Users, Wallet, X } from 'lucide-react'
 import { formatUsd } from '../../lib/format'
 import { adjustRealBalance, adjustUserBalance, setUserRole, type AdminUserRow } from '../../services/admin'
+import {
+  adminCreditPendingEarnings,
+  fetchAffiliateData,
+  type AffiliateData,
+} from '../../services/affiliate'
+import { summarizeAffiliate } from '../../services/affiliateRules'
 import { formatExactTime, formatRelativeTime } from './format'
 
 const inputClassName =
@@ -39,8 +45,47 @@ export default function UserDetailPanel({
 
   const [roleInput, setRoleInput] = useState<'user' | 'admin'>(user.role)
   const [confirmRole, setConfirmRole] = useState(false)
+  const [affiliate, setAffiliate] = useState<AffiliateData | null>(null)
+  const [affiliateBusy, setAffiliateBusy] = useState(false)
+  const [affiliateMsg, setAffiliateMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+
   const [roleBusy, setRoleBusy] = useState(false)
   const [roleMsg, setRoleMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+
+  // Affiliate overview for this user as a referrer.
+  useEffect(() => {
+    let cancelled = false
+    setAffiliate(null)
+    setAffiliateMsg(null)
+    void fetchAffiliateData(user.publicUid).then((data) => {
+      if (!cancelled) setAffiliate(data)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [user.publicUid])
+
+  const creditPending = async () => {
+    if (affiliateBusy) return
+    setAffiliateBusy(true)
+    setAffiliateMsg(null)
+    try {
+      const result = await adminCreditPendingEarnings(adminUid, user.uid, user.publicUid)
+      setAffiliateMsg({
+        kind: result.claimedCount > 0 ? 'ok' : 'err',
+        text:
+          result.claimedCount > 0
+            ? `${formatUsd(result.claimedUsd)} affiliate earnings credited to the Live balance.`
+            : 'No pending earnings could be credited.',
+      })
+      setAffiliate(await fetchAffiliateData(user.publicUid))
+      onChanged()
+    } catch {
+      setAffiliateMsg({ kind: 'err', text: 'Credit failed. Try again.' })
+    } finally {
+      setAffiliateBusy(false)
+    }
+  }
 
   // Reset the forms whenever a different user is selected.
   useEffect(() => {
@@ -143,8 +188,22 @@ export default function UserDetailPanel({
           </h3>
           <p className="mt-0.5 truncate text-xs text-slate-400">{user.email || '—'}</p>
           <p className="mt-1 text-xs text-slate-400">
-            UID: <span className="font-mono break-all text-slate-300">{user.uid}</span>
+            UID:{' '}
+            <span className="font-mono font-bold tracking-widest text-white">
+              {user.publicUid}
+            </span>
           </p>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Account ID: <span className="font-mono break-all">{user.uid}</span>
+          </p>
+          {user.referredByCode && (
+            <p className="mt-0.5 text-xs text-slate-400">
+              Referred by UID:{' '}
+              <span className="font-mono font-bold text-slate-200">
+                {user.referredByCode}
+              </span>
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -164,6 +223,12 @@ export default function UserDetailPanel({
         <div className="rounded-xl bg-ink-950 p-3">
           <dt className="text-xs text-slate-400">Real balance</dt>
           <dd className="mt-1 font-mono font-bold text-white">{formatUsd(user.realBalanceUsd)}</dd>
+        </div>
+        <div className="rounded-xl bg-ink-950 p-3">
+          <dt className="text-xs text-slate-400">Total deposits</dt>
+          <dd className="mt-1 font-mono font-bold text-white">
+            {formatUsd(user.totalDepositsUsd)}
+          </dd>
         </div>
         <div className="rounded-xl bg-ink-950 p-3">
           <dt className="text-xs text-slate-400">Status</dt>
@@ -347,6 +412,76 @@ export default function UserDetailPanel({
             </button>
           )}
         </div>
+      </div>
+
+      {/* Affiliate overview — this user as a referrer */}
+      <div className="mt-5 border-t border-ink-700 pt-4">
+        <h4 className="flex items-center gap-2 text-sm font-bold text-white">
+          <Users className="h-4 w-4 text-accent" /> Affiliate
+        </h4>
+        {affiliate === null ? (
+          <p className="mt-2 text-xs text-slate-400">Loading affiliate data…</p>
+        ) : affiliate.unavailable ? (
+          <p className="mt-2 text-xs text-slate-400">
+            Affiliate data is not available yet (updated Firestore rules not
+            published).
+          </p>
+        ) : (
+          (() => {
+            const summary = summarizeAffiliate(affiliate.referrals, affiliate.earnings)
+            return (
+              <>
+                <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
+                  <div className="rounded-xl bg-ink-950 p-3">
+                    <dt className="text-xs text-slate-400">Referred users</dt>
+                    <dd className="mt-1 font-mono font-bold text-white">
+                      {summary.referredCount}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-ink-950 p-3">
+                    <dt className="text-xs text-slate-400">Their deposits</dt>
+                    <dd className="mt-1 font-mono font-bold text-white">
+                      {formatUsd(summary.totalDepositsUsd)}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-ink-950 p-3">
+                    <dt className="text-xs text-slate-400">Turnover</dt>
+                    <dd className="mt-1 font-mono font-bold text-white">
+                      {formatUsd(summary.turnoverUsd)}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-ink-950 p-3">
+                    <dt className="text-xs text-slate-400">Pending / claimed</dt>
+                    <dd className="mt-1 font-mono font-bold text-white">
+                      {formatUsd(summary.pendingUsd)} / {formatUsd(summary.claimedUsd)}
+                    </dd>
+                  </div>
+                </dl>
+                {summary.pendingUsd > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void creditPending()}
+                    disabled={affiliateBusy}
+                    className="mt-3 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
+                  >
+                    {affiliateBusy
+                      ? 'Crediting…'
+                      : `Credit pending ${formatUsd(summary.pendingUsd)} to Live balance`}
+                  </button>
+                )}
+              </>
+            )
+          })()
+        )}
+        {affiliateMsg && (
+          <p
+            className={`mt-2 text-xs font-semibold ${
+              affiliateMsg.kind === 'ok' ? 'text-up' : 'text-down'
+            }`}
+          >
+            {affiliateMsg.text}
+          </p>
+        )}
       </div>
 
       {/* Change role */}

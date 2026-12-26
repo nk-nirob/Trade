@@ -74,6 +74,14 @@ rules_version = '2';
 //                                  admin-write, signed-in read
 //  settings/signals              — free auto signals published by an admin
 //                                  client; admin-write, signed-in read
+//  uidRegistry/{code}            — claimed 8-char public UIDs (also the
+//                                  referral code); create-only by owner
+//  referrals/{referredUid}       — one doc per referred account; read by
+//                                  referrer/referred/admin, deposits
+//                                  incremented by admin deposit accept
+//  affiliateEarnings/{uid_trade} — per-settled-Live-trade earning ledger;
+//                                  created by the referred user, claimed
+//                                  by the referrer into Live balance
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -115,9 +123,11 @@ service cloud.firestore {
         && d.email is string
         && d.email.size() <= 254
         && d.createdAt is timestamp
+        && validProfileAffiliateFields(uid, true)
         && d.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'demoBalanceUsd', 'role'])
         && d.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt',
-            'demoBalanceUsd', 'realBalanceUsd', 'role', 'isAnonymous']);
+            'demoBalanceUsd', 'realBalanceUsd', 'role', 'isAnonymous',
+            'publicUid', 'referredByCode', 'totalDepositsUsd']);
     }
 
     // Anonymous (temporary demo) profile shape: $10,000 demo balance,
@@ -136,18 +146,23 @@ service cloud.firestore {
         && d.email is string
         && d.email.size() <= 254
         && d.createdAt is timestamp
+        && validProfileAffiliateFields(uid, false)
         && d.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'demoBalanceUsd', 'role', 'isAnonymous'])
         && d.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt',
-            'demoBalanceUsd', 'realBalanceUsd', 'role', 'isAnonymous']);
+            'demoBalanceUsd', 'realBalanceUsd', 'role', 'isAnonymous',
+            'publicUid', 'totalDepositsUsd']);
     }
 
     // An owner update may change displayName, email, lastSeen and
     // isOnline only — never uid, role, demoBalanceUsd, createdAt or
     // isAnonymous. (Presence heartbeats write lastSeen/isOnline.
     // The one exception is the guest upgrade below.)
-    function validOwnerProfileUpdate() {
+    function validOwnerProfileUpdate(uid) {
       let d = request.resource.data;
-      return d.diff(resource.data).changedKeys().hasOnly(['displayName', 'email', 'lastSeen', 'isOnline'])
+      return d.diff(resource.data).changedKeys()
+          .hasOnly(['displayName', 'email', 'lastSeen', 'isOnline',
+            'publicUid', 'referredByCode'])
+        && validAffiliateBackfill(uid)
         && (!d.keys().hasAny(['isOnline']) || d.isOnline is bool)
         && (!d.keys().hasAny(['lastSeen']) || d.lastSeen is timestamp);
     }
@@ -162,7 +177,7 @@ service cloud.firestore {
     // exception, sign-up from a guest session always fails with
     // "Missing or insufficient permissions" AFTER the Auth account
     // has already been linked.
-    function validGuestUpgradeUpdate() {
+    function validGuestUpgradeUpdate(uid) {
       let d = request.resource.data;
       return resource.data.isAnonymous == true
         && d.isAnonymous == false
@@ -171,8 +186,10 @@ service cloud.firestore {
         && d.displayName.size() <= 80
         && d.email is string
         && d.email.size() <= 254
+        && validAffiliateBackfill(uid)
         && d.diff(resource.data).changedKeys()
-          .hasOnly(['displayName', 'email', 'demoBalanceUsd', 'isAnonymous']);
+          .hasOnly(['displayName', 'email', 'demoBalanceUsd', 'isAnonymous',
+            'publicUid', 'referredByCode']);
     }
 
     // An admin role change: only the `role` field may change, to
@@ -190,10 +207,98 @@ service cloud.firestore {
     // and it never affects trading.
     function validAdminRealBalanceUpdate() {
       let d = request.resource.data;
-      return d.diff(resource.data).changedKeys().hasOnly(['realBalanceUsd'])
+      let changed = d.diff(resource.data).changedKeys();
+      return changed.hasOnly(['realBalanceUsd', 'totalDepositsUsd'])
+        && changed.size() > 0
+        && (!changed.hasAny(['realBalanceUsd'])
+          || (d.realBalanceUsd is number
+            && d.realBalanceUsd >= 0
+            && d.realBalanceUsd <= 1000000))
+        && (!changed.hasAny(['totalDepositsUsd'])
+          || (d.totalDepositsUsd is number
+            && d.totalDepositsUsd >= numOr0(resource.data, 'totalDepositsUsd')
+            && d.totalDepositsUsd <= 10000000));
+    }
+
+
+    // ---- Public UID + affiliate (2026-12-26) ----------------------
+    // Every account has an 8-character public UID (Crockford base32,
+    // also its referral code), derived deterministically from the
+    // Firebase uid and CLAIMED in uidRegistry/{code} in the same
+    // transaction that stores it on the profile, so claimed codes are
+    // unique (collision -> salted variant, see affiliateRules.ts).
+    // publicUid and referredByCode are immutable once set.
+    function isPublicUid(v) {
+      return v is string && v.matches('^[0-9A-HJKMNP-TV-Z]{8}$');
+    }
+
+    function numOr0(data, key) {
+      return data.keys().hasAny([key]) && data[key] is number ? data[key] : 0;
+    }
+
+    // Optional affiliate fields on a NEW profile: totalDepositsUsd
+    // starts at 0 (only the admin deposit-accept batch increments
+    // it), publicUid must be claimed in uidRegistry by this uid in
+    // the same batch, and referredByCode (registered profiles only)
+    // must be a valid code different from the account's own UID
+    // (no self-referral).
+    function validProfileAffiliateFields(uid, allowReferral) {
+      let d = request.resource.data;
+      return (!d.keys().hasAny(['totalDepositsUsd']) || d.totalDepositsUsd == 0)
+        && (!d.keys().hasAny(['publicUid'])
+          || (isPublicUid(d.publicUid)
+            && getAfter(/databases/$(database)/documents/uidRegistry/$(d.publicUid)).data.uid == uid))
+        && (!d.keys().hasAny(['referredByCode'])
+          || (allowReferral && isPublicUid(d.referredByCode)
+            && (!d.keys().hasAny(['publicUid']) || d.referredByCode != d.publicUid)));
+    }
+
+    // Backfill guards for owner updates: publicUid / referredByCode
+    // may be ADDED only when absent before (immutable afterwards),
+    // the UID must be claimed in the registry in the same batch, and
+    // the referral code may not be the account's own UID.
+    function validAffiliateBackfill(uid) {
+      let d = request.resource.data;
+      let changed = d.diff(resource.data).changedKeys();
+      return (!changed.hasAny(['publicUid'])
+          || (!resource.data.keys().hasAny(['publicUid'])
+            && isPublicUid(d.publicUid)
+            && getAfter(/databases/$(database)/documents/uidRegistry/$(d.publicUid)).data.uid == uid))
+        && (!changed.hasAny(['referredByCode'])
+          || (!resource.data.keys().hasAny(['referredByCode'])
+            && isPublicUid(d.referredByCode)
+            && (!d.keys().hasAny(['publicUid']) || d.referredByCode != d.publicUid)));
+    }
+
+    // Affiliate self-claim credit: the owner may raise realBalanceUsd
+    // ONLY by exactly the amount of a pending affiliateEarnings doc
+    // addressed to their publicUid, claimed in the same transaction
+    // (the earning id is written to affiliateClaimEarningId so these
+    // rules can cross-check both halves with get/getAfter). This is
+    // the one owner write to realBalanceUsd that exists.
+    function validAffiliateClaimCredit(uid) {
+      let d = request.resource.data;
+      return d.diff(resource.data).changedKeys()
+          .hasOnly(['realBalanceUsd', 'affiliateClaimEarningId'])
+        && d.keys().hasAny(['affiliateClaimEarningId'])
+        && d.affiliateClaimEarningId is string
+        && resource.data.keys().hasAny(['publicUid'])
+        && get(/databases/$(database)/documents/affiliateEarnings/$(d.affiliateClaimEarningId)).data.status == 'pending'
+        && get(/databases/$(database)/documents/affiliateEarnings/$(d.affiliateClaimEarningId)).data.referrerCode == resource.data.publicUid
         && d.realBalanceUsd is number
-        && d.realBalanceUsd >= 0
-        && d.realBalanceUsd <= 1000000;
+        && d.realBalanceUsd <= 1000000
+        && math.abs((d.realBalanceUsd - numOr0(resource.data, 'realBalanceUsd'))
+            - get(/databases/$(database)/documents/affiliateEarnings/$(d.affiliateClaimEarningId)).data.earningUsd) <= 0.001
+        && getAfter(/databases/$(database)/documents/affiliateEarnings/$(d.affiliateClaimEarningId)).data.status == 'claimed'
+        && getAfter(/databases/$(database)/documents/affiliateEarnings/$(d.affiliateClaimEarningId)).data.claimedBy == uid;
+    }
+
+    // Affiliate tier from the referred user's total approved
+    // deposits (admin-maintained): <$10 -> 0%, $10-$199.99 -> 2%,
+    // >=$200 -> 5% (stays 5% above $500). Mirrors affiliateRules.ts.
+    function affiliateRate(totalDepositsUsd) {
+      return totalDepositsUsd >= 200 ? 0.05
+        : totalDepositsUsd >= 10 ? 0.02 : 0;
     }
 
     // ---- Live demo balance (admin adjustments) -------------------
@@ -228,7 +333,8 @@ service cloud.firestore {
         && (d.type == 'balance_adjust' || d.type == 'real_balance_adjust'
           || d.type == 'role_change' || d.type == 'indicator_change'
           || d.type == 'deposit_approve' || d.type == 'deposit_reject'
-          || d.type == 'withdraw_approve' || d.type == 'withdraw_reject')
+          || d.type == 'withdraw_approve' || d.type == 'withdraw_reject'
+          || d.type == 'affiliate_credit')
         && d.keys().hasAll(['type', 'targetUid', 'adminUid', 'createdAt']);
     }
 
@@ -591,7 +697,8 @@ service cloud.firestore {
       // Owner edits (incl. presence), the guest -> registered
       // upgrade, an admin role change, or an admin real-balance
       // change — never more than one of these.
-      allow update: if (isOwner(uid) && (validOwnerProfileUpdate() || validGuestUpgradeUpdate()))
+      allow update: if (isOwner(uid) && (validOwnerProfileUpdate(uid)
+          || validGuestUpgradeUpdate(uid) || validAffiliateClaimCredit(uid)))
         || (isAdmin() && validAdminRoleUpdate(uid))
         || (isAdmin() && validAdminRealBalanceUpdate());
       allow delete: if false;
@@ -720,75 +827,6 @@ service cloud.firestore {
       allow write: if isAdmin() && validPaymentSettings();
     }
 
-    // ---- Manual withdrawals ---------------------------------------
-    // A user-created withdrawal request (NIrob, 2026-12-21):
-    // registered users only (never anonymous), exact shape, method
-    // id/name snapshots as length-capped strings (dynamic methods),
-    // the user's receiving account validated per currency (BDT =
-    // phone number, USD = wallet address), and the requested USD
-    // amount may not exceed the profile's current realBalanceUsd.
-    // (Pending requests also reserve their amount in the client;
-    // rules cannot aggregate, so accept re-checks the balance.)
-    function validWithdrawCreate() {
-      let d = request.resource.data;
-      let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
-      return isSignedIn()
-        && request.auth.token.firebase.sign_in_provider != 'anonymous'
-        && d.uid == request.auth.uid
-        && d.displayName is string
-        && d.displayName.size() > 0
-        && d.displayName.size() <= 80
-        && d.email is string
-        && d.email.size() >= 3
-        && d.email.size() <= 254
-        && d.methodId is string
-        && d.methodId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
-        && d.methodName is string
-        && d.methodName.size() > 0
-        && d.methodName.size() <= 60
-        && (d.currency == 'BDT' || d.currency == 'USD')
-        && d.amountUsd is number
-        && d.amountUsd >= 1
-        && d.amountUsd <= 1000000
-        && profile.realBalanceUsd is number
-        && d.amountUsd <= profile.realBalanceUsd
-        && d.account is string
-        && (
-          (d.currency == 'BDT'
-            && d.account.matches('^[+0-9][0-9 -]{5,31}$'))
-          || (d.currency == 'USD'
-            && d.account.matches('^[A-Za-z0-9:_-]{8,128}$'))
-        )
-        && d.status == 'pending'
-        && d.createdAt == request.time
-        && d.keys().hasOnly(['uid', 'displayName', 'email', 'methodId',
-            'methodName', 'currency', 'amountUsd', 'account', 'status',
-            'createdAt']);
-    }
-
-    // Admin review — the double-deduction guard. A request may move
-    // ONLY from 'pending' to 'approved'/'rejected', touching only
-    // the review fields, with deductedUsd pinned to the request's
-    // amountUsd (exactly the requested dollars, never more/less).
-    // Re-accepting an already-reviewed request is denied, which
-    // fails the whole accept batch (status + balance deduction +
-    // audit), so a withdrawal can never be deducted twice.
-    function validWithdrawReview() {
-      let d = request.resource.data;
-      return resource.data.status == 'pending'
-        && d.reviewedAt == request.time
-        && d.reviewedBy == request.auth.uid
-        && (
-          (d.status == 'approved'
-            && d.diff(resource.data).changedKeys()
-              .hasOnly(['status', 'reviewedAt', 'reviewedBy', 'deductedUsd'])
-            && d.deductedUsd == resource.data.amountUsd)
-          || (d.status == 'rejected'
-            && d.diff(resource.data).changedKeys()
-              .hasOnly(['status', 'reviewedAt', 'reviewedBy']))
-        );
-    }
-
     // ---- Site notifications ---------------------------------------
     // Admin-managed announcements shown behind the Trade bell (see
     // `src/services/notifications.ts`). Any signed-in user may read
@@ -901,6 +939,131 @@ service cloud.firestore {
     match /settings/signals {
       allow read: if isSignedIn();
       allow write: if isAdmin() && validSignals();
+    }
+
+
+    // ---- Public UID registry --------------------------------------
+    // Claimed 8-char UIDs (see affiliateRules.ts). Signed-in users may
+    // read the registry (collision checks); a code may be claimed
+    // once, by its owner, and never changed or deleted — that is
+    // what makes public UIDs / referral codes unique.
+    match /uidRegistry/{code} {
+      allow read: if isSignedIn() && isPublicUid(code);
+      allow create: if isSignedIn()
+        && isPublicUid(code)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt']);
+      allow update, delete: if false;
+    }
+
+    // ---- Referrals -------------------------------------------------
+    // One doc per referred account, created by that account in the
+    // same transaction that sets referredByCode on its profile (the
+    // getAfter check ties the two). The referrer reads their referred
+    // users + deposit totals here; only an admin (deposit accept)
+    // increments totalDepositsUsd, never downwards.
+    match /referrals/{referredUid} {
+      allow read: if isAdmin() || isOwner(referredUid)
+        || (isSignedIn()
+          && resource.data.referrerCode
+            == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.publicUid);
+      allow create: if isOwner(referredUid)
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.resource.data.referredUid == referredUid
+        && isPublicUid(request.resource.data.referrerCode)
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() > 0
+        && request.resource.data.displayName.size() <= 80
+        && request.resource.data.totalDepositsUsd == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.keys().hasOnly(['referredUid', 'referrerCode',
+            'displayName', 'totalDepositsUsd', 'createdAt'])
+        && getAfter(/databases/$(database)/documents/users/$(referredUid)).data.referredByCode
+            == request.resource.data.referrerCode
+        && getAfter(/databases/$(database)/documents/users/$(referredUid)).data.publicUid
+            != request.resource.data.referrerCode;
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).changedKeys()
+          .hasOnly(['totalDepositsUsd'])
+        && request.resource.data.totalDepositsUsd is number
+        && request.resource.data.totalDepositsUsd >= resource.data.totalDepositsUsd
+        && request.resource.data.totalDepositsUsd <= 10000000;
+      allow delete: if false;
+    }
+
+    // ---- Affiliate earnings ledger ---------------------------------
+    // One doc per settled Live trade of a referred user, written by
+    // that user's client (turnover is self-reported, like
+    // leaderboard/liveTrades — but shape, tier rate, earning math,
+    // bounds and per-trade uniqueness are enforced here: the doc id
+    // is pinned to {referredUid}_{tradeId} and docs are create-only,
+    // so a trade can never accrue twice). The rate must equal the
+    // tier from the referred profile's admin-maintained
+    // totalDepositsUsd. Claiming moves pending -> claimed exactly
+    // once: by the referrer (tied to the Live-balance credit in the
+    // same transaction — see validAffiliateClaimCredit) or by an
+    // admin crediting from the panel (audit-logged by the client).
+    function validAffiliateEarningCreate(earningId) {
+      let d = request.resource.data;
+      let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && d.referredUid == request.auth.uid
+        && earningId == d.referredUid + '_' + d.tradeId
+        && d.tradeId is string
+        && d.tradeId.matches('^[A-Za-z0-9_-]{1,80}$')
+        && profile.keys().hasAny(['referredByCode'])
+        && d.referrerCode == profile.referredByCode
+        && d.symbol is string
+        && d.symbol.size() > 0
+        && d.symbol.size() <= 40
+        && d.amountUsd is number
+        && d.amountUsd >= 0.4
+        && d.amountUsd <= 25000
+        && d.rate == affiliateRate(numOr0(profile, 'totalDepositsUsd'))
+        && d.earningUsd is number
+        && math.abs(d.earningUsd - d.amountUsd * d.rate) <= 0.011
+        && ((d.earningUsd > 0 && d.status == 'pending')
+          || (d.earningUsd == 0 && d.status == 'recorded'))
+        && d.settledAtMs is number
+        && d.settledAtMs > 0
+        && d.createdAt == request.time
+        && d.keys().hasOnly(['referredUid', 'referrerCode', 'tradeId',
+            'symbol', 'amountUsd', 'rate', 'earningUsd', 'status',
+            'settledAtMs', 'createdAt']);
+    }
+
+    function validAffiliateClaimUpdate(earningId) {
+      let d = request.resource.data;
+      return resource.data.status == 'pending'
+        && d.status == 'claimed'
+        && d.claimedAt == request.time
+        && d.claimedBy == request.auth.uid
+        && d.diff(resource.data).changedKeys()
+          .hasOnly(['status', 'claimedAt', 'claimedBy', 'claimedVia'])
+        && (
+          (d.claimedVia == 'self'
+            && resource.data.referrerCode
+              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.publicUid
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.affiliateClaimEarningId
+              == earningId
+            && math.abs((getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.realBalanceUsd
+                - numOr0(get(/databases/$(database)/documents/users/$(request.auth.uid)).data, 'realBalanceUsd'))
+                - resource.data.earningUsd) <= 0.001)
+          || (d.claimedVia == 'admin' && isAdmin())
+        );
+    }
+
+    match /affiliateEarnings/{earningId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && resource.data.referredUid == request.auth.uid)
+        || (isSignedIn()
+          && resource.data.referrerCode
+            == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.publicUid);
+      allow create: if validAffiliateEarningCreate(earningId);
+      allow update: if validAffiliateClaimUpdate(earningId);
+      allow delete: if false;
     }
 
     // Everything else denied by default.

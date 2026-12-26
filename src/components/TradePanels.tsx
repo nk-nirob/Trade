@@ -32,6 +32,7 @@ import {
   TrendingUp,
   Trophy,
   User,
+  Users,
   X,
 } from 'lucide-react'
 import { OTC_PAIRS } from '../services/otcPairs'
@@ -72,6 +73,7 @@ export type TradePanelId =
   | 'more'
   | 'transactions'
   | 'withdraw'
+  | 'affiliate'
 
 /* ------------------------------------------------------------------ */
 /* Modal shell                                                         */
@@ -130,6 +132,7 @@ const SIDEBAR_ITEMS = [
   { id: 'signals', label: 'Signals', icon: Radio },
   { id: 'market', label: 'Market', icon: Store },
   { id: 'transactions', label: 'Transactions', icon: Receipt },
+  { id: 'affiliate', label: 'Affiliate', icon: Users },
   { id: 'more', label: 'More', icon: Ellipsis },
 ] as const
 
@@ -727,7 +730,7 @@ export function AccountModal({
       : '—'
   const rows: Array<[string, string]> = [
     ['Username', displayName],
-    ['Account ID', accountId],
+    ['UID', accountId],
     ['Email', email.trim() ? email : '—'],
     ['Account created', createdLabel],
     ['Account type', accountMode === 'real' ? 'Live' : 'Demo'],
@@ -1092,10 +1095,11 @@ export function MoreModal({
     { id: 'account', label: 'Account', icon: User },
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
     { id: 'signals', label: 'Free signals', icon: Radio },
-  { id: 'signals', label: 'Signals', icon: Radio },
     { id: 'market', label: 'Add a market', icon: Store },
     { id: 'transactions', label: 'Transactions', icon: Receipt },
+  { id: 'affiliate', label: 'Affiliate', icon: Users },
     { id: 'withdraw', label: 'Withdraw', icon: Receipt },
+    { id: 'affiliate', label: 'Affiliate', icon: Users },
   ]
   return (
     <Modal title="More" onClose={onClose}>

@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from 'react'
 import Home from './pages/Home'
 import { AuthProvider, useAuth } from './context/AuthContext'
+import { captureReferralFromUrl } from './services/affiliate'
 import type { OtcPair } from './types'
 
 export type Page = 'home' | 'trade' | 'signin' | 'signup' | 'admin'
@@ -34,6 +35,11 @@ function PageLoading() {
 const ADMIN_PATH = '/nkadmin'
 
 function AppContent() {
+  // Affiliate: capture ?ref=CODE on landing so it survives browsing
+  // and the guest -> registered upgrade until sign-up consumes it.
+  useEffect(() => {
+    captureReferralFromUrl()
+  }, [])
   // No loading gate: AuthContext provides an immediate local-guest
   // user at init, so Home/Trade render on the very first frame.
   const { user } = useAuth()

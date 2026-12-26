@@ -33,7 +33,9 @@ function actionBadge(record: AdminAuditRecord) {
                   ? 'Withdrawal accepted'
                   : record.type === 'withdraw_reject'
                     ? 'Withdrawal rejected'
-                    : 'Role change'}
+                    : record.type === 'affiliate_credit'
+                      ? 'Affiliate credit'
+                      : 'Role change'}
     </span>
   )
 }
@@ -75,7 +77,7 @@ function recordDetails(record: AdminAuditRecord) {
             </div>
           )}
         </>
-      ) : record.type === 'balance_adjust' || record.type === 'real_balance_adjust' ? (
+      ) : record.type === 'balance_adjust' || record.type === 'real_balance_adjust' || record.type === 'affiliate_credit' ? (
         <>
           <span className="font-mono text-xs break-all">{record.targetUid}</span>
           <div className="mt-0.5">

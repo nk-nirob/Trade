@@ -43,6 +43,7 @@ import { getFirebase } from '../config/firebase'
 import { requireAdmin } from './admin'
 import { timestampToMs } from './presence'
 import { balanceAfterDepositAccept } from './withdrawalRules'
+import { isValidPublicUid } from './affiliateRules'
 
 export type DepositCurrency = 'BDT' | 'USD'
 export type DepositStatus = 'pending' | 'approved' | 'rejected'
@@ -579,10 +580,15 @@ export async function reviewDepositRequest(
     throw new Error('This deposit request has already been reviewed.')
   }
 
-  const batch = writeBatch(db)
   let creditedUsd = 0
   let oldBalance: number | undefined
   let newBalance: number | undefined
+  // Affiliate tier tracking (2026-12-26): an approved deposit also
+  // increments the profile's lifetime totalDepositsUsd and, when the
+  // user was referred, their referrals doc — same atomic batch, so
+  // the referrer's tier/stats can never drift from credited deposits.
+  let newTotalDepositsUsd: number | undefined
+  let referralUpdate: { totalDepositsUsd: number } | null = null
 
   if (decision === 'approved') {
     const targetRef = doc(db, 'users', request.uid)
@@ -596,37 +602,79 @@ export async function reviewDepositRequest(
     if (newBalance > MAX_DEPOSIT_USD) {
       throw new Error('Crediting this deposit would exceed the maximum real balance.')
     }
-    batch.update(requestRef, {
-      status: 'approved',
-      reviewedAt: serverTimestamp(),
-      reviewedBy: adminUid,
-      creditedUsd,
-    })
-    batch.update(targetRef, { realBalanceUsd: newBalance })
-  } else {
-    batch.update(requestRef, {
-      status: 'rejected',
-      reviewedAt: serverTimestamp(),
-      reviewedBy: adminUid,
-    })
+    const storedTotal = targetSnap.data().totalDepositsUsd
+    const oldTotal =
+      typeof storedTotal === 'number' && Number.isFinite(storedTotal) && storedTotal >= 0
+        ? storedTotal
+        : 0
+    newTotalDepositsUsd = roundCents(oldTotal + creditedUsd)
+    if (isValidPublicUid(targetSnap.data().referredByCode)) {
+      const referralSnap = await getDoc(doc(db, 'referrals', request.uid))
+      if (referralSnap.exists()) {
+        const referralTotal = referralSnap.data().totalDepositsUsd
+        referralUpdate = {
+          totalDepositsUsd: roundCents(
+            (typeof referralTotal === 'number' && Number.isFinite(referralTotal)
+              ? referralTotal
+              : 0) + creditedUsd,
+          ),
+        }
+      }
+    }
   }
 
-  batch.set(doc(collection(db, 'adminAudit')), {
-    type: decision === 'approved' ? 'deposit_approve' : 'deposit_reject',
-    targetUid: request.uid,
-    adminUid,
-    depositRequestId: request.id,
-    methodId: request.methodId,
-    methodName: request.methodName,
-    currency: request.currency,
-    amountUsd: request.amountUsd,
-    ...(decision === 'approved' ? { oldBalance, newBalance } : {}),
-    reason:
-      decision === 'approved'
-        ? `Deposit approved (${request.methodName})`
-        : `Deposit rejected (${request.methodName})`,
-    createdAt: serverTimestamp(),
-  })
-  await batch.commit()
+  const buildBatch = (includeAffiliate: boolean) => {
+    const batch = writeBatch(db)
+    if (decision === 'approved') {
+      batch.update(requestRef, {
+        status: 'approved',
+        reviewedAt: serverTimestamp(),
+        reviewedBy: adminUid,
+        creditedUsd,
+      })
+      batch.update(doc(db, 'users', request.uid), {
+        realBalanceUsd: newBalance,
+        ...(includeAffiliate ? { totalDepositsUsd: newTotalDepositsUsd } : {}),
+      })
+      if (includeAffiliate && referralUpdate) {
+        batch.update(doc(db, 'referrals', request.uid), referralUpdate)
+      }
+    } else {
+      batch.update(requestRef, {
+        status: 'rejected',
+        reviewedAt: serverTimestamp(),
+        reviewedBy: adminUid,
+      })
+    }
+    batch.set(doc(collection(db, 'adminAudit')), {
+      type: decision === 'approved' ? 'deposit_approve' : 'deposit_reject',
+      targetUid: request.uid,
+      adminUid,
+      depositRequestId: request.id,
+      methodId: request.methodId,
+      methodName: request.methodName,
+      currency: request.currency,
+      amountUsd: request.amountUsd,
+      ...(decision === 'approved' ? { oldBalance, newBalance } : {}),
+      reason:
+        decision === 'approved'
+          ? `Deposit approved (${request.methodName})`
+          : `Deposit rejected (${request.methodName})`,
+      createdAt: serverTimestamp(),
+    })
+    return batch
+  }
+
+  try {
+    await buildBatch(true).commit()
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code ?? ''
+    if (code !== 'permission-denied' && code !== 'firestore/permission-denied') throw err
+    // Updated rules not published yet: the affiliate fields are
+    // denied by the old rules. The batch is atomic, so nothing was
+    // credited — retry with the legacy shape so deposit accept keeps
+    // working exactly as before.
+    await buildBatch(false).commit()
+  }
   return { creditedUsd }
 }
