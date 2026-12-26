@@ -40,7 +40,14 @@ import {
   NKB_BASE_PRICE,
 } from '../src/services/nkbPrice.ts'
 import { isNkb, OTC_PAIRS, RETIRED_PAIRS } from '../src/services/otcPairs.ts'
-import { nextAmountDown, nextAmountUp, percentAmount } from '../src/services/amountStep.ts'
+import {
+  clampPercent,
+  nextAmountDown,
+  nextAmountUp,
+  nextPercentDown,
+  nextPercentUp,
+  percentAmount,
+} from '../src/services/amountStep.ts'
 import { validateTradeAmount } from '../src/services/TradingService.ts'
 import type { NkbEvent } from '../src/types/index.ts'
 
@@ -263,6 +270,25 @@ check('standard stepper unchanged: $3,000 up stays (atMax)', (() => {
 check('NKB percent: 1% of $10,000 clamps to $100', percentAmount(10000, 1, 5, 25000) === 100)
 check('NKB percent: 1% of $100 clamps up to $5 min', percentAmount(100, 1, 5, 25000) === 5)
 check('NKB percent: 100% of $30,000 clamps to $25,000 max', percentAmount(30000, 100, 5, 25000) === 25000)
+// Investment % mode (NIrob, 2026-12-26): user sets any percent themselves.
+check('percent: arbitrary 37% of $1,010.22 = $373.78', percentAmount(1010.22, 37) === 373.78)
+check('percent: decimal 2.5% of $1,000 = $25', percentAmount(1000, 2.5) === 25)
+check('percent: 1% of $10 clamps up to $0.40 min', percentAmount(10, 1) === 0.4)
+check('percent: 100% of $50,000 clamps to $3,000 max', percentAmount(50000, 100) === 3000)
+check('percent: never above balance (100% of $20 = $20)', percentAmount(20, 100) === 20)
+check('clampPercent: 0 -> 1, 150 -> 100, 2.5 kept, NaN -> 1',
+  clampPercent(0) === 1 && clampPercent(150) === 100 && clampPercent(2.5) === 2.5 && clampPercent(NaN) === 1)
+check('percent stepper: 1% up -> 2%', nextPercentUp(1).percent === 2)
+check('percent stepper: 99% up -> 100%', nextPercentUp(99).percent === 100)
+check('percent stepper: 100% up stays (atMax)', (() => {
+  const r = nextPercentUp(100)
+  return r.percent === 100 && r.atMax === true
+})())
+check('percent stepper: 2% down -> 1%', nextPercentDown(2).percent === 1)
+check('percent stepper: 1% down stays (atMin)', (() => {
+  const r = nextPercentDown(1)
+  return r.percent === 1 && r.atMin === true
+})())
 check('NKB validate: $4.99 rejected', validateTradeAmount(4.99, 10000, 5, 25000) !== null)
 check('NKB validate: $5 accepted', validateTradeAmount(5, 10000, 5, 25000) === null)
 check('NKB validate: $25,000 accepted', validateTradeAmount(25000, 30000, 5, 25000) === null)

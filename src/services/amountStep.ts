@@ -47,12 +47,55 @@ export interface StepResult {
   atMax: boolean
 }
 
+/** Smallest Investment percent the user can set. */
+export const MIN_INVESTMENT_PERCENT = 1
+/** Largest Investment percent the user can set (whole balance). */
+export const MAX_INVESTMENT_PERCENT = 100
+
 /**
- * Investment as a percent of the available demo balance, in dollars.
- * `percent` is 1–100. The result is rounded to cents, never below the
- * pair's minimum and never above the pair's maximum or the available
- * balance (e.g. 10% of a $1,000.00 balance = $100.00). All arithmetic
- * is done in integer cents.
+ * Clamp a user-set Investment percent into 1–100. Decimals are kept
+ * (the user can set any percent they want, e.g. 2.5%); invalid input
+ * falls back to the minimum.
+ */
+export function clampPercent(percent: number): number {
+  if (!Number.isFinite(percent)) return MIN_INVESTMENT_PERCENT
+  return Math.min(MAX_INVESTMENT_PERCENT, Math.max(MIN_INVESTMENT_PERCENT, percent))
+}
+
+export interface PercentStepResult {
+  /** The next percent value. */
+  percent: number
+  /** True when the step was blocked because the percent is already at 1%. */
+  atMin: boolean
+  /** True when the step was blocked because the percent is already at 100%. */
+  atMax: boolean
+}
+
+/** One percent step up (+1%), capped at 100%. */
+export function nextPercentUp(percent: number): PercentStepResult {
+  const current = clampPercent(percent)
+  if (current >= MAX_INVESTMENT_PERCENT) {
+    return { percent: MAX_INVESTMENT_PERCENT, atMin: false, atMax: true }
+  }
+  return { percent: Math.min(MAX_INVESTMENT_PERCENT, current + 1), atMin: false, atMax: false }
+}
+
+/** One percent step down (−1%), floored at 1%. */
+export function nextPercentDown(percent: number): PercentStepResult {
+  const current = clampPercent(percent)
+  if (current <= MIN_INVESTMENT_PERCENT) {
+    return { percent: MIN_INVESTMENT_PERCENT, atMin: true, atMax: false }
+  }
+  return { percent: Math.max(MIN_INVESTMENT_PERCENT, current - 1), atMin: false, atMax: false }
+}
+
+/**
+ * Investment as a percent of the available balance, in dollars.
+ * `percent` is 1–100 (decimals allowed). The result is rounded to
+ * cents, never below the pair's minimum and never above the pair's
+ * maximum or the available balance (e.g. 10% of a $1,000.00 balance
+ * = $100.00). Arithmetic is done in integer cents / basis points so
+ * decimal percents never produce floating-point artefacts.
  */
 export function percentAmount(
   balanceUsd: number,
@@ -63,8 +106,8 @@ export function percentAmount(
   const minCents = Math.round(minTradeUsd * 100)
   const maxCents = Math.round(maxTradeUsd * 100)
   const balanceCents = Number.isFinite(balanceUsd) ? Math.max(0, Math.round(balanceUsd * 100)) : 0
-  const pct = Math.min(100, Math.max(1, Math.round(percent)))
-  const rawCents = Math.round((balanceCents * pct) / 100)
+  const basisPoints = Math.round(clampPercent(percent) * 100)
+  const rawCents = Math.round((balanceCents * basisPoints) / 10000)
   const capCents = Math.min(maxCents, balanceCents)
   const clamped = Math.max(minCents, Math.min(capCents, rawCents))
   return fromCents(clamped)

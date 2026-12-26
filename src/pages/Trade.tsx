@@ -210,7 +210,14 @@ import {
   type SiteNotification,
 } from '../services/notifications'
 import { useAuth } from '../context/AuthContext'
-import { nextAmountDown, nextAmountUp, percentAmount } from '../services/amountStep'
+import {
+  clampPercent,
+  nextAmountDown,
+  nextAmountUp,
+  nextPercentDown,
+  nextPercentUp,
+  percentAmount,
+} from '../services/amountStep'
 import { MAX_TRADE_USD, MIN_TRADE_USD } from '../services/TradingService'
 import {
   ANONYMOUS_DEMO_BALANCE_USD,
@@ -997,10 +1004,47 @@ export default function Trade({
   const [timeframeSeconds, setTimeframeSeconds] = useState<number>(60)
   const [chartType, setChartType] = useState<ChartType>('Candles')
   const [amount, setAmount] = useState('1')
-  /** Investment percent picker (SWITCH next to Investment): 1%–100% of balance. */
-  const [showPercentPicker, setShowPercentPicker] = useState(false)
-  /** Percent of balance the current amount was set from (null = set another way). */
-  const [selectedPercent, setSelectedPercent] = useState<number | null>(null)
+  /**
+   * Investment mode (SWITCH below the Investment box, NIrob
+   * 2026-12-26): 'usd' shows the dollar amount as before; 'percent'
+   * puts % in place of the dollar — no percent grid, the user sets
+   * any percent (1–100) themselves and the trade amount is that
+   * percent of the available balance. Mode and chosen percent are
+   * remembered in localStorage across trades and refreshes.
+   */
+  const [investmentMode, setInvestmentMode] = useState<'usd' | 'percent'>(() => {
+    try {
+      return localStorage.getItem('nkTraderInvestmentMode') === 'percent' ? 'percent' : 'usd'
+    } catch {
+      return 'usd'
+    }
+  })
+  const [percentInput, setPercentInput] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem('nkTraderInvestmentPercent')
+      const parsed = raw === null ? NaN : Number.parseFloat(raw)
+      if (Number.isFinite(parsed)) return String(clampPercent(parsed))
+    } catch {
+      // Storage unavailable — use the default.
+    }
+    return '1'
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('nkTraderInvestmentMode', investmentMode)
+    } catch {
+      // Storage unavailable — the mode still applies for this session.
+    }
+  }, [investmentMode])
+  useEffect(() => {
+    const parsed = Number.parseFloat(percentInput)
+    if (!Number.isFinite(parsed)) return
+    try {
+      localStorage.setItem('nkTraderInvestmentPercent', String(clampPercent(parsed)))
+    } catch {
+      // Storage unavailable — the percent still applies for this session.
+    }
+  }, [percentInput])
   const [error, setError] = useState<string | null>(null)
   /** Stepper limit notice shown under the amount box (e.g. "Minimum trade $0.40"). */
   const [stepNotice, setStepNotice] = useState<string | null>(null)
@@ -3256,11 +3300,35 @@ export default function Trade({
     )
   }
 
-  const amountNum = Number.parseFloat(amount)
-  const amountValid = Number.isFinite(amountNum) && amountNum > 0
   /** This pair's trade limits — NKB trades $5–$25,000, the others $0.40–$3,000. */
   const minTradeUsd = pair?.minTradeUsd ?? MIN_TRADE_USD
   const maxTradeUsd = pair?.maxTradeUsd ?? MAX_TRADE_USD
+  /**
+   * Balances, per account mode. `balance` is the ACTIVE mode's balance
+   * — it drives the top bar, the percent Investment amount, the amount
+   * validation, the payout preview and the Account panel, so all of
+   * them follow the active mode automatically. The other mode's
+   * balance is untouched by trading in this mode.
+   */
+  const demoBalance = snapshot?.demoBalanceUsd ?? snapshot?.balanceUsd ?? DEMO_STARTING_BALANCE_USD
+  const realBalance = snapshot?.realBalanceUsd ?? 0
+  const balance = accountMode === 'real' ? realBalance : demoBalance
+  /**
+   * Effective Investment amount in dollars: the typed dollar amount in
+   * $ mode, or the user-set percent of the available balance in %
+   * mode (clamped to the pair's min/max and the balance). Payout
+   * preview and trade placement both use this one value, so they
+   * always agree with what the box shows.
+   */
+  const percentNum = Number.parseFloat(percentInput)
+  const percentValid = Number.isFinite(percentNum) && percentNum > 0
+  const amountNum =
+    investmentMode === 'percent'
+      ? percentValid
+        ? percentAmount(balance, percentNum, minTradeUsd, maxTradeUsd)
+        : NaN
+      : Number.parseFloat(amount)
+  const amountValid = Number.isFinite(amountNum) && amountNum > 0
   // Effective payout: auto mode rises/falls deterministically around
   // the manual anchor (30-95%); `now` ticks every second so the shown
   // payout, preview and placement snapshot always agree.
@@ -3291,7 +3359,7 @@ export default function Trade({
    * on pair change — never while the user is typing an amount.
    */
   useEffect(() => {
-    if (!pair) return
+    if (!pair || investmentMode === 'percent') return
     const n = Number.parseFloat(amount)
     if (!Number.isFinite(n)) return
     const clamped = Math.min(pair.maxTradeUsd, Math.max(pair.minTradeUsd, n))
@@ -3306,18 +3374,18 @@ export default function Trade({
    * there and "Maximum trade $…" is shown.
    */
   const stepAmountUp = () => {
-    const result = nextAmountUp(Number.isFinite(amountNum) ? amountNum : 0, minTradeUsd, maxTradeUsd)
+    const typed = Number.parseFloat(amount)
+    const result = nextAmountUp(Number.isFinite(typed) ? typed : 0, minTradeUsd, maxTradeUsd)
     setAmount(result.amountUsd.toFixed(2))
-    setSelectedPercent(null)
     setStepNotice(result.atMax ? `Maximum trade ${formatUsd(maxTradeUsd, 0)}` : null)
     setError(null)
   }
 
   /** −$1.00 down to $1.00, then −$0.10 down to the pair's minimum; never below it. */
   const stepAmountDown = () => {
-    const result = nextAmountDown(Number.isFinite(amountNum) ? amountNum : 0, minTradeUsd, maxTradeUsd)
+    const typed = Number.parseFloat(amount)
+    const result = nextAmountDown(Number.isFinite(typed) ? typed : 0, minTradeUsd, maxTradeUsd)
     setAmount(result.amountUsd.toFixed(2))
-    setSelectedPercent(null)
     setStepNotice(result.atMin ? `Minimum trade ${formatUsd(minTradeUsd)}` : null)
     setError(null)
   }
@@ -3439,16 +3507,6 @@ export default function Trade({
     }
   }
 
-  /**
-   * Balances, per account mode. `balance` is the ACTIVE mode's balance
-   * — it drives the top bar, the percent grid (1%–100%), the amount
-   * validation, the payout preview and the Account panel, so all of
-   * them follow the active mode automatically. The other mode's
-   * balance is untouched by trading in this mode.
-   */
-  const demoBalance = snapshot?.demoBalanceUsd ?? snapshot?.balanceUsd ?? DEMO_STARTING_BALANCE_USD
-  const realBalance = snapshot?.realBalanceUsd ?? 0
-  const balance = accountMode === 'real' ? realBalance : demoBalance
   /**
    * Real trading is blocked while the real balance is below the
    * selected pair's minimum trade ($0.40, $5 for NKB). The exact
@@ -3849,89 +3907,107 @@ export default function Trade({
   }
 
   /**
-   * Set the Investment amount to a percent of the available demo
-   * balance (1%–100%), rounded to cents and clamped to the selected
-   * pair's minimum / maximum / available balance. The picked percent
-   * stays shown on the Investment box until the amount is changed
-   * another way (typing, stepper, quick chip).
+   * Investment SWITCH toggles $ mode ⇄ % mode (NIrob, 2026-12-26).
+   * % mode puts % in place of the dollar in the Investment box — no
+   * percent grid; the user types or steps any percent (1–100)
+   * themselves. Switching back to $ shows the dollar amount exactly
+   * as before. Neither value is reset by switching.
    */
-  const applyPercent = (pct: number) => {
-    setAmount(percentAmount(balance, pct, minTradeUsd, maxTradeUsd).toFixed(2))
-    setSelectedPercent(pct)
-    setShowPercentPicker(false)
+  const toggleInvestmentMode = () => {
+    setInvestmentMode((mode) => (mode === 'percent' ? 'usd' : 'percent'))
     setStepNotice(null)
     setError(null)
   }
 
-  /**
-   * Investment SWITCH toggles between the amount box and the percent
-   * grid: tap once to open the 1%–100% grid, tap again to close it
-   * and reset the amount to the pair's minimum, tap again to reopen
-   * the grid. Picking a percent (applyPercent) closes the grid and
-   * keeps that amount until the switch is tapped again.
-   */
-  const togglePercentPicker = () => {
-    if (showPercentPicker) {
-      setShowPercentPicker(false)
-      setAmount(minTradeUsd.toFixed(2))
-      setSelectedPercent(null)
-      setStepNotice(null)
-      setError(null)
-    } else {
-      setShowPercentPicker(true)
-    }
+  /** % stepper: +1% / −1% between 1% and 100%, with a limit notice. */
+  const stepPercent = (dir: 1 | -1) => {
+    const current = percentValid ? percentNum : 1
+    const result = dir === 1 ? nextPercentUp(current) : nextPercentDown(current)
+    setPercentInput(String(result.percent))
+    setStepNotice(result.atMax ? 'Maximum 100%' : result.atMin ? 'Minimum 1%' : null)
+    setError(null)
   }
 
   /**
-   * Investment percent selector (opened by the SWITCH button below
-   * the Investment box, or by the dropdown arrow on the Investment box — the
-   * arrow is a plain open/close toggle, the SWITCH also resets the
-   * amount to $0.40 when closing): a scrollable grid with every percent
-   * from 1% to 100%. Shared by the desktop and mobile layouts.
+   * Shared Investment box config for phone + desktop. $ mode is
+   * exactly as before (dollar input, $ stepper rules). % mode shows
+   * the percent in place of the dollar with a % unit, an editable
+   * percent input and −/+ 1% steps, plus a small chip with the
+   * resulting dollar amount so the user always sees what will trade.
    */
-  const renderPercentPicker = () => {
-    if (!showPercentPicker) return null
-    return (
-      <div className="mt-2 rounded-xl border border-white/10 bg-ink-850 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold text-white">
-            Investment — % of {formatUsd(balance)} available
-          </span>
-          <button
-            type="button"
-            onClick={() => setShowPercentPicker(false)}
-            aria-label="Close percent picker"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div
-          className="mt-2 grid max-h-44 grid-cols-5 gap-1.5 overflow-y-auto pr-1"
-          role="group"
-          aria-label="Investment percent of available balance"
+  const investmentBoxConfig = (compact: boolean, inputId: string): ControlBoxConfig => {
+    const percentMode = investmentMode === 'percent'
+    return {
+      compact,
+      label: compact ? 'Investment' : percentMode ? 'Investment (%)' : 'Investment (USD)',
+      labelHtmlFor: inputId,
+      labelExtra: percentMode ? (
+        <span
+          className={`rounded bg-accent/15 font-mono font-bold text-accent ${
+            compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-xs'
+          }`}
         >
-          {Array.from({ length: 100 }, (_, i) => i + 1).map((pct) => (
-            <button
-              key={pct}
-              type="button"
-              onClick={() => applyPercent(pct)}
-              aria-pressed={selectedPercent === pct}
-              className={`min-h-8 rounded-md px-1 py-1.5 font-mono text-xs font-bold ${
-                selectedPercent === pct
-                  ? 'bg-white text-ink-950'
-                  : 'bg-white/5 text-slate-200 hover:bg-white/10'
-              }`}
-            >
-              {pct}%
-            </button>
-          ))}
-        </div>
-        <p className="mt-2 text-[11px] text-slate-500">
-          Sets the amount to that percent of your available balance.
-        </p>
-      </div>
-    )
+          = {amountValid ? formatUsd(amountNum) : '—'}
+        </span>
+      ) : undefined,
+      input: percentMode ? (
+        <input
+          id={inputId}
+          type="number"
+          inputMode="decimal"
+          min={1}
+          max={100}
+          step="1"
+          value={percentInput}
+          onChange={(e) => {
+            setPercentInput(e.target.value)
+            setStepNotice(null)
+            setError(null)
+          }}
+          onBlur={() => {
+            if (percentValid) setPercentInput(String(clampPercent(percentNum)))
+          }}
+          aria-label="Investment percent of available balance"
+          className="h-full w-full min-w-0 bg-transparent text-center font-mono text-xs font-bold text-white outline-none"
+        />
+      ) : (
+        <input
+          id={inputId}
+          type="number"
+          inputMode="decimal"
+          min={minTradeUsd}
+          max={maxTradeUsd}
+          step="0.01"
+          value={amount}
+          onChange={(e) => {
+            setAmount(e.target.value)
+            setStepNotice(null)
+            setError(null)
+          }}
+          aria-label="Investment amount in USD"
+          className="h-full w-full min-w-0 bg-transparent text-center font-mono text-xs font-bold text-white outline-none"
+        />
+      ),
+      onMinus: percentMode ? () => stepPercent(-1) : stepAmountDown,
+      onPlus: percentMode ? () => stepPercent(1) : stepAmountUp,
+      minusLabel: percentMode ? 'Decrease percent' : 'Decrease amount',
+      plusLabel: percentMode ? 'Increase percent' : 'Increase amount',
+      unit: compact ? (
+        <span className="shrink-0 text-xs font-bold text-slate-300">{percentMode ? '%' : '$'}</span>
+      ) : percentMode ? (
+        <span className="shrink-0 text-sm font-bold text-slate-300">%</span>
+      ) : undefined,
+      belowLeft: percentMode ? (
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-400">
+          of {formatUsd(balance)} available
+        </span>
+      ) : undefined,
+      switchPressed: percentMode,
+      onSwitch: toggleInvestmentMode,
+      switchLabel: percentMode
+        ? 'Investment percent — tap SWITCH to go back to dollar amount'
+        : 'Investment dollar — tap SWITCH to set percent of balance instead',
+    }
   }
 
   /**
@@ -4723,54 +4799,9 @@ export default function Trade({
               })}
             </div>
             <div>
-              {renderControlBox({
-                compact: true,
-                label: 'Investment',
-                labelHtmlFor: 'mobile-amount',
-                labelExtra:
-                  selectedPercent !== null ? (
-                    <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent">
-                      {selectedPercent}%
-                    </span>
-                  ) : undefined,
-                input: (
-                  <input
-                    id="mobile-amount"
-                    type="number"
-                    inputMode="decimal"
-                    min={minTradeUsd}
-                    max={maxTradeUsd}
-                    step="0.01"
-                    value={amount}
-                    onChange={(e) => {
-                      setAmount(e.target.value)
-                      setSelectedPercent(null)
-                      setStepNotice(null)
-                      setError(null)
-                    }}
-                    aria-label="Investment amount in USD"
-                    className="h-full w-full min-w-0 bg-transparent text-center font-mono text-xs font-bold text-white outline-none"
-                  />
-                ),
-                onMinus: stepAmountDown,
-                onPlus: stepAmountUp,
-                minusLabel: 'Decrease amount',
-                plusLabel: 'Increase amount',
-                unit: <span className="shrink-0 text-xs font-bold text-slate-300">$</span>,
-                arrow: {
-                  expanded: showPercentPicker,
-                  onClick: () => setShowPercentPicker((v) => !v),
-                  label: 'Investment percent — tap the arrow to show or hide the percent list',
-                },
-                switchPressed: showPercentPicker,
-                onSwitch: togglePercentPicker,
-                switchLabel:
-                  `Investment percent — tap to show percents, tap again to close and reset the amount to ${formatUsd(minTradeUsd)}`,
-              })}
+              {renderControlBox(investmentBoxConfig(true, 'mobile-amount'))}
             </div>
           </div>
-          {/* Investment percent picker (SWITCH next to Investment). */}
-          {renderPercentPicker()}
           {/* Duration chips — shown only when Local time is OFF; the
               Local time grid replaces them when the switch is ON. */}
           {renderDurationChips()}
@@ -5429,54 +5460,13 @@ export default function Trade({
             </div>
 
             <div className="mt-4">
-              {renderControlBox({
-                compact: true,
-                label: 'Investment (USD)',
-                labelHtmlFor: 'amount',
-                labelExtra:
-                  selectedPercent !== null ? (
-                    <span className="rounded bg-accent/15 px-2 py-0.5 font-mono text-xs font-bold text-accent">
-                      {selectedPercent}%
-                    </span>
-                  ) : undefined,
-                input: (
-                  <input
-                    id="amount"
-                    type="number"
-                    inputMode="decimal"
-                    min={minTradeUsd}
-                    max={maxTradeUsd}
-                    step="0.01"
-                    value={amount}
-                    onChange={(e) => {
-                      setAmount(e.target.value)
-                      setSelectedPercent(null)
-                      setStepNotice(null)
-                      setError(null)
-                    }}
-                    aria-label="Investment amount in USD"
-                    className="h-full w-full min-w-0 bg-transparent text-center font-mono text-xs font-bold text-white outline-none"
-                  />
-                ),
-                onMinus: stepAmountDown,
-                onPlus: stepAmountUp,
-                minusLabel: 'Decrease amount',
-                plusLabel: 'Increase amount',
-                arrow: {
-                  expanded: showPercentPicker,
-                  onClick: () => setShowPercentPicker((v) => !v),
-                  label: 'Investment percent — tap the arrow to show or hide the percent list',
-                },
-                switchPressed: showPercentPicker,
-                onSwitch: togglePercentPicker,
-                switchLabel:
-                  `Investment percent — tap to show percents, tap again to close and reset the amount to ${formatUsd(minTradeUsd)}`,
-              })}
+              {renderControlBox(investmentBoxConfig(true, 'amount'))}
               {stepNotice && (
                 <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm font-medium text-amber-300">
                   {stepNotice}
                 </p>
               )}
+              {investmentMode === 'usd' && (
               <div className="mt-2 flex gap-2">
                 {[1, 10, 50, 100].map((v) => (
                   <button
@@ -5484,7 +5474,6 @@ export default function Trade({
                     type="button"
                     onClick={() => {
                       setAmount(v.toFixed(2))
-                      setSelectedPercent(null)
                       setStepNotice(null)
                       setError(null)
                     }}
@@ -5494,11 +5483,20 @@ export default function Trade({
                   </button>
                 ))}
               </div>
-              {/* Investment percent picker (SWITCH next to Investment). */}
-              {renderPercentPicker()}
+              )}
               <p className="mt-2 text-xs text-slate-500">
-                Min {formatUsd(minTradeUsd)} · Max {formatUsd(maxTradeUsd)} · Available{' '}
-                {formatUsd(balance)} · Unlimited trades
+                {investmentMode === 'percent' ? (
+                  <>
+                    {percentValid ? clampPercent(percentNum) : '—'}% of {formatUsd(balance)}{' '}
+                    available = {amountValid ? formatUsd(amountNum) : '—'} · Min{' '}
+                    {formatUsd(minTradeUsd)} · Max {formatUsd(maxTradeUsd)}
+                  </>
+                ) : (
+                  <>
+                    Min {formatUsd(minTradeUsd)} · Max {formatUsd(maxTradeUsd)} · Available{' '}
+                    {formatUsd(balance)} · Unlimited trades
+                  </>
+                )}
               </p>
             </div>
 
