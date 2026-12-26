@@ -14,7 +14,7 @@ import {
   supportAlert,
   withdrawalAlert,
 } from '../src/services/adminNotifications.ts'
-import { shouldShowInstallBanner } from '../src/services/installApp.ts'
+import { shouldShowInstallBanner, shouldShowInstallButton } from '../src/services/installApp.ts'
 
 let failures = 0
 function assert(condition: boolean, message: string): void {
@@ -120,16 +120,23 @@ assert(candle.includes('active:scale-95'), 'buttons give instant tactile feedbac
 assert(candle.includes('Confirmed ${candleDirection}'), 'confirm gives instant feedback on tap')
 assert(!candle.includes('window.confirm'), 'no confirmation dialog on candle buttons')
 
-// User-panel install banner (NIrob 2026-12-26): website registered
-// users are asked; guests, installed app, and recent dismiss are not.
-const bannerBase = { isRegistered: true, isInstalled: false, dismissedAtMs: null, nowMs: 1_000_000_000 }
-assert(shouldShowInstallBanner(bannerBase), 'registered website user sees Install app banner')
-assert(!shouldShowInstallBanner({ ...bannerBase, isRegistered: false }), 'guest is not asked to install')
+// User-panel install (NIrob 2026-12-26): banner shows every
+// login/entry on the web until installed; dismiss is session-only;
+// top-bar Install icon beside the bell shows on web generally and
+// never inside the installed app.
+const bannerBase = { isRegistered: true, isInstalled: false, sessionDismissed: false }
+assert(shouldShowInstallBanner(bannerBase), 'registered website user sees Install app banner every entry')
+assert(!shouldShowInstallBanner({ ...bannerBase, isRegistered: false }), 'guest is not asked by banner')
 assert(!shouldShowInstallBanner({ ...bannerBase, isInstalled: true }), 'installed app hides banner')
-assert(!shouldShowInstallBanner({ ...bannerBase, dismissedAtMs: bannerBase.nowMs - 1000 }), 'Not now does not spam')
-assert(shouldShowInstallBanner({ ...bannerBase, dismissedAtMs: bannerBase.nowMs - 8 * 24 * 60 * 60 * 1000 }), 'banner returns after a week')
+assert(!shouldShowInstallBanner({ ...bannerBase, sessionDismissed: true }), 'Not now hides only this session')
+assert(shouldShowInstallButton({ isInstalled: false }), 'install icon beside bell shows on web')
+assert(!shouldShowInstallButton({ isInstalled: true }), 'install icon hidden inside installed app')
 const appTsx = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 assert(appTsx.includes('InstallAppBanner'), 'user panel (Home/Trade) renders InstallAppBanner')
+const tradeTsx = readFileSync(new URL('../src/pages/Trade.tsx', import.meta.url), 'utf8')
+assert((tradeTsx.match(/<InstallAppButton/g) ?? []).length === 2, 'install icon beside bell on phone + desktop top bars')
+const bannerTsx = readFileSync(new URL('../src/components/InstallAppBanner.tsx', import.meta.url), 'utf8')
+assert(bannerTsx.includes('sessionStorage') && !bannerTsx.includes('localStorage'), 'banner dismiss is session-only, returns next entry')
 
 if (failures > 0) {
   console.error(`\n${failures} test(s) FAILED`)

@@ -30,6 +30,10 @@ import {
   MAX_EVENT_MAGNITUDE_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
   MAX_DRIFT_TOTAL_PCT,
+  MAX_ADMIN_CANDLE_MOVE_PCT,
+  capAdminMagnitudes,
+  bigCandleEventGroup,
+  clampAdminGapPct,
   activeDrift,
   buildAutoEventId,
   buildDriftEventId,
@@ -387,10 +391,11 @@ check('hold does nothing while direction holds', decideCandleHold('UP', 100, 100
 check('hold DOWN corrects drift up', decideCandleHold('DOWN', 100, 100.05, 0.1) !== null)
 check('bad inputs -> null', candleDirectionMove('UP', 0, 99, 0.1) === null && candleDirectionMove('UP', 100, 99, 0) === null)
 
-// Confirm crosses however far price sits from the open (NIrob:
-// "jeita te chap dibo oi colour er candle hobe joto niche ba upore
-// thakuk"): farther than one 15%-capped event chains several capped
-// events compounding exactly to the target, both directions.
+// Moderate Admin candle-size limit (NIrob, 2026-12-26): one Admin
+// action moves price at most 2% — never a giant candle, even via
+// chained events. Normal confirm (price near open) still crosses;
+// extreme distance is shortened by the cap (cap wins, disclosed).
+check('admin candle move cap is a moderate 2%', MAX_ADMIN_CANDLE_MOVE_PCT === 2)
 for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
   const far = candleDirectionMove(direction, 100, current, CONFIRM_MARGIN_PCT)
   const compounded = (far?.magnitudesPct ?? []).reduce(
@@ -398,23 +403,67 @@ for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
     current,
   )
   check(
-    `confirm ${direction} from ${current} (open 100) crosses via chained capped events`,
+    `confirm ${direction} from ${current} (open 100) capped at 2% total, no giant candle`,
     far !== null &&
-      far.magnitudesPct.length > 1 &&
-      far.magnitudesPct.every((pct) => pct > 0 && pct <= MAX_EVENT_MAGNITUDE_PCT) &&
-      approx(compounded, far.targetPrice, 1e-9) &&
-      (direction === 'UP' ? compounded > 100 : compounded < 100),
+      far.capped === true &&
+      Math.abs(compounded / current - 1) <= MAX_ADMIN_CANDLE_MOVE_PCT / 100 + 1e-12 &&
+      approx(compounded, far.targetPrice, 1e-9),
     JSON.stringify(far),
   )
 }
 const farHold = decideCandleHold('UP', 100, 60, CONFIRM_MARGIN_PCT)
-check('hold correction also chains across the open from far below',
-  farHold !== null && farHold.magnitudesPct.length > 1 &&
-  farHold.magnitudesPct.every((pct) => pct <= MAX_EVENT_MAGNITUDE_PCT) &&
-  approx(
-    farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60),
-    farHold.targetPrice, 1e-9),
+check('hold correction also capped at 2% total from far below',
+  farHold !== null && farHold.capped === true &&
+  farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60) <= 60 * 1.02 + 1e-9,
   JSON.stringify(farHold))
+// Normal conditions: price near the open, confirm still closes the
+// chosen colour within the cap, both directions.
+for (const [direction, current] of [['UP', 99.8], ['DOWN', 100.2]] as const) {
+  const near = candleDirectionMove(direction, 100, current, CONFIRM_MARGIN_PCT)
+  check(
+    `normal confirm ${direction} from ${current} crosses open within cap`,
+    near !== null && near.capped === false &&
+      (direction === 'UP' ? near.targetPrice > 100 : near.targetPrice < 100) &&
+      Math.abs(near.targetPrice / current - 1) <= 0.02 + 1e-12,
+    JSON.stringify(near),
+  )
+}
+// GAP clamp + chained-magnitude defence in depth.
+check('gap tap clamped to 2% maximum',
+  clampAdminGapPct(15) === 2 && clampAdminGapPct(0.5) === 0.5 && clampAdminGapPct(0) === 0)
+check('chained magnitudes trimmed to 2% compounded total',
+  approx(
+    capAdminMagnitudes('UP', [15, 15, 15]).reduce((f, pct) => f * (1 + pct / 100), 1),
+    1.02, 1e-12) &&
+  approx(
+    capAdminMagnitudes('DOWN', [15, 15]).reduce((f, pct) => f * (1 - pct / 100), 1),
+    0.98, 1e-12))
+
+// Remove big candle: largest executed group beyond 2% is found
+// (chained same-instant events grouped), moderate moves ignored.
+{
+  const big = bigCandleEventGroup([
+    ev({ id: 'small-gap', direction: 'UP', magnitudePct: 0.5, executeAtMs: T, createdAtMs: T }),
+    ev({ id: 'spike', direction: 'UP', magnitudePct: 15, executeAtMs: T + 60_000, createdAtMs: T + 60_000 }),
+    ev({ id: 'chain-a', direction: 'DOWN', magnitudePct: 2, executeAtMs: T + 120_000, createdAtMs: T + 120_000 }),
+    ev({ id: 'chain-b', direction: 'DOWN', magnitudePct: 2, executeAtMs: T + 120_000, createdAtMs: T + 120_000 }),
+  ])
+  check('big candle group finds the 15% spike for one-tap removal',
+    big !== null && big.direction === 'UP' && approx(big.totalPct, 15) &&
+    big.events.length === 1 && big.events[0].id === 'spike',
+    JSON.stringify(big))
+  const chained = bigCandleEventGroup([
+    ev({ id: 'chain-a', direction: 'DOWN', magnitudePct: 2, executeAtMs: T, createdAtMs: T }),
+    ev({ id: 'chain-b', direction: 'DOWN', magnitudePct: 2, executeAtMs: T, createdAtMs: T }),
+  ])
+  check('big candle group compounds chained same-instant events',
+    chained !== null && chained.events.length === 2 && chained.totalPct > 2,
+    JSON.stringify(chained))
+  check('no big candle when all moves moderate',
+    bigCandleEventGroup([
+      ev({ id: 'ok-gap', direction: 'UP', magnitudePct: 2, executeAtMs: T, createdAtMs: T }),
+    ]) === null)
+}
 // Directive id round-trip + latest-wins + expiry.
 const dirId = buildCandleDirectiveEventId(60, T + 60_000, 0.25, T + 30_000)
 const parsedDir = parseCandleDirectiveEventId(dirId)
@@ -1105,15 +1154,16 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   check('reverse: active drift is DOWN',
     activeDrift(reversed, T + 25_000)?.direction === 'DOWN')
 
-  // Cap: total drift per segment never exceeds 15% (25 minutes at
-  // the fixed slow rate), even for a legacy 15% magnitude event.
+  // Cap: total drift per segment never exceeds the moderate 2%
+  // Admin candle-size limit (200 seconds at the fixed slow rate),
+  // even for a legacy 15% magnitude event.
   const cappedDrift = [driftUp(T, 15, 1)]
-  check('cap: drift rests at +15% total, never beyond',
-    approx(driftFactorAt(cappedDrift, T + 1_500_000), 1.15) &&
-    approx(driftFactorAt(cappedDrift, T + 3_000_000), 1.15) &&
-    MAX_DRIFT_TOTAL_PCT === 15)
+  check('cap: drift rests at +2% total, never beyond (no giant candle)',
+    approx(driftFactorAt(cappedDrift, T + 200_000), 1.02) &&
+    approx(driftFactorAt(cappedDrift, T + 3_000_000), 1.02) &&
+    MAX_DRIFT_TOTAL_PCT === 2)
   check('cap: active drift reports capped',
-    activeDrift(cappedDrift, T + 1_560_000)?.capped === true)
+    activeDrift(cappedDrift, T + 210_000)?.capped === true)
 
   // Same price on a second device: event order in the list and
   // late joining cannot change the computed price/candle.

@@ -470,9 +470,9 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
  *   drift-stop-{createdMs}-{sequence}  stop drifting
  * The price function INTEGRATES drift segments: a segment that
  * started at S contributes a factor of
- * 1 ± min(0.1 x elapsed/10s, 15)/100 at any time t, capped at 15%
- * total per segment (the existing event cap; at the fixed rate the
- * cap is reached after 25 minutes and the drift then rests). The
+ * 1 ± min(0.1 x elapsed/10s, 2)/100 at any time t, capped at 2%
+ * total per segment (the moderate Admin candle-size limit; at the
+ * fixed rate the cap is reached after 200 seconds and the drift then rests). The
  * segment ends at the next drift event (stop or reverse) and its
  * factor then stays frozen, exactly like a gap that arrived
  * gradually. Because the factor is a pure function of the event
@@ -485,8 +485,17 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
 export const DRIFT_RATE_WINDOW_MS = 10_000
 /** Fixed slow drift rate: 0.1% per 10 seconds (0.01%/second). */
 export const DRIFT_RATE_PCT_PER_10S = 0.1
-/** Total drift cap per segment (%), the existing 15% event cap. */
-export const MAX_DRIFT_TOTAL_PCT = 15
+/**
+ * Moderate Admin candle-control size limit (NIrob, 2026-12-26):
+ * no single manual action may create a giant candle. Confirm ramp,
+ * one drift segment and one GAP tap each move price at most this
+ * percent — comparable to a large Auto Mode candle, far below the
+ * old 15% jumps that destroyed the chart axis. Auto Mode sizing is
+ * unchanged (its candle size was already fine).
+ */
+export const MAX_ADMIN_CANDLE_MOVE_PCT = 2
+/** Total drift cap per segment (%) — the Admin candle-size limit. */
+export const MAX_DRIFT_TOTAL_PCT = MAX_ADMIN_CANDLE_MOVE_PCT
 
 const DRIFT_START_ID_RE = /^drift-(\d+)-(\d+)$/
 const DRIFT_STOP_ID_RE = /^drift-stop-(\d+)-(\d+)$/
@@ -621,7 +630,7 @@ export interface ActiveDrift {
   startMs: number
   /** Drift % accumulated so far in this segment. */
   driftedPct: number
-  /** True once the 15% total cap is reached (drift rests). */
+  /** True once the 2% total cap is reached (drift rests). */
   capped: boolean
 }
 
@@ -1677,16 +1686,17 @@ export interface CandleDirectionMove {
    * that only need a representative size. */
   magnitudePct: number
   /**
-   * Every event magnitude (%) to apply now, each within the 15%
-   * rules cap, compounding exactly to the target. More than one
-   * when price sits farther than one capped event from the target —
-   * Confirm crosses the open no matter how far above/below price is.
+   * Event magnitude(s) (%) to apply now, compounding exactly to the
+   * target. The TOTAL move never exceeds MAX_ADMIN_CANDLE_MOVE_PCT
+   * (2%) — chained events may not compound past the moderate Admin
+   * candle-size limit, so no giant candle can be created.
    */
   magnitudesPct: number[]
   /** True when price was already beyond the open by the full margin. */
   alreadyBeyondMargin: boolean
-  /** True when one event was not enough and the move is chained
-   * across multiple capped events (it still fully crosses). */
+  /** True when the 2% Admin candle-size limit shortened the move:
+   * price was too far from the open for the confirmed colour to be
+   * guaranteed within a moderate candle size (cap wins). */
   capped: boolean
 }
 
@@ -1717,15 +1727,103 @@ export function runningCandleBucket(
 /**
  * Automatic Confirm margin: Confirm UP/DOWN lands price this far
  * beyond the candle open. NIrob removed the margin % setting
- * (2026-12-20) — sizing is automatic, and chained capped events
- * (see sizeCandleMove) make the confirmed colour close no matter
- * how far price sits from the open.
+ * (2026-12-20) — sizing is automatic. Since 2026-12-26 the total
+ * Confirm move is capped at MAX_ADMIN_CANDLE_MOVE_PCT (1%) so the
+ * candle never becomes giant; in normal conditions (price near the
+ * open) the confirmed colour still closes, and only an extreme
+ * distance from the open can prevent the flip.
  */
 export const CONFIRM_MARGIN_PCT = 0.5
 /** Smallest event magnitude the price engine writes (percent). */
 export const CANDLE_ARM_MARKER_PCT = 0.01
 /** Event magnitude cap enforced by firestore.rules. */
 export const MAX_EVENT_MAGNITUDE_PCT = 15
+
+/** Clamp one manual GAP tap to the moderate Admin candle-size limit. */
+export function clampAdminGapPct(magnitudePct: number): number {
+  if (!Number.isFinite(magnitudePct) || magnitudePct <= 0) return 0
+  return Math.min(magnitudePct, MAX_ADMIN_CANDLE_MOVE_PCT)
+}
+
+/**
+ * Trim a list of manual-action magnitudes so their compounded total
+ * never exceeds MAX_ADMIN_CANDLE_MOVE_PCT — defence in depth so a
+ * chained Confirm can never compound into a giant candle even if a
+ * caller passes old chained magnitudes.
+ */
+/**
+ * The largest recent executed move that made a giant candle
+ * (NIrob, 2026-12-26: "apatoto jei akta boro candle hoise aita
+ * remove kore dew"). Groups same-instant same-direction events
+ * (chained confirm/hold/auto segments compound together), and
+ * returns the group whose compounded move exceeds the moderate
+ * 2% Admin candle-size limit by the most, most recent first on a
+ * tie. Drift directives and equal-refund markers never move price
+ * instantly, so they are excluded. Null when no big candle exists.
+ */
+export function bigCandleEventGroup(
+  events: readonly MarketEvent[],
+): { events: MarketEvent[]; direction: Direction; totalPct: number; executeAtMs: number } | null {
+  const groups = new Map<string, MarketEvent[]>()
+  for (const event of events) {
+    if (event.status !== 'executed' && event.status !== 'executing') continue
+    if (parseDriftEventId(event.id) !== null) continue
+    if (event.id.startsWith('auto-equal-')) continue
+    if (!Number.isFinite(event.magnitudePct) || event.magnitudePct <= 0) continue
+    const key = `${event.executeAtMs}|${event.direction}`
+    const group = groups.get(key) ?? []
+    group.push(event)
+    groups.set(key, group)
+  }
+  let best: { events: MarketEvent[]; direction: Direction; totalPct: number; executeAtMs: number } | null = null
+  for (const group of groups.values()) {
+    const direction = group[0].direction
+    const factor = group.reduce(
+      (f, e) => f * (1 + (direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)),
+      1,
+    )
+    const totalPct = Math.abs(factor - 1) * 100
+    if (totalPct <= MAX_ADMIN_CANDLE_MOVE_PCT + 1e-9) continue
+    const executeAtMs = group[0].executeAtMs
+    if (
+      best === null ||
+      totalPct > best.totalPct ||
+      (totalPct === best.totalPct && executeAtMs > best.executeAtMs)
+    ) {
+      best = { events: group, direction, totalPct, executeAtMs }
+    }
+  }
+  return best
+}
+
+export function capAdminMagnitudes(
+  direction: Direction,
+  magnitudesPct: readonly number[],
+): number[] {
+  const capFactor =
+    direction === 'UP'
+      ? 1 + MAX_ADMIN_CANDLE_MOVE_PCT / 100
+      : 1 - MAX_ADMIN_CANDLE_MOVE_PCT / 100
+  const out: number[] = []
+  let factor = 1
+  for (const pct of magnitudesPct) {
+    if (!Number.isFinite(pct) || pct <= 0) continue
+    const step = 1 + (direction === 'UP' ? 1 : -1) * (pct / 100)
+    const next = factor * step
+    const beyond = direction === 'UP' ? next > capFactor : next < capFactor
+    if (!beyond) {
+      out.push(pct)
+      factor = next
+      continue
+    }
+    const allowedFactor = capFactor / factor
+    const allowedPct =
+      direction === 'UP' ? (allowedFactor - 1) * 100 : (1 - allowedFactor) * 100
+    if (allowedPct >= CANDLE_ARM_MARKER_PCT) out.push(allowedPct)
+    break
+  }
+  return out.length > 0 ? out : [CANDLE_ARM_MARKER_PCT]
+}
 
 /**
  * Split a required price factor into event magnitudes that each
@@ -1780,20 +1878,29 @@ function sizeCandleMove(
     direction === 'UP'
       ? currentPrice * (1 + marginPct / 100)
       : currentPrice * (1 - marginPct / 100)
-  const targetPrice = requireVisibleMove
+  const desiredTargetPrice = requireVisibleMove
     ? direction === 'UP'
       ? Math.max(marginTargetPrice, visibleTargetPrice)
       : Math.min(marginTargetPrice, visibleTargetPrice)
     : marginTargetPrice
-  const rawPct =
+  // Moderate candle-size limit (NIrob, 2026-12-26): one Admin action
+  // moves price at most MAX_ADMIN_CANDLE_MOVE_PCT (1%), even via
+  // chained events — never a giant candle. If price sits extremely
+  // far from the open, the cap wins and the colour may not flip;
+  // near the open (normal conditions) the target is reached exactly.
+  const capTargetPrice =
     direction === 'UP'
-      ? (targetPrice / currentPrice - 1) * 100
-      : (1 - targetPrice / currentPrice) * 100
-  const capped = rawPct > MAX_EVENT_MAGNITUDE_PCT
-  // Chain capped events so the move ALWAYS reaches the target —
-  // Confirm closes the confirmed colour however far price sits
-  // from the open, with no rules change (each event <= 15%).
-  const magnitudesPct = chainEventMagnitudes(direction, targetPrice / currentPrice)
+      ? currentPrice * (1 + MAX_ADMIN_CANDLE_MOVE_PCT / 100)
+      : currentPrice * (1 - MAX_ADMIN_CANDLE_MOVE_PCT / 100)
+  const targetPrice =
+    direction === 'UP'
+      ? Math.min(desiredTargetPrice, capTargetPrice)
+      : Math.max(desiredTargetPrice, capTargetPrice)
+  const capped = targetPrice !== desiredTargetPrice
+  const magnitudesPct = capAdminMagnitudes(
+    direction,
+    chainEventMagnitudes(direction, targetPrice / currentPrice),
+  )
   return {
     targetPrice,
     magnitudePct: magnitudesPct[0] ?? CANDLE_ARM_MARKER_PCT,

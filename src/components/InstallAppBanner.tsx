@@ -16,9 +16,10 @@ interface BeforeInstallPromptEvent extends Event {
  * User-panel Install app banner (NIrob, 2026-12-26): like the Admin
  * Panel banner, but for website users — people who logged in through
  * the website can download/install the NS Trader app for faster
- * access and notifications. Dismissible ("Not now" stays quiet for a
- * week), hidden inside the already-installed app, iOS gets
- * Add to Home Screen guidance.
+ * access and notifications. Shows every login/entry on the web
+ * until installed; "Not now" hides it only for that session.
+ * Hidden inside the installed app; iOS gets Add to Home Screen
+ * guidance.
  */
 export default function InstallAppBanner({
   isRegistered,
@@ -28,13 +29,11 @@ export default function InstallAppBanner({
   const [installPrompt, setInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null)
   const [installed, setInstalled] = useState(isInstalledAppDisplay)
-  const [dismissedAtMs, setDismissedAtMs] = useState<number | null>(() => {
+  const [sessionDismissed, setSessionDismissed] = useState<boolean>(() => {
     try {
-      const raw = window.localStorage.getItem(INSTALL_BANNER_DISMISS_KEY)
-      const value = raw === null ? NaN : Number(raw)
-      return Number.isFinite(value) ? value : null
+      return window.sessionStorage.getItem(INSTALL_BANNER_DISMISS_KEY) === '1'
     } catch {
-      return null
+      return false
     }
   })
 
@@ -56,20 +55,20 @@ export default function InstallAppBanner({
     !shouldShowInstallBanner({
       isRegistered,
       isInstalled: installed,
-      dismissedAtMs,
-      nowMs: Date.now(),
+      sessionDismissed,
     })
   ) {
     return null
   }
 
   const dismiss = () => {
-    const now = Date.now()
-    setDismissedAtMs(now)
+    // Session only: next login/entry on the web it shows again,
+    // until the app is installed (NIrob, 2026-12-26).
+    setSessionDismissed(true)
     try {
-      window.localStorage.setItem(INSTALL_BANNER_DISMISS_KEY, String(now))
+      window.sessionStorage.setItem(INSTALL_BANNER_DISMISS_KEY, '1')
     } catch {
-      // Private mode etc. — banner simply returns next visit.
+      // Private mode etc. — banner simply returns next entry.
     }
   }
 

@@ -533,10 +533,9 @@ function sweepAutoMode(): void {
 
 /**
  * Write one running-candle hold correction (deterministic id).
- * When price sits farther than one 15%-capped event from the
- * confirmed side of the open, the correction is chained across
- * several capped events in one transaction, so the confirmed
- * colour closes no matter how far above/below price drifted.
+ * The correction total is capped at the moderate 1% Admin
+ * candle-size limit (see decideCandleHold), so it can never
+ * create a giant candle.
  */
 async function fireCandleHoldEvent(input: {
   market: OtcPair

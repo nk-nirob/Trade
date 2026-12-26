@@ -10,7 +10,8 @@
  * the in-app scheduler and are listed with Cancel/Delete so they
  * are never stranded silently.
  *
- * GAP UP / GAP DOWN force the selected gap % (0.1–15 chips)
+ * GAP UP / GAP DOWN force the selected gap % (0.1–2 chips, capped
+ * at the moderate 2% Admin candle-size limit)
  * immediately — the price jumps now and shows as
  * a gap on every user's chart. If NIrob does not tap GAP, the
  * market never gaps on its own: the only other gap is an Auto Mode
@@ -35,6 +36,7 @@ import {
   DRIFT_RATE_PCT_PER_10S,
   LOCAL_TIME_CANDLE_SECONDS,
   activeDrift,
+  bigCandleEventGroup,
   adjustedPriceAtMs,
   candleDirectionMove,
   computeEventMultiplier,
@@ -137,6 +139,7 @@ const EventHistory = memo(function EventHistory(props: {
   onCancel: (event: MarketEvent) => Promise<void>
   onDelete: (event: MarketEvent) => Promise<void>
 }) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const {
     pendingEvents,
     executedEvents,
@@ -268,7 +271,38 @@ const EventHistory = memo(function EventHistory(props: {
                     </span>
                   )}
               </span>
-              <span className="text-xs text-slate-500">{event.status}</span>
+              <span className="flex items-center gap-2">
+                <span className="text-xs text-slate-500">{event.status}</span>
+                {confirmDeleteId === event.id ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => { setConfirmDeleteId(null); void onDelete(event) }}
+                      disabled={busyEventId === event.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-down px-3 py-1.5 text-xs font-extrabold text-white hover:opacity-90 disabled:opacity-60"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Yes, remove
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="rounded-lg border border-ink-600 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-ink-800"
+                    >
+                      Keep
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(event.id)}
+                    disabled={busyEventId === event.id}
+                    aria-label={`Remove executed ${event.direction} ${event.magnitudePct}% event`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-down/40 px-3 py-1.5 text-xs font-bold text-down hover:bg-down/10 disabled:opacity-60"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Remove
+                  </button>
+                )}
+              </span>
             </li>
           ))}
         </ul>
@@ -365,6 +399,8 @@ export default function CandleControls() {
   // market selector and the confirm prompt's UP $ / DOWN $ totals.
   const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
   const [cleaningStale, setCleaningStale] = useState(false)
+  const [confirmRemoveBig, setConfirmRemoveBig] = useState(false)
+  const [removingBig, setRemovingBig] = useState(false)
   const [staleMessage, setStaleMessage] = useState<string | null>(null)
 
   useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
@@ -432,6 +468,10 @@ export default function CandleControls() {
     [events],
   )
 
+  // Largest executed move beyond the moderate 2% limit — the giant
+  // candle NIrob asked to remove (2026-12-26).
+  const bigCandle = useMemo(() => bigCandleEventGroup(events), [events])
+
   const currentPrice = market
     ? adjustedPriceAtMs(market.symbol, market.basePrice, events, nowMs)
     : null
@@ -455,9 +495,9 @@ export default function CandleControls() {
 
   // Last-20-seconds confirm prompt (NIrob, 2026-12-20): in the final
   // 20s of the selected candle the panel asks him to confirm UP or
-  // DOWN; the confirmed colour closes however far price sits from
-  // the open (automatic sizing, chained capped events + hold,
-  // latest confirm wins). No confirm -> Auto Mode fallback
+  // DOWN; the confirmed colour closes in normal conditions, with
+  // the total move capped at a moderate 2% so the candle never
+  // becomes giant (latest confirm wins). No confirm -> Auto fallback
   // exactly as saved for
   // this market (toggle + threshold respected, never overridden).
   const showConfirmPrompt =
@@ -662,7 +702,7 @@ export default function CandleControls() {
           : `${market.symbol} is now drifting slowly ${driftDirection} ` +
               `(${DRIFT_RATE_PCT_PER_10S}% per 10 seconds). It keeps drifting until you ` +
               `press ${driftDirection} again to stop, or the opposite ` +
-              'direction to reverse. Total drift is capped at 15%.',
+              'direction to reverse. Total drift is capped at 2% so the candle never becomes giant.',
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
@@ -741,8 +781,10 @@ export default function CandleControls() {
     // the tap itself, write in the background, button never
     // disabled — no 2/3 clicks, whichever he presses registers.
     setSuccess(
-      `Confirmed ${candleDirection} — ${market.symbol} candle will close ` +
-        `${candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'}.`,
+      move.capped
+        ? `Confirmed ${candleDirection} — moving the maximum moderate 2% that way (price is extremely far from the open, so the colour may not flip this candle).`
+        : `Confirmed ${candleDirection} — ${market.symbol} candle will close ` +
+            `${candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'}.`,
     )
     try {
       // A drift running against the confirmed direction stops now,
@@ -778,8 +820,10 @@ export default function CandleControls() {
         (Math.abs(move.targetPrice / tapCurrentPrice - 1) * 100).toFixed(3)
       setSuccess(
         `${market.symbol} ${candleName} is now moving slowly ${candleDirection} ` +
-          `(${totalMovePct}% total, no instant jump) and will close ${colour} ` +
-          `at ${formatTime(tapBucket.closeMs)}. ` +
+          `(${totalMovePct}% total, no instant jump) ` +
+          (move.capped
+            ? '— the 2% candle-size limit shortened this move because price is extremely far from the open, so the colour may not flip this candle. '
+            : `and will close ${colour} at ${formatTime(tapBucket.closeMs)}. `) +
           'Keep an admin signed in online near the close.',
       )
     } catch (err) {
@@ -789,6 +833,31 @@ export default function CandleControls() {
           ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
           : 'Failed to set the running candle.',
       )
+    }
+  }
+
+  async function handleRemoveBigCandle(): Promise<void> {
+    if (bigCandle === null || removingBig) return
+    setRemovingBig(true)
+    setError(null)
+    try {
+      for (const event of bigCandle.events) {
+        await deleteMarketEvent(activeMarketId, event.id)
+      }
+      setConfirmRemoveBig(false)
+      setSuccess(
+        `Big candle removed — the ${bigCandle.direction} ${bigCandle.totalPct.toFixed(2)}% move ` +
+          `at ${formatDateTime(bigCandle.executeAtMs)} is deleted, so price and candles ` +
+          'recompute without it on every device. Trades already settled at that price stay settled.',
+      )
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
+          : 'Failed to remove the big candle.',
+      )
+    } finally {
+      setRemovingBig(false)
     }
   }
 
@@ -877,6 +946,49 @@ export default function CandleControls() {
               ? 'Auto Mode active — the larger live-dollar side loses. It stays Auto even while you are in this panel; control a candle (confirm in its last 20 seconds) to take that one candle manually.'
               : 'Auto Mode is OFF for this market (saved setting), so candles close naturally. Turn Auto ON below and Save; manual confirm still works per candle.'}
       </p>
+
+      {bigCandle !== null && (
+        <div className="mt-4 rounded-xl border-2 border-down/60 bg-down/10 px-4 py-3">
+          <p className="text-sm font-extrabold text-white">
+            Big candle detected — {market?.symbol ?? ''} {bigCandle.direction}{' '}
+            {bigCandle.totalPct.toFixed(2)}% at {formatDateTime(bigCandle.executeAtMs)}
+          </p>
+          <p className="mt-1 text-xs text-slate-300">
+            This move is bigger than the moderate 2% candle-size limit.
+            Remove it and price/candles recompute without it on every
+            device. Trades already settled at that price stay settled.
+          </p>
+          {confirmRemoveBig ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRemoveBigCandle()}
+                disabled={removingBig}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-down px-4 py-2.5 text-sm font-extrabold text-white transition hover:opacity-90 active:scale-95 disabled:opacity-60"
+              >
+                <Trash2 className="h-4 w-4" />
+                {removingBig ? 'Removing…' : 'Yes, remove big candle'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveBig(false)}
+                disabled={removingBig}
+                className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800 disabled:opacity-60"
+              >
+                Keep it
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmRemoveBig(true)}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-down px-4 py-2.5 text-sm font-extrabold text-white transition hover:opacity-90 active:scale-95"
+            >
+              <Trash2 className="h-4 w-4" /> Remove big candle
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Live totals — above the market selector (NIrob, 2026-12-20).
           Follows the selected market + selected candle timeframe:
@@ -1057,8 +1169,10 @@ export default function CandleControls() {
           stops it, opposite direction reverses it. In the last 20
           seconds the panel asks you to confirm UP or DOWN; whichever
           you press, the price moves slowly that way and that colour
-          candle closes, no matter how far above or below the open
-          the price is. If you do not confirm,
+          candle closes. One Admin action moves price at most 2%, so
+          the candle never becomes giant; only if price is extremely
+          far from the open can that limit prevent the colour flip.
+          If you do not confirm,
           Auto Mode decides as saved above.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
@@ -1170,7 +1284,7 @@ export default function CandleControls() {
             ? `Drifting slowly ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
               `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
               (drift.capped
-                ? ' (15% cap reached — drift is resting).'
+                ? ' (2% cap reached — drift is resting so the candle stays moderate).'
                 : `. Press ${drift.direction} again to stop, or the opposite direction to reverse.`)
             : 'No drift running. Press Drift UP or Drift DOWN and the price ' +
               'moves slowly that way until you press again.'}
@@ -1194,9 +1308,9 @@ export default function CandleControls() {
             </div>
             <p className="mt-1 text-sm text-slate-300">
               One press confirms — Confirm UP or DOWN now, whichever you press, the price
-              moves slowly that way and that colour candle will close at{' '}
-              {formatTime(candleCloseMs)}, no matter how far above or
-              below the open the price is.
+              moves slowly that way (at most 2%, so the candle never
+              becomes giant) and that colour candle will close at{' '}
+              {formatTime(candleCloseMs)}.
             </p>
             <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:max-w-md">
               <div className="rounded-xl border border-up/40 bg-ink-950 px-3 py-2">
@@ -1265,7 +1379,8 @@ export default function CandleControls() {
           Gap up / Gap down{market ? ` — ${market.symbol}` : ''}
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Pick a gap % and tap GAP UP or GAP DOWN — the price jumps that
+          Pick a gap % (maximum 2%, so the candle never becomes giant)
+          and tap GAP UP or GAP DOWN — the price jumps that
           much instantly for every user. If you do not tap GAP, the market
           will not gap up or down on its own; only an Auto Mode decision
           can gap it, sized to close beyond the majority side&apos;s trade

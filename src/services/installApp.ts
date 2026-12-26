@@ -1,34 +1,36 @@
 /**
- * Install-app prompt rules (NIrob, 2026-12-26): the Admin Panel
- * install banner also belongs in the USER panel, so people who
- * logged in through the website can download/install the NS Trader
- * app. Show it to registered (email) website users only, never
- * inside the already-installed app, and never spam after dismiss.
+ * Install-app prompt rules (NIrob, 2026-12-26): the Install option
+ * sits beside the notification bell in the user-panel top bar and
+ * the banner shows on the WEB every time a registered user logs in
+ * or enters, until the app is installed. Dismissing ("Not now")
+ * hides it only for that browser session — next login/entry it
+ * shows again. Inside the installed app (standalone display) the
+ * Install option/banner never shows.
  */
 
-export const INSTALL_BANNER_DISMISS_KEY = 'ns-trader-install-banner-dismissed-at'
-/** After "Not now", stay quiet for a week. */
-export const INSTALL_BANNER_DISMISS_MS = 7 * 24 * 60 * 60 * 1000
+export const INSTALL_BANNER_DISMISS_KEY =
+  'ns-trader-install-banner-dismissed-session'
 
 export function shouldShowInstallBanner(input: {
-  /** Email-registered account (guests are not asked). */
+  /** Email-registered account (guests are not asked by the banner). */
   isRegistered: boolean
   /** Already running as the installed (standalone) app. */
   isInstalled: boolean
-  /** Epoch ms of the last "Not now", or null if never dismissed. */
-  dismissedAtMs: number | null
-  nowMs: number
+  /** Dismissed earlier in THIS browser session only. */
+  sessionDismissed: boolean
 }): boolean {
   if (!input.isRegistered) return false
   if (input.isInstalled) return false
-  if (
-    input.dismissedAtMs !== null &&
-    Number.isFinite(input.dismissedAtMs) &&
-    input.nowMs - input.dismissedAtMs < INSTALL_BANNER_DISMISS_MS
-  ) {
-    return false
-  }
+  if (input.sessionDismissed) return false
   return true
+}
+
+/** Top-bar Install icon: visible on the web generally (guest or
+ * registered), completely hidden inside the installed app. */
+export function shouldShowInstallButton(input: {
+  isInstalled: boolean
+}): boolean {
+  return !input.isInstalled
 }
 
 /** True when running as the installed app (standalone display). */

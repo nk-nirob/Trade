@@ -75,6 +75,7 @@ import {
 import { Activity, ArrowDown, ArrowUp, ArrowUpRight, Bell, Briefcase, CandlestickChart, Check, ChevronDown, Clock, Ellipsis, Eye, EyeOff, History, LifeBuoy, Menu, Minus, MoveVertical, Pencil, Plus, RotateCcw, Square, Trash2, TrendingDown, TrendingUp, Trophy, Type, User, X } from 'lucide-react'
 import SiteLogo from '../components/SiteLogo'
 import AccountDropdown from '../components/AccountDropdown'
+import InstallAppButton from '../components/InstallAppButton'
 // Modals load on first open, not with the chart (low-end entry).
 const DepositModal = lazy(() => import('../components/DepositModal'))
 const NotificationsModal = lazy(() => import('../components/NotificationsModal'))
@@ -4254,6 +4255,9 @@ export default function Trade({
             (2026-12-13) — the banner was removed from Trade, phone and
             desktop alike, not just dismissed. */}
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {/* Install option beside the notification bell — web only,
+              hidden inside the installed app (NIrob, 2026-12-26). */}
+          <InstallAppButton />
           <button
             type="button"
             onClick={() => setShowNotifications(true)}
@@ -4318,6 +4322,7 @@ export default function Trade({
             onSignOut={() => void signOut()}
           />
           <div className="flex shrink-0 items-center gap-2">
+            <InstallAppButton className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-200 hover:bg-white/5" />
             <button
               type="button"
               onClick={() => setShowNotifications(true)}
