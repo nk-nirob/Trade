@@ -34,6 +34,7 @@ import {
   type MarketSettings,
 } from '../../services/marketControl'
 import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
+import { serverNowMs } from '../../services/serverClock'
 import type { OtcPair } from '../../types'
 
 const inputClassName =
@@ -131,6 +132,17 @@ export default function MarketControls({
     () => (settings ? mergeMarkets(settings) : OTC_PAIRS),
     [settings],
   )
+
+  // Market % updates live (NIrob, 2026-12-26: "market % jeno update
+  // hoy admin panel er auto mode a"): tick every second with the
+  // server-synced clock and the same effectivePayoutPercent the user
+  // panel uses, so Admin Auto Mode / Markets always show the exact
+  // % users see at that moment as Payout Auto rises/falls (30-95%).
+  const [nowMs, setNowMs] = useState(() => serverNowMs())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(serverNowMs()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   function markDirty(): void {
     dirtyRef.current = true
@@ -398,6 +410,15 @@ export default function MarketControls({
                   <span className="ml-2 text-xs font-semibold text-slate-500">
                     Base {market.basePrice.toFixed(market.decimals)}
                   </span>
+                  <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-bold text-accent">
+                    Payout {effectivePayoutPercent(market, nowMs)}% live
+                  </span>
+                  <span className="ml-2 text-xs font-semibold text-slate-500">
+                    Anchor {clampPayoutPercent(market.payoutPercent)}% ·{' '}
+                    {market.payoutAuto === false
+                      ? 'Payout Auto OFF'
+                      : 'Payout Auto ON'}
+                  </span>
                 </p>
                 {view === 'markets' && (
                 <span className="flex gap-2">
@@ -454,7 +475,7 @@ export default function MarketControls({
                   <p className="mt-1 text-xs text-slate-500">
                     Clamped 30%-95%.{' '}
                     {edit.payoutAuto
-                      ? `Payout Auto ON: now ${effectivePayoutPercent({ ...market, payoutPercent: clampPayoutPercent(Number.parseFloat(edit.payout) || market.payoutPercent), payoutAuto: true }, Date.now())}%, rising/falling around this anchor.`
+                      ? `Payout Auto ON: now ${effectivePayoutPercent({ ...market, payoutPercent: clampPayoutPercent(Number.parseFloat(edit.payout) || market.payoutPercent), payoutAuto: true }, nowMs)}%, rising/falling around this anchor (updates live, same % users see).`
                       : 'Payout Auto OFF: users see this exact payout.'}
                   </p>
                 </div>

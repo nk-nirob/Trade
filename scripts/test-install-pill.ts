@@ -70,6 +70,23 @@ const banner = read('src/components/InstallAppBanner.tsx')
 check('banner Install button always shown (press starts install)',
   banner.includes('Install app') && !banner.includes('{installPrompt && ('))
 
+// --- Admin Panel install same as user panel (NIrob, 2026-12-26) ---
+const admin = read('src/pages/Admin.tsx')
+const adminHeader = admin.slice(admin.indexOf('<header className="sticky'))
+check('admin header has Install button beside the bell',
+  adminHeader.includes('<InstallAppButton') &&
+    adminHeader.indexOf('<InstallAppButton') <
+      adminHeader.indexOf('Enable admin notifications'))
+check('admin banner Install button always shown on web',
+  admin.includes('Install the NS Trader app for notifications') &&
+    admin.includes('!isInstalledApp && !installDismissed') &&
+    !admin.includes('{installPrompt && ('))
+check('admin hides install UI inside installed app (appinstalled)',
+  admin.includes('isInstalledAppDisplay') &&
+    admin.includes("addEventListener('appinstalled'"))
+check('admin browser-menu guidance only when no prompt offered',
+  admin.includes('installGuidance && !installPrompt'))
+
 // --- Result pill 5-second expiry ---
 const trade = read('src/pages/Trade.tsx')
 check('result pill visible 5000ms constant',

@@ -87,7 +87,13 @@ import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
-import { promptInstall, subscribeInstallPrompt } from '../services/installApp'
+import {
+  isInstalledAppDisplay,
+  isIosDevice,
+  promptInstall,
+  subscribeInstallPrompt,
+} from '../services/installApp'
+import InstallAppButton from '../components/InstallAppButton'
 import SupportMessagesControls from '../components/admin/SupportMessagesControls'
 import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
 import RepeatedTradeAlerts from '../components/admin/RepeatedTradeAlerts'
@@ -502,14 +508,19 @@ export default function Admin({
   const [installPrompt, setInstallPrompt] = useState(false)
   const [installGuidance, setInstallGuidance] = useState(false)
   const [installDismissed, setInstallDismissed] = useState(false)
-  const isInstalledApp =
-    typeof window !== 'undefined' &&
-    (window.matchMedia?.('(display-mode: standalone)').matches ||
-      (window.navigator as { standalone?: boolean }).standalone === true)
-  const isIosDevice =
-    typeof navigator !== 'undefined' &&
-    /iphone|ipad|ipod/i.test(navigator.userAgent)
+  // Same as user panel (NIrob, 2026-12-26: "admin panel er o
+  // download ta amon kore dew"): pressing Install starts Chrome's
+  // install dialog immediately via the early-captured prompt;
+  // guidance only when Chrome has not offered one (iOS etc.).
+  // Install option always visible on the web, hidden in the app.
+  const [isInstalledApp, setIsInstalledApp] =
+    useState(isInstalledAppDisplay)
   useEffect(() => subscribeInstallPrompt(setInstallPrompt), [])
+  useEffect(() => {
+    const onInstalled = () => setIsInstalledApp(true)
+    window.addEventListener('appinstalled', onInstalled)
+    return () => window.removeEventListener('appinstalled', onInstalled)
+  }, [])
   const permissionRef = useRef<AdminNotificationPermission>('default')
   const notifiedRef = useRef<Set<string>>(new Set())
   const baselineRef = useRef<Set<string>>(new Set())
@@ -949,6 +960,10 @@ export default function Admin({
           </button>
           <p className="truncate text-base font-bold text-white">{activeItem.label}</p>
           <div className="ml-auto flex items-center gap-2">
+            {/* Install beside the bell, like the user panel: always
+                visible on the web, hidden inside the installed app;
+                pressing it starts Chrome's install immediately. */}
+            <InstallAppButton className="flex items-center justify-center rounded-xl border border-ink-600 p-2.5 text-slate-200 hover:bg-ink-800" />
             <button
               type="button"
               aria-label={
@@ -1093,7 +1108,7 @@ export default function Admin({
                 withdraw, support, security) are set up for the app.
                 In a plain web tab, notifications arrive while the tab
                 is open or in the background.
-                {isIosDevice
+                {isIosDevice()
                   ? ' On iPhone: tap Share, then Add to Home Screen, open the app, sign in to the Admin Panel and allow notifications.'
                   : installGuidance && !installPrompt
                     ? ' If Chrome does not start the install, use the browser menu: Install app / Add to Home screen.'

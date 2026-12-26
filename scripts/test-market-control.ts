@@ -1592,6 +1592,17 @@ console.log('payout clamp 30-95 + payout auto mode')
   check('Trade UI + placement snapshot use effective payout',
     tradeSrcPayout.includes('effectivePayoutPercent(pair, now)') &&
     tradeSrcPayout.includes('payoutPercent: effectivePayoutPercent(livePair, nowMs)'))
+  // Market % updates live in Admin Auto Mode (NIrob, 2026-12-26):
+  // 1s server-clock tick, same effectivePayoutPercent as user panel,
+  // anchor + Payout Auto state shown beside the live %.
+  check('admin Auto Mode/Markets market % ticks live every second',
+    controlsSrc.includes('setInterval(() => setNowMs(serverNowMs()), 1000)') &&
+    controlsSrc.includes('Payout {effectivePayoutPercent(market, nowMs)}% live') &&
+    controlsSrc.includes('Anchor {clampPayoutPercent(market.payoutPercent)}%') &&
+    !controlsSrc.includes('Date.now()'))
+  const candleSrcPayout = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('candle-control Auto Mode shows live payout % too',
+    candleSrcPayout.includes('Payout {effectivePayoutPercent(market, nowMs)}% live'))
 }
 
 console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund')

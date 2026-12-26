@@ -108,7 +108,7 @@ assert(main.includes("register('/firebase-messaging-sw.js'"), 'SW registered app
 assert(admin.includes('promptInstall') && admin.includes('subscribeInstallPrompt'), 'install prompt shared early-capture in Admin Panel')
 assert(admin.includes('Install the NS Trader app for notifications'), 'install guidance shown to admin')
 assert(admin.includes('Add to Home Screen'), 'iOS install guidance present')
-assert(admin.includes('display-mode: standalone'), 'installed-app detection present')
+assert(admin.includes('isInstalledAppDisplay'), 'installed-app detection present')
 
 // One-tap confirm/drift/gap (NIrob: one press confirms, no 2/3 clicks).
 const candle = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')

@@ -42,7 +42,9 @@ import {
   candleHeightLimitState,
   computeEventMultiplier,
   confirmFallback,
+  clampPayoutPercent,
   confirmedDirectionForCandle,
+  effectivePayoutPercent,
   isConfirmPromptWindow,
   marketIdOf,
   parseAutoEqualEventId,
@@ -1088,6 +1090,19 @@ export default function CandleControls() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-sm font-bold text-white">
             Auto Mode{market ? ` — ${market.symbol}` : ''}
+            {market && (
+              <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-bold text-accent">
+                Payout {effectivePayoutPercent(market, nowMs)}% live
+              </span>
+            )}
+            {market && (
+              <span className="ml-2 text-xs font-semibold text-slate-500">
+                Anchor {clampPayoutPercent(market.payoutPercent)}% ·{' '}
+                {market.payoutAuto === false
+                  ? 'Payout Auto OFF'
+                  : 'Payout Auto ON'}
+              </span>
+            )}
           </h4>
           <button
             type="button"
