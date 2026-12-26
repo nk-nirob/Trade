@@ -4365,7 +4365,7 @@ export default function Trade({
         >
           <SiteLogo className="h-8 w-8" />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap text-white">
-            NS <span className="text-accent">Trader</span>
+            CRYPTO<span className="text-accent">NIXX</span>
           </span>
         </button>
         {/* No deposit-bonus banner here: the 50% bonus is turned off

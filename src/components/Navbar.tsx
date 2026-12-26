@@ -38,7 +38,7 @@ export default function Navbar({
         >
           <SiteLogo className="h-9 w-9 shrink-0 rounded-lg" />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap text-white">
-            NS <span className="text-accent">Trader</span>
+            CRYPTO<span className="text-accent">NIXX</span>
           </span>
         </button>
 

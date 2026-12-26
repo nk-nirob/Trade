@@ -1,4 +1,4 @@
-import { CandlestickChart } from 'lucide-react'
+import SiteLogo from './SiteLogo'
 
 export default function Footer({ onGoTrade }: { onGoTrade?: () => void }) {
   return (
@@ -7,11 +7,9 @@ export default function Footer({ onGoTrade }: { onGoTrade?: () => void }) {
         <div className="grid gap-10 sm:grid-cols-2 md:grid-cols-4">
           <div className="md:col-span-2">
             <a href="#top" className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-ink-950">
-                <CandlestickChart className="h-5 w-5" strokeWidth={2.5} />
-              </span>
+<SiteLogo className="h-9 w-9 rounded-lg" />
               <span className="text-lg font-bold tracking-tight text-white">
-                NS <span className="text-accent">Trader</span>
+                CRYPTO<span className="text-accent">NIXX</span>
               </span>
             </a>
             <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-400">

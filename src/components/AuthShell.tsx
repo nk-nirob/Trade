@@ -37,7 +37,7 @@ export function AuthShell({
         >
           <SiteLogo className="h-9 w-9 rounded-lg" />
           <span className="text-lg font-bold tracking-tight text-white">
-            NS <span className="text-accent">Trader</span>
+            CRYPTO<span className="text-accent">NIXX</span>
           </span>
         </button>
         <button
