@@ -28,7 +28,8 @@
     "test:push-sender": "node scripts/test-push-sender.ts",
     "test:install-pill": "node scripts/test-install-pill.ts",
     "test:guest-cleanup": "node scripts/test-guest-cleanup.ts",
-    "test:app-mode-login": "node scripts/test-app-mode-login.ts"
+    "test:app-mode-login": "node scripts/test-app-mode-login.ts",
+    "test:password-flows": "node scripts/test-password-flows.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

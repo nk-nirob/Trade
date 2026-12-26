@@ -18,6 +18,8 @@ export function AuthShell({
   onGoHome,
   children,
   footer,
+  hideBackToHome = false,
+  brandSuffix,
 }: {
   title: string
   subtitle: string
@@ -25,6 +27,10 @@ export function AuthShell({
   onGoHome: () => void
   children: ReactNode
   footer: ReactNode
+  /** Admin login (separate admin URL): no link back to the user site. */
+  hideBackToHome?: boolean
+  /** e.g. "Admin" on the admin login page. */
+  brandSuffix?: string
 }) {
   return (
     <div className="flex min-h-screen flex-col bg-ink-950 text-slate-200">
@@ -38,15 +44,22 @@ export function AuthShell({
           <SiteLogo className="h-9 w-9 rounded-lg" />
           <span className="text-lg font-bold tracking-tight text-white">
             CRYPTO<span className="text-accent">NIXX</span>
+            {brandSuffix ? (
+              <span className="ml-2 text-sm font-semibold text-slate-400">
+                {brandSuffix}
+              </span>
+            ) : null}
           </span>
         </button>
-        <button
-          type="button"
-          onClick={onGoHome}
-          className="text-sm font-semibold text-slate-300 transition-colors hover:text-white"
-        >
-          Back to home
-        </button>
+        {!hideBackToHome && (
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="text-sm font-semibold text-slate-300 transition-colors hover:text-white"
+          >
+            Back to home
+          </button>
+        )}
       </header>
 
       <main className="flex flex-1 items-center justify-center px-4 py-8 sm:px-6">

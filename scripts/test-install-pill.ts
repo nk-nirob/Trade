@@ -125,7 +125,7 @@ check('index has no /nkadmin manifest swap (admin is separate deployment)',
   !indexHtml.includes("window.location.pathname === '/nkadmin'"))
 check('vite config swaps manifest for admin build',
   read('vite.config.ts').includes('manifest-admin.webmanifest') &&
-    read('vite.config.ts').includes("process.env.VITE_APP_MODE === 'admin'"))
+    read('vite.config.ts').includes("VITE_APP_MODE ?? fileEnv.VITE_APP_MODE) === 'admin'"))
 check('install service maps mode to manifest + app name',
   installApp.includes('manifestHrefForMode') &&
     installApp.includes('CRYPTONIXX Admin') &&

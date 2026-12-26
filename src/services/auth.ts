@@ -34,7 +34,10 @@ import {
   linkWithCredential,
   deleteUser,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  updatePassword,
   signOut as firebaseSignOut,
   updateProfile,
   type User,
@@ -67,8 +70,47 @@ import {
 import { clearStoredReferral, storedReferral } from './affiliate'
 import type { UserProfile } from '../types'
 import { friendlyAuthError } from './authErrors'
+import { validatePasswordChange, validateResetEmail } from './passwordRules'
 
 export { friendlyAuthError }
+
+/**
+ * Forgot password (NIrob, 2026-12-27): email a Firebase password
+ * reset link. Used by the user login screen and the admin login.
+ * The link opens Firebase's hosted reset page; the new password
+ * then works on both deployments (same Firebase project).
+ */
+export async function sendPasswordReset(email: string): Promise<void> {
+  const problem = validateResetEmail(email)
+  if (problem) throw new Error(problem)
+  const { auth } = getFirebase()
+  await sendPasswordResetEmail(auth, email.trim())
+}
+
+/**
+ * Change the signed-in account's password (Admin Panel, NIrob
+ * 2026-12-27): Old password + New password + Confirm password.
+ * The old password is verified by reauthentication first — if it
+ * is wrong, Firebase rejects and nothing changes. Only then is
+ * the new password set.
+ */
+export async function changePassword(input: {
+  oldPassword: string
+  newPassword: string
+  confirmPassword: string
+}): Promise<void> {
+  const problem = validatePasswordChange(input)
+  if (problem) throw new Error(problem)
+  const { auth } = getFirebase()
+  const user = auth.currentUser
+  if (!user || user.isAnonymous || !user.email) {
+    throw new Error('Sign in with your email account first, then change the password.')
+  }
+  const credential = EmailAuthProvider.credential(user.email, input.oldPassword)
+  // Wrong old password -> throws here, password stays unchanged.
+  await reauthenticateWithCredential(user, credential)
+  await updatePassword(user, input.newPassword)
+}
 
 /** Firestore document id for a user's profile. */
 export const PROFILE_COLLECTION = 'users'

@@ -15,8 +15,9 @@
  * NIrob signs in as a normal user, then his `users/{uid}` document's
  * `role` field is set to `admin` in the Firebase console (Firestore
  * Database → users → his uid). He then signs in with that same
- * email/password and opens https://cryptonixx.vercel.app/nkadmin — the
- * panel has no button or link in the user UI. See `src/services/admin.ts`.
+ * email/password and opens https://cryptonixx-admin.vercel.app/ — the
+ * ONLY admin URL. The user website ships no admin code at all.
+ * See `src/services/admin.ts`.
  *
  * This page is exported only — the coordinator wires the route and
  * the navbar link. It also renders the deposit review queue, the
@@ -30,7 +31,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   Activity,
-  ArrowLeft,
   Bell,
   BellOff,
   BellRing,
@@ -38,8 +38,10 @@ import {
   Bot,
   ChartCandlestick,
   CreditCard,
+  KeyRound,
   LayoutDashboard,
   LifeBuoy,
+  LogOut,
   Menu,
   Plus,
   RefreshCw,
@@ -47,7 +49,6 @@ import {
   Search,
   ShieldAlert,
   Store,
-  TrendingUp,
   Upload,
   Wallet,
   X,
@@ -93,6 +94,8 @@ import {
 } from '../services/installApp'
 import InstallAppButton from '../components/InstallAppButton'
 import SupportMessagesControls from '../components/admin/SupportMessagesControls'
+import ChangePasswordControls from '../components/admin/ChangePasswordControls'
+import SignIn from './SignIn'
 import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
 import RepeatedTradeAlerts from '../components/admin/RepeatedTradeAlerts'
 import { subscribeAllLiveTrades } from '../services/liveTrades'
@@ -152,6 +155,7 @@ type AdminSectionId =
   | 'notifications'
   | 'support'
   | 'indicators'
+  | 'password'
   | 'audit'
 
 const ADMIN_NAV: {
@@ -191,8 +195,11 @@ const ADMIN_NAV: {
     ],
   },
   {
-    label: 'Records',
-    items: [{ id: 'audit', label: 'Audit Log', icon: ScrollText }],
+    label: 'Account',
+    items: [
+      { id: 'password', label: 'Change Password', icon: KeyRound },
+      { id: 'audit', label: 'Audit Log', icon: ScrollText },
+    ],
   },
 ]
 
@@ -210,13 +217,9 @@ function sectionFromHash(): AdminSectionId {
 }
 
 export default function Admin({
-  onGoHome,
-  onGoTrade,
   onGoSignIn,
 }: {
-  onGoHome: () => void
-  onGoTrade: () => void
-  /** Open Sign In — the denied screen offers it so a signed-out visitor can sign in as the admin account. */
+  /** Open Sign In — the denied screen offers it so a non-admin can sign in with another account. */
   onGoSignIn: () => void
 }) {
   // `authResolved` (not `loading` — the app has no loading screen):
@@ -224,7 +227,7 @@ export default function Admin({
   // opening /nkadmin directly would flash "Access denied" before
   // Firebase lands. While auth is unresolved the panel stays on
   // "Checking access…".
-  const { user, authResolved } = useAuth()
+  const { user, authResolved, signOut } = useAuth()
   // Gate state machine (src/services/adminGate.ts): denied ONLY on a
   // definitive answer — server profile role 'user', or a definitive
   // guest session. Auth still resolving, profile read errors, a
@@ -763,6 +766,20 @@ export default function Admin({
   }
 
   if (gate === 'denied' || !user) {
+    // Clean admin login page (NIrob, 2026-12-27): on the admin URL
+    // a signed-out visitor sees only the email + password login —
+    // no user-site UI, no sign-up, no access-denied clutter. The
+    // denied screen below is only for a signed-in NON-admin.
+    if (!user?.email) {
+      return (
+        <SignIn
+          variant="admin"
+          onSuccess={() => void checkAgain()}
+          onGoSignUp={() => {}}
+          onGoHome={() => {}}
+        />
+      )
+    }
     return (
       <div className="mx-auto flex min-h-[60vh] w-full max-w-6xl items-center justify-center px-4 py-10">
         <div className="w-full max-w-md rounded-2xl border border-ink-700 bg-ink-900 p-6 text-center sm:p-8">
@@ -798,21 +815,14 @@ export default function Admin({
               onClick={onGoSignIn}
               className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
             >
-              Sign in
+              Sign in with another account
             </button>
             <button
               type="button"
-              onClick={onGoTrade}
+              onClick={() => void signOut()}
               className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
             >
-              Go to Trade
-            </button>
-            <button
-              type="button"
-              onClick={onGoHome}
-              className="rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800"
-            >
-              Go home
+              Sign out
             </button>
           </div>
         </div>
@@ -923,21 +933,12 @@ export default function Admin({
         <div className="space-y-1 border-t border-ink-700 px-3 py-3">
           <button
             type="button"
-            onClick={onGoTrade}
-            title="Trade"
+            onClick={() => void signOut()}
+            title="Logout"
             className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-300 hover:bg-ink-800 hover:text-white ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
           >
-            <TrendingUp className="h-5 w-5 shrink-0" />
-            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Trade</span>
-          </button>
-          <button
-            type="button"
-            onClick={onGoHome}
-            title="Back to home"
-            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-300 hover:bg-ink-800 hover:text-white ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
-          >
-            <ArrowLeft className="h-5 w-5 shrink-0" />
-            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Back to home</span>
+            <LogOut className="h-5 w-5 shrink-0" />
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Logout</span>
           </button>
         </div>
       </aside>
@@ -997,13 +998,6 @@ export default function Admin({
               ) : (
                 <Bell className="h-4 w-4" />
               )}
-            </button>
-            <button
-              type="button"
-              onClick={onGoTrade}
-              className="hidden items-center gap-1.5 rounded-xl border border-ink-600 px-4 py-2.5 text-sm font-bold text-slate-200 hover:bg-ink-800 sm:inline-flex"
-            >
-              <TrendingUp className="h-4 w-4" /> Trade
             </button>
             <button
               type="button"
@@ -1349,6 +1343,13 @@ export default function Admin({
                 <div className="mt-4"><ChartUploadControls showAdd /></div>
               </section>
 
+            </>
+          )}
+
+          {activeSection === 'password' && (
+            <>
+              {sectionHeading('Change Password', 'Change your admin account password. The old password must be correct.')}
+              <div className="mt-6"><ChangePasswordControls email={user?.email ?? null} /></div>
             </>
           )}
 

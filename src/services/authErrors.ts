@@ -21,6 +21,10 @@ export function friendlyAuthError(err: unknown): string {
       return 'That email address does not look valid.'
     case 'auth/weak-password':
       return 'Password must be at least 6 characters.'
+    case 'auth/missing-email':
+      return 'Enter your email address.'
+    case 'auth/missing-password':
+      return 'Enter your password.'
     case 'auth/invalid-credential':
     case 'auth/invalid-login-credentials':
     case 'auth/user-not-found':

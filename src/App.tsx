@@ -1,8 +1,5 @@
 import { Suspense, lazy, useEffect, useState } from 'react'
-import Home from './pages/Home'
-import InstallAppBanner from './components/InstallAppBanner'
 import { AuthProvider, useAuth } from './context/AuthContext'
-import { captureReferralFromUrl } from './services/affiliate'
 import { applyAppManifestForMode } from './services/installApp'
 import {
   pageFromPathForMode,
@@ -35,10 +32,23 @@ const APP_MODE = parseAppMode(import.meta.env.VITE_APP_MODE)
  * chunk is prefetched during idle time on Home (see AppContent),
  * so tapping Trade still opens instantly.
  */
-const loadTrade = () => import('./pages/Trade')
-const Trade = lazy(loadTrade)
+/**
+ * The split is total (NIrob, 2026-12-27): the admin deployment
+ * ships no Home/Trade/Sign Up/install-banner code at all — only
+ * the clean admin login page and the panel. The user deployment
+ * ships no Admin code. Direct env comparisons let the bundler
+ * drop the other side entirely.
+ */
+const loadTrade = IS_ADMIN_MODE
+  ? () => Promise.reject(new Error('Trade is not part of the Admin Panel'))
+  : () => import('./pages/Trade')
+const Trade = IS_ADMIN_MODE ? null : lazy(loadTrade)
+const Home = IS_ADMIN_MODE ? null : lazy(() => import('./pages/Home'))
+const InstallAppBanner = IS_ADMIN_MODE
+  ? null
+  : lazy(() => import('./components/InstallAppBanner'))
 const SignIn = lazy(() => import('./pages/SignIn'))
-const SignUp = lazy(() => import('./pages/SignUp'))
+const SignUp = IS_ADMIN_MODE ? null : lazy(() => import('./pages/SignUp'))
 const Admin = IS_ADMIN_MODE ? lazy(() => import('./pages/Admin')) : null
 
 /** Dark placeholder while a page chunk loads — matches the app shell. */
@@ -76,7 +86,8 @@ function AppContent() {
   // Affiliate: capture ?ref=CODE on landing so it survives browsing
   // and the guest -> registered upgrade until sign-up consumes it.
   useEffect(() => {
-    captureReferralFromUrl()
+    if (IS_ADMIN_MODE) return
+    void import('./services/affiliate').then((m) => m.captureReferralFromUrl())
   }, [])
   // No loading gate: AuthContext provides an immediate local-guest
   // user at init, so Home/Trade render on the very first frame.
@@ -204,6 +215,7 @@ function AppContent() {
     return (
       <Suspense fallback={<PageLoading />}>
         <SignIn
+        variant={IS_ADMIN_MODE ? 'admin' : 'user'}
         onSuccess={() => {
           if (IS_ADMIN_MODE || returnToAdmin) {
             setReturnToAdmin(false)
@@ -222,7 +234,7 @@ function AppContent() {
     )
   }
 
-  if (page === 'signup') {
+  if (page === 'signup' && SignUp) {
     return (
       <Suspense fallback={<PageLoading />}>
         <SignUp
@@ -251,12 +263,6 @@ function AppContent() {
     return (
       <Suspense fallback={<PageLoading />}>
         <Admin
-        onGoHome={() => {
-          window.location.href = 'https://cryptonixx.vercel.app/'
-        }}
-        onGoTrade={() => {
-          window.location.href = 'https://cryptonixx.vercel.app/trade'
-        }}
         onGoSignIn={() => {
           setReturnToAdmin(true)
           setPage('signin')
@@ -266,10 +272,12 @@ function AppContent() {
     )
   }
 
-  if (page === 'trade') {
+  if (page === 'trade' && Trade) {
     return (
       <Suspense fallback={<PageLoading />}>
-        <InstallAppBanner isRegistered={user !== null && !user.isAnonymous} />
+        {InstallAppBanner && (
+          <InstallAppBanner isRegistered={user !== null && !user.isAnonymous} />
+        )}
         <Trade
         onGoHome={() => setPage('home')}
         onGoSignIn={() => setPage('signin')}
@@ -280,11 +288,14 @@ function AppContent() {
     )
   }
 
+  if (!Home) return <PageLoading />
   return (
-    <>
-      <InstallAppBanner isRegistered={user !== null && !user.isAnonymous} />
+    <Suspense fallback={<PageLoading />}>
+      {InstallAppBanner && (
+        <InstallAppBanner isRegistered={user !== null && !user.isAnonymous} />
+      )}
       <Home onGoTrade={goTrade} onGoSignIn={() => setPage('signin')} />
-    </>
+    </Suspense>
   )
 }
 

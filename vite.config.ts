@@ -1,6 +1,6 @@
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 
 /**
  * Build-mode split (NIrob, 2026-12-27): VITE_APP_MODE=admin builds
@@ -8,7 +8,10 @@ import { defineConfig, type Plugin } from 'vite'
  * app, noindex). Default/user builds are the user website with no
  * Admin Panel route or chunk at all.
  */
-const isAdminMode = process.env.VITE_APP_MODE === 'admin'
+// In the admin repo the mode is committed in `.env.production`, so
+// read it via loadEnv as well as process.env (Vercel env vars win).
+const fileEnv = loadEnv(process.env.NODE_ENV ?? 'production', process.cwd(), '')
+const isAdminMode = (process.env.VITE_APP_MODE ?? fileEnv.VITE_APP_MODE) === 'admin'
 
 function adminIndexHtml(): Plugin {
   return {
