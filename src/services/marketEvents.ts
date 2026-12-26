@@ -25,7 +25,6 @@
  * (plain deterministic prices) until the rules are published.
  */
 import {
-  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -39,6 +38,7 @@ import {
 import { getFirebase } from '../config/firebase'
 import type { Direction, MarketEvent } from '../types'
 import {
+  CandleCommandGate,
   DRIFT_RATE_PCT_PER_10S,
   buildCandleRampDirectiveEventId,
   buildDriftEventId,
@@ -125,6 +125,15 @@ interface MarketEventChannel {
 }
 
 const channels = new Map<string, MarketEventChannel>()
+
+/**
+ * One press = one command (2026-12-27): identical GAP / Confirm /
+ * Drift commands arriving while the first write is in flight (or
+ * within the dedupe window) are dropped instead of stacking a
+ * second move. Opposite direction / STOP / another candle always
+ * pass. See CandleCommandGate in marketControl.
+ */
+const commandGate = new CandleCommandGate()
 
 function channelFor(marketId: string): MarketEventChannel {
   let channel = channels.get(marketId)
@@ -274,7 +283,19 @@ export function getMarketEventsForSettlement(
   return null
 }
 
-/** Admin: force an instant GAP UP/DOWN (executed immediately). */
+let gapTapSequence = 0
+
+/**
+ * Admin: force an instant GAP UP/DOWN (executed immediately).
+ * Idempotent per press (2026-12-27): the event id is deterministic
+ * for the accepted command and the write is setDoc, so a retried
+ * or duplicated delivery overwrites the same document instead of
+ * stacking a second jump; the command gate drops a duplicate
+ * press outright. The tap is also published optimistically, so
+ * the height-limit sizing of a rapid next tap already counts this
+ * gap (before, GAP was not optimistic and rapid taps each sized
+ * from stale events and stacked past the limit).
+ */
 export async function gapMarketEvent(input: {
   marketId: string
   marketSymbol: string
@@ -287,7 +308,12 @@ export async function gapMarketEvent(input: {
   // Moderate candle-size limit enforced in the service layer too,
   // not just the chips: one GAP tap moves at most 1%.
   const magnitudePct = clampAdminGapPct(input.magnitudePct)
-  await addDoc(collection(db, marketEventsCollection(input.marketId)), {
+  const gateKey = `gap:${input.marketId}:${input.direction}:${magnitudePct}`
+  if (!commandGate.tryAcquire(gateKey, now)) return now
+  gapTapSequence += 1
+  const eventId = `gap-${now}-${gapTapSequence}`
+  const event: MarketEvent = {
+    id: eventId,
     direction: input.direction,
     magnitudePct,
     executeAtMs: now,
@@ -298,7 +324,31 @@ export async function gapMarketEvent(input: {
     executedAtMs: now,
     marketId: input.marketId,
     marketSymbol: input.marketSymbol,
-  })
+  }
+  const channel = channelFor(input.marketId)
+  channel.optimisticEvents.set(eventId, event)
+  startChannelListener(input.marketId, channel)
+  publishChannelEvents(channel)
+  try {
+    await setDoc(doc(db, marketEventsCollection(input.marketId), eventId), {
+      direction: input.direction,
+      magnitudePct,
+      executeAtMs: now,
+      source: 'gap',
+      actorUid: input.actorUid,
+      status: 'executed',
+      createdAtMs: now,
+      executedAtMs: now,
+      marketId: input.marketId,
+      marketSymbol: input.marketSymbol,
+    })
+  } catch (err) {
+    channel.optimisticEvents.delete(eventId)
+    publishChannelEvents(channel)
+    throw err
+  } finally {
+    commandGate.complete(gateKey)
+  }
   return now
 }
 
@@ -332,6 +382,14 @@ export async function candleDirectionEvent(input: {
 }): Promise<number> {
   const { db } = getFirebase()
   const now = input.executeAtMs ?? serverNowMs()
+  // One press = one command: a duplicate invocation for the same
+  // candle + direction (touch+click double-fire, double-tap) is
+  // dropped; the opposite direction is a different key and always
+  // lands, so change-of-mind stays instant.
+  const gateKey =
+    `confirm:${input.marketId}:${input.timeframeSeconds}:` +
+    `${input.candleCloseMs}:${input.direction}`
+  if (!commandGate.tryAcquire(gateKey, serverNowMs())) return now
   // Per-client monotonic sequence: rapid UP -> DOWN -> UP taps, even
   // inside one millisecond, stay separate ordered events and the
   // latest tap always wins the hold.
@@ -397,6 +455,8 @@ export async function candleDirectionEvent(input: {
     for (const event of events) channel.optimisticEvents.delete(event.id)
     publishChannelEvents(channel)
     throw err
+  } finally {
+    commandGate.complete(gateKey)
   }
   return now
 }
@@ -425,6 +485,12 @@ export async function driftEvent(input: {
 }): Promise<number> {
   const { db } = getFirebase()
   const now = input.executeAtMs ?? serverNowMs()
+  // One press = one command: without this, a double-fired Drift UP
+  // press read its own optimistic start and toggled itself off,
+  // writing start+stop (or start+stop+start) segments from one
+  // press. STOP is a different key and always lands immediately.
+  const gateKey = `drift:${input.marketId}:${input.action}:${input.direction}`
+  if (!commandGate.tryAcquire(gateKey, serverNowMs())) return now
   driftTapSequence += 1
   const eventId = buildDriftEventId(input.action, now, driftTapSequence)
   // Stop events carry the smallest valid magnitude; the price
@@ -468,6 +534,8 @@ export async function driftEvent(input: {
     channel.optimisticEvents.delete(eventId)
     publishChannelEvents(channel)
     throw err
+  } finally {
+    commandGate.complete(gateKey)
   }
   return now
 }

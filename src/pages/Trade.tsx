@@ -146,6 +146,7 @@ import {
   adjustedLiveCandle,
   adjustedPriceAtMs,
   buildAdjustedChartCandles,
+  dedupeCandlesByTime,
   effectivePayoutPercent,
   enabledMarkets,
   equalRefundDirectionForClose,
@@ -321,7 +322,6 @@ function readAccountMode(userId: string): AccountMode {
  */
 
 /** Stable empty event list — the chart effect's dep when no pair is selected. */
-const EMPTY_MARKET_EVENTS: MarketEvent[] = []
 
 type Candle = CandlestickData<Time>
 type ChartSeries = ISeriesApi<'Candlestick'> | ISeriesApi<'Bar'> | ISeriesApi<'Area'>
@@ -1302,6 +1302,8 @@ export default function Trade({
   const mobileChartRef = useRef<IChartApi | null>(null)
   const mobileSeriesRef = useRef<ChartSeries | null>(null)
   const candlesRef = useRef<Candle[]>([])
+  /** Symbol candlesRef currently holds (in-place event updates guard). */
+  const chartSymbolRef = useRef<string | null>(null)
   /** Bars actually in the chart series (candlesRef is capped at 2000,
       the series keeps every bar ever pushed, so the two counts differ
       over a long session — the series count is the true last index). */
@@ -1623,13 +1625,6 @@ export default function Trade({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine])
 
-  /**
-   * The selected market's admin events the chart build depends on —
-   * a stable empty list when no pair is selected, so an admin event
-   * on another market never rebuilds this chart.
-   */
-  const marketEventsForChart = pair ? marketEvents : EMPTY_MARKET_EVENTS
-
   // Smooth live-candle glide (display only): every animation frame,
   // move the displayed close toward the latest exact tick price and
   // update ONLY the live candle on each chart instance — no chart
@@ -1751,14 +1746,15 @@ export default function Trade({
       capability.initialCandles,
       Math.max(48, Math.floor(120000 / (timeframeSeconds / 5))),
     )
+    const seedEvents = marketEventsRef.current
     const adjusted =
-      hasAppliedEvents(marketEventsForChart) || activeUploadedChart(pair.symbol) !== null
+      hasAppliedEvents(seedEvents) || activeUploadedChart(pair.symbol) !== null
     const candles = (
       adjusted
         ? buildAdjustedChartCandles(
             pair.symbol,
             pair.basePrice,
-            marketEventsForChart,
+            seedEvents,
             timeframeSeconds,
             lastBucket,
             nowMs,
@@ -1773,13 +1769,14 @@ export default function Trade({
             initialCount,
           )
     ).map(toChartCandle)
-    candlesRef.current = candles
+    candlesRef.current = dedupeCandlesByTime(candles)
+    chartSymbolRef.current = pair.symbol
     smoothRef.current = null
     seriesBarCountRef.current = candles.length
-    const haCandles = computeHeikenAshi(candles)
+    const haCandles = computeHeikenAshi(candlesRef.current)
     haCandlesRef.current = haCandles
-    setSessionOpen(candles[0].open)
-    setLastCandle(candles[candles.length - 1])
+    setSessionOpen(candlesRef.current[0].open)
+    setLastCandle(candlesRef.current[candlesRef.current.length - 1])
 
     // A rebuild (new pair / timeframe / chart type) starts back at live.
     mobileAtLiveRef.current = true
@@ -1911,7 +1908,13 @@ export default function Trade({
             // above): without this the library formats ticks in UTC.
             tickMarkFormatter: formatLocalTickMark,
           },
-          rightPriceScale: { borderColor: '#243354' },
+          rightPriceScale: {
+            borderColor: '#243354',
+            autoScale: true,
+            // Headroom so a normal candle body never fills the pane
+            // and a controlled move is not magnified by the axis.
+            scaleMargins: { top: 0.12, bottom: 0.12 },
+          },
           // Panning like Quotex: touch-drag left/right moves through
           // earlier candles with kinetic (momentum) scrolling; pinch
           // zooms. Vertical touch drag is off so a finger on the chart
@@ -2025,7 +2028,7 @@ export default function Trade({
               ? adjustedClosedCandle(
                   pair.symbol,
                   pair.basePrice,
-                  marketEventsForChart,
+                  marketEventsRef.current,
                   bucketStart,
                   timeframeSeconds,
                 )
@@ -2043,7 +2046,7 @@ export default function Trade({
         const firstCurrent = current[0].time as number
         const prepend = older.filter((c) => (c.time as number) < firstCurrent)
         if (prepend.length === 0) return
-        const merged = [...prepend, ...current]
+        const merged = dedupeCandlesByTime([...prepend, ...current])
         candlesRef.current = merged
         haCandlesRef.current = computeHeikenAshi(merged)
         seriesBarCountRef.current = merged.length
@@ -2086,7 +2089,105 @@ export default function Trade({
       if (timerId !== null) window.clearTimeout(timerId)
       cleanups.forEach((fn) => fn())
     }
-  }, [pair, timeframeSeconds, chartType, marketEventsForChart, clockVersion, chartUploadVersion])
+    // Admin events are NOT a dependency: an event snapshot used to
+    // destroy + rebuild the whole chart (reseed, backfill, axis
+    // reset) on every admin press — several rebuilds per press
+    // looked like 2-3 candles opening at once. Events now update
+    // the existing candles in place (effect below).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pair, timeframeSeconds, chartType, clockVersion, chartUploadVersion])
+
+  /**
+   * Admin events update the EXISTING candles in place (2026-12-27).
+   * Before, every event snapshot rebuilt the whole chart; one admin
+   * press (optimistic publish + snapshot, sometimes drift-stop +
+   * confirm writes) rebuilt it 2-3 times in a second, which looked
+   * like 2-3 candles opening simultaneously and reset the axis so
+   * the move appeared enormous. Now only buckets from the earliest
+   * changed event onward are recomputed from the same deterministic
+   * series, deduped by bucket time (one candle per bucket, unique
+   * id = symbol|timeframe|bucket), and written with one setData
+   * that preserves the visible range. Every client recomputes from
+   * the same event list, so all users see identical candles.
+   */
+  const prevMarketEventsRef = useRef<MarketEvent[]>([])
+  useEffect(() => {
+    const prev = prevMarketEventsRef.current
+    prevMarketEventsRef.current = marketEvents
+    const livePair = pairRef.current
+    if (livePair === null || chartSymbolRef.current !== livePair.symbol) return
+    const candles = candlesRef.current
+    if (candles.length === 0) return
+    const fingerprint = (e: MarketEvent) =>
+      `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}`
+    const prevById = new Map(prev.map((e) => [e.id, fingerprint(e)]))
+    const nextIds = new Set(marketEvents.map((e) => e.id))
+    let earliestChangedMs = Number.POSITIVE_INFINITY
+    for (const e of marketEvents) {
+      if (prevById.get(e.id) !== fingerprint(e)) {
+        earliestChangedMs = Math.min(earliestChangedMs, e.executeAtMs)
+      }
+    }
+    for (const e of prev) {
+      if (!nextIds.has(e.id)) {
+        earliestChangedMs = Math.min(earliestChangedMs, e.executeAtMs)
+      }
+    }
+    if (!Number.isFinite(earliestChangedMs)) return
+    const tf = timeframeRef.current
+    const nowMs = serverNowMs()
+    const adjusted =
+      hasAppliedEvents(marketEvents) || activeUploadedChart(livePair.symbol) !== null
+    // One bucket of look-back: a ramp/pin can touch the candle that
+    // was running when the event was written.
+    const fromSec = Math.floor(earliestChangedMs / 1000) - tf
+    const lastTime = candles[candles.length - 1].time as number
+    let changed = false
+    const next = candles.map((c) => {
+      const t = c.time as number
+      if (t < fromSec) return c
+      changed = true
+      const isLive = t === lastTime
+      return toChartCandle(
+        adjusted
+          ? isLive
+            ? adjustedLiveCandle(livePair.symbol, livePair.basePrice, marketEvents, t, tf, nowMs)
+            : adjustedClosedCandle(livePair.symbol, livePair.basePrice, marketEvents, t, tf)
+          : isLive
+            ? liveCandle(livePair.symbol, livePair.basePrice, t, tf, nowMs)
+            : closedCandle(livePair.symbol, livePair.basePrice, t, tf),
+      )
+    })
+    if (!changed) return
+    const deduped = dedupeCandlesByTime(next)
+    candlesRef.current = deduped
+    haCandlesRef.current = computeHeikenAshi(deduped)
+    smoothRef.current = null
+    setLastCandle(deduped[deduped.length - 1])
+    const type = chartTypeRef.current
+    const instances = [
+      { chart: chartRef.current, series: seriesRef.current },
+      { chart: mobileChartRef.current, series: mobileSeriesRef.current },
+    ]
+    for (const instance of instances) {
+      if (!instance.chart || !instance.series) continue
+      try {
+        const range = instance.chart.timeScale().getVisibleLogicalRange()
+        if (type === 'Area') {
+          ;(instance.series as ISeriesApi<'Area'>).setData(
+            deduped.map((c) => ({ time: c.time, value: c.close })),
+          )
+        } else if (type === 'Heiken Ashi') {
+          ;(instance.series as ISeriesApi<'Candlestick'>).setData(haCandlesRef.current)
+        } else {
+          ;(instance.series as ISeriesApi<'Candlestick' | 'Bar'>).setData(deduped)
+        }
+        if (range) instance.chart.timeScale().setVisibleLogicalRange(range)
+      } catch {
+        /* chart removed mid-update — the next build reseeds from refs */
+      }
+    }
+  }, [marketEvents])
 
   // Live simulated prices for ALL markets — built-ins, admin customs
   // and disabled ones (so positions keep settling even when the user

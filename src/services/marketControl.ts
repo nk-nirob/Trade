@@ -121,7 +121,15 @@ export const EMPTY_MARKET_SETTINGS: MarketSettings = {
 }
 
 export const MAX_CUSTOM_MARKETS = 50
-export const DEFAULT_AUTO_GAP_PCT = 0.2
+/**
+ * Default Auto deciding margin beyond the losing entry extreme.
+ * A normal 1m candle here is ~0.06% tall, so the old 0.2% default
+ * made the deciding candle several times normal height (the owner,
+ * 2026-12-27: movement "extremely fast and abnormally large").
+ * 0.05% closes beyond the extreme by about one normal candle body.
+ * Admins can still explicitly configure a larger gap % (<= 1% cap).
+ */
+export const DEFAULT_AUTO_GAP_PCT = 0.05
 
 /* ------------------------------------------------------------------ */
 /* Payout %: manual clamp 30-95 + deterministic auto mode              */
@@ -470,9 +478,9 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
  *   drift-stop-{createdMs}-{sequence}  stop drifting
  * The price function INTEGRATES drift segments: a segment that
  * started at S contributes a factor of
- * 1 ± min(0.1 x elapsed/10s, 1)/100 at any time t, capped at 1%
+ * 1 ± min(rate x elapsed/10s, 1)/100 at any time t, capped at 1%
  * total per segment (the candle-height limit; at the
- * fixed rate the cap is reached after 100 seconds and the drift then rests). The
+ * fixed rate the cap is reached after ~8 minutes and the drift then rests). The
  * segment ends at the next drift event (stop or reverse) and its
  * factor then stays frozen, exactly like a gap that arrived
  * gradually. Because the factor is a pure function of the event
@@ -483,8 +491,31 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
  * same fixed slow rate).
  */
 export const DRIFT_RATE_WINDOW_MS = 10_000
-/** Fixed slow drift rate: 0.1% per 10 seconds (0.01%/second). */
-export const DRIFT_RATE_PCT_PER_10S = 0.1
+/**
+ * Fixed slow drift rate: 0.02% per 10 seconds (0.002%/second).
+ * The old 0.1%/10s compounded to ~0.6% inside one 1m candle —
+ * roughly ten normal candle bodies — which read as a giant,
+ * abnormally fast candle (the owner, 2026-12-27). At the new rate
+ * a full minute of drift moves ~0.12%, about two normal bodies,
+ * gliding gradually the whole way. The rate a segment runs at is
+ * stored in its start event's magnitudePct, so segments written
+ * before this change keep their historical rate and history does
+ * not move (see driftRateForEvent).
+ */
+export const DRIFT_RATE_PCT_PER_10S = 0.02
+/** Rate every pre-2026-12-27 drift segment ran at (history anchor). */
+export const LEGACY_DRIFT_RATE_PCT_PER_10S = 0.1
+
+/**
+ * Drift rate for one start event: the rate stored at press time.
+ * Only the two rates this app has ever written are honoured;
+ * anything else (legacy margin-sized magnitudes) keeps the
+ * historical fixed rate, exactly as the engine computed it then.
+ */
+export function driftRateForEvent(event: MarketEvent): number {
+  if (event.magnitudePct === DRIFT_RATE_PCT_PER_10S) return DRIFT_RATE_PCT_PER_10S
+  return LEGACY_DRIFT_RATE_PCT_PER_10S
+}
 /**
  * Candle-height limit (the owner, 2026-12-26, reference screenshot):
  * a candle's pushed height will be "this big like the 1st pic" —
@@ -600,7 +631,7 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
     if (parsed.action === 'start') {
       open = {
         direction: event.direction,
-        ratePct: DRIFT_RATE_PCT_PER_10S,
+        ratePct: driftRateForEvent(event),
         startMs: event.executeAtMs,
         endMs: null,
         startEventId: event.id,
@@ -2106,7 +2137,85 @@ export function runningCandleBucket(
  * open) the confirmed colour still closes, and only an extreme
  * distance from the open can prevent the flip.
  */
-export const CONFIRM_MARGIN_PCT = 0.5
+export const CONFIRM_MARGIN_PCT = 0.05
+/*
+ * Margin history: this was 0.5% — about eight normal candle bodies
+ * beyond the open, and the minimum visible move per press was also
+ * 0.5%. One Confirm therefore stretched the candle 5-7 inches on
+ * screen (the owner, 2026-12-27). 0.05% is about one normal body:
+ * the confirmed colour still closes, the move glides gradually,
+ * and the candle stays a realistic size. Directives already
+ * written carry their margin in their event id, so historical
+ * candles and holds are unchanged.
+ */
+
+/**
+ * One-command-one-result gate (the owner, 2026-12-27: one UP/DOWN
+ * press sometimes produced 2-3 candles/moves). A single physical
+ * press can reach the handler more than once (touch + synthesized
+ * click, double-tap, a second admin tab) and every invocation used
+ * to write its own event with a fresh sequence number, stacking
+ * the move. The gate admits an identical command key only once
+ * while its write is in flight and for a short window after it
+ * starts; a different key (opposite direction, STOP, another
+ * market/candle) is always admitted immediately, so changing
+ * direction or stopping never waits. A deliberate repeat of the
+ * same command after the window still works.
+ */
+export const CANDLE_COMMAND_DEDUPE_WINDOW_MS = 400
+
+export class CandleCommandGate {
+  private readonly inFlight = new Set<string>()
+  private readonly lastStartedAtMs = new Map<string, number>()
+
+  /** True when this command may execute; false = duplicate, skip. */
+  tryAcquire(key: string, nowMs: number): boolean {
+    if (this.inFlight.has(key)) return false
+    const last = this.lastStartedAtMs.get(key)
+    if (last !== undefined && nowMs - last < CANDLE_COMMAND_DEDUPE_WINDOW_MS) {
+      return false
+    }
+    this.inFlight.add(key)
+    this.lastStartedAtMs.set(key, nowMs)
+    // Bound memory: keys are per market/candle, prune old ones.
+    if (this.lastStartedAtMs.size > 200) {
+      for (const [k, at] of this.lastStartedAtMs) {
+        if (nowMs - at > 60_000) this.lastStartedAtMs.delete(k)
+      }
+    }
+    return true
+  }
+
+  /** Mark the write finished; the dedupe window runs from start. */
+  complete(key: string): void {
+    this.inFlight.delete(key)
+  }
+}
+
+/** Unique id of one candle: market + timeframe + bucket start. */
+export function candleId(
+  symbol: string,
+  timeframeSeconds: number,
+  bucketStartSec: number,
+): string {
+  return `${symbol}|${timeframeSeconds}|${bucketStartSec}`
+}
+
+/**
+ * Guarantee one candle per bucket time, ascending: if a rebuild,
+ * backfill or tick race ever produces the same bucket twice, the
+ * LAST (freshest) copy wins and no duplicate candle can render.
+ */
+export function dedupeCandlesByTime<T extends { time: unknown }>(
+  candles: readonly T[],
+): T[] {
+  const byTime = new Map<string, T>()
+  for (const candle of candles) byTime.set(String(candle.time), candle)
+  return [...byTime.values()].sort(
+    (a, b) => Number(a.time) - Number(b.time),
+  )
+}
+
 /** Smallest event magnitude the price engine writes (percent). */
 export const CANDLE_ARM_MARKER_PCT = 0.01
 /** Event magnitude cap enforced by firestore.rules. */

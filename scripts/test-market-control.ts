@@ -25,7 +25,12 @@
 import { readFileSync } from 'fs'
 import {
   AUTO_TIMEFRAME_SECONDS,
+  CandleCommandGate,
   CONFIRM_MARGIN_PCT,
+  DEFAULT_AUTO_GAP_PCT,
+  LEGACY_DRIFT_RATE_PCT_PER_10S,
+  candleId,
+  dedupeCandlesByTime,
   DRIFT_RATE_PCT_PER_10S,
   MAX_EVENT_MAGNITUDE_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
@@ -391,7 +396,7 @@ check(
     inside.targetPrice > 100.1,
   JSON.stringify(inside),
 )
-check('automatic confirm margin is 0.5% beyond open', CONFIRM_MARGIN_PCT === 0.5)
+check('automatic confirm margin is 0.05% beyond open (one normal body)', CONFIRM_MARGIN_PCT === 0.05)
 // Hold decision: drifted back -> correction; still beyond -> null.
 check('hold corrects drift back across open', decideCandleHold('UP', 100, 99.95, 0.1) !== null)
 check('hold does nothing while direction holds', decideCandleHold('UP', 100, 100.5, 0.1) === null)
@@ -1148,7 +1153,7 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   // (0.1% per 10s — five times slower than the old 0.5% default),
   // whatever magnitude a legacy event stored.
   const onePress = [driftUp(T, 0.5, 1)]
-  check('drift rate is fixed slow 0.1% per 10 seconds', DRIFT_RATE_PCT_PER_10S === 0.1)
+  check('drift rate is fixed slow 0.02% per 10 seconds', DRIFT_RATE_PCT_PER_10S === 0.02)
   check('drift press: no instant jump at tap instant',
     computeEventMultiplier(onePress, T) === 1)
   check('drift press: +0.01% after 1s (even slower, not fast)',
@@ -1159,7 +1164,7 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
     approx(driftFactorAt(onePress, T + 60_000), 1.006))
   const running = activeDrift(onePress, T + 25_000)
   check('active drift state: UP, fixed rate, drifted so far',
-    running?.direction === 'UP' && running?.ratePct === DRIFT_RATE_PCT_PER_10S &&
+    running?.direction === 'UP' && running?.ratePct === LEGACY_DRIFT_RATE_PCT_PER_10S &&
     approx(running?.driftedPct ?? 0, 0.25) && running?.capped === false,
     JSON.stringify(running))
 
@@ -1174,7 +1179,7 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   check('drift wiggle: little up and little down steps, net UP over 2m',
     wiggleSteps.some((step) => step > 0) &&
     wiggleSteps.some((step) => step < 0) &&
-    wigglePrices[wigglePrices.length - 1] > wigglePrices[0] * 1.01,
+    wigglePrices[wigglePrices.length - 1] > wigglePrices[0] * 1.002,
     `net=${((wigglePrices[wigglePrices.length - 1] / wigglePrices[0] - 1) * 100).toFixed(3)}%`)
 
   // Second press same direction = stop: factor freezes where it was.
@@ -1223,7 +1228,7 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   const settle = settlementPriceAtExpiryMs('NKB', 100, onePress, T + 60_000)
   const settleBase = adjustedPriceAtMs('NKB', 100, [], T + 59_999)
   check('settlement: drift applied up to expiry (~+0.6%)',
-    approx(settle / settleBase, 1 + (DRIFT_RATE_PCT_PER_10S * 59_999) / 10_000 / 100, 1e-9),
+    approx(settle / settleBase, 1 + (LEGACY_DRIFT_RATE_PCT_PER_10S * 59_999) / 10_000 / 100, 1e-9),
     `${settle} vs base ${settleBase}`)
 
   // Drift is not a confirm and does not suppress Auto Mode.
@@ -1983,6 +1988,93 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
     glideTargetInstantMs(closeMs - 30_000, closeMs) === closeMs - 29_000)
 
 }
+
+console.log('one command one candle + gradual movement (2026-12-27)')
+{
+  // 1/2/3. Duplicate identical press (double-fire / double-tap /
+  // in-flight retry) executes once; opposite direction and STOP
+  // are different keys and always land; deliberate repeat after
+  // the window works again.
+  const gate = new CandleCommandGate()
+  const t0 = 1_000_000
+  check('UP once accepted', gate.tryAcquire('confirm:nkb:60:123:UP', t0))
+  check('UP duplicate in-flight rejected', !gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 10))
+  gate.complete('confirm:nkb:60:123:UP')
+  check('UP duplicate inside window rejected', !gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 300))
+  check('DOWN change-of-mind accepted immediately', gate.tryAcquire('confirm:nkb:60:123:DOWN', t0 + 300))
+  gate.complete('confirm:nkb:60:123:DOWN')
+  check('STOP accepted immediately', gate.tryAcquire('drift:nkb:stop:UP', t0 + 300))
+  gate.complete('drift:nkb:stop:UP')
+  check('UP deliberate repeat after window accepted', gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 401))
+
+  // Unique candle id + one candle per bucket after refresh/rebuild.
+  check('candle id unique per bucket', candleId('NKB', 60, 100) !== candleId('NKB', 60, 160))
+  const dup = dedupeCandlesByTime([
+    { time: 100, close: 1 }, { time: 160, close: 2 },
+    { time: 100, close: 3 }, { time: 160, close: 4 },
+  ])
+  check('refresh/rebuild never duplicates a bucket (freshest wins)',
+    dup.length === 2 && dup[0].close === 3 && dup[1].close === 4)
+
+  // Gradual, realistic movement defaults.
+  check('auto default margin is one normal body (0.05%)', DEFAULT_AUTO_GAP_PCT === 0.05)
+  const confirmMove = candleDirectionMove('UP', 100, 100, CONFIRM_MARGIN_PCT)
+  check('one Confirm press moves <=0.06% total, not 5-7 inches',
+    confirmMove !== null && confirmMove.targetPrice <= 100.06,
+    String(confirmMove?.targetPrice))
+  const driftStart = ev({
+    id: buildDriftEventId('start', T, 91), direction: 'UP',
+    magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: T, createdAtMs: T,
+    marketId: 'nkb',
+  })
+  const driftStopEv = ev({
+    id: buildDriftEventId('stop', T + 30_000, 92), direction: 'UP',
+    magnitudePct: 0.01, executeAtMs: T + 30_000, createdAtMs: T + 30_000,
+    marketId: 'nkb',
+  })
+  // 5. STOP freezes directional movement exactly.
+  check('STOP freezes drift factor',
+    driftFactorAt([driftStart, driftStopEv], T + 30_000) ===
+    driftFactorAt([driftStart, driftStopEv], T + 300_000))
+  // 6. Several minutes of drift: smooth, bounded, no jump between
+  // consecutive seconds, never past the 1% cap.
+  let maxStepPct = 0
+  let prevFactor = 1
+  for (let sec = 1; sec <= 300; sec++) {
+    const f = driftFactorAt([driftStart], T + sec * 1000)
+    maxStepPct = Math.max(maxStepPct, Math.abs(f / prevFactor - 1) * 100)
+    prevFactor = f
+  }
+  check('5-minute drift: per-second step <=0.003%, total <=1%',
+    maxStepPct <= 0.003 && prevFactor <= 1.01,
+    `step=${maxStepPct} total=${prevFactor}`)
+  // Legacy drift segments keep their historical rate (history fixed).
+  const legacyStart = ev({
+    id: buildDriftEventId('start', T, 93), direction: 'UP',
+    magnitudePct: LEGACY_DRIFT_RATE_PCT_PER_10S, executeAtMs: T,
+    createdAtMs: T, marketId: 'nkb',
+  })
+  check('legacy drift segment keeps 0.1%/10s historical rate',
+    approx(driftFactorAt([legacyStart], T + 10_000), 1.001, 1e-9))
+  // 7. Multi-client determinism: same events -> identical price and
+  // identical candle on every client, every recompute.
+  const shared = [driftStart]
+  const priceA = adjustedPriceAtMs('NKB', 100, shared, T + 45_000)
+  const priceB = adjustedPriceAtMs('NKB', 100, [...shared], T + 45_000)
+  const candleA = adjustedClosedCandle('NKB', 100, shared, T / 1000, 60)
+  const candleB = adjustedClosedCandle('NKB', 100, [...shared], T / 1000, 60)
+  check('all clients see identical price + candle',
+    priceA === priceB && JSON.stringify(candleA) === JSON.stringify(candleB))
+  // Source guards: no random-id GAP writes, no chart rebuild on events.
+  const eventsSrc2 = readFileSync('src/services/marketEvents.ts', 'utf8')
+  check('GAP write is deterministic-id setDoc, never addDoc',
+    !eventsSrc2.includes('addDoc') && eventsSrc2.includes('gap-${now}-${gapTapSequence}'))
+  const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('chart does not rebuild on admin event snapshots',
+    !tradeSrc.includes('marketEventsForChart') &&
+    tradeSrc.includes('Admin events update the EXISTING candles in place'))
+}
+
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

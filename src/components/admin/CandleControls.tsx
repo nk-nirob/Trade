@@ -380,7 +380,10 @@ export default function CandleControls() {
   const [markets, setMarkets] = useState<OtcPair[]>([])
   const [marketId, setMarketId] = useState<string>('nkb')
   // Manual GAP size (%), picked from the gap chips.
-  const [gapPct, setGapPct] = useState<number>(0.5)
+  // Default GAP is the smallest chip: one press must never jump the
+  // candle several normal bodies unless the admin explicitly picks
+  // a larger size (2026-12-27 abnormal-movement fix).
+  const [gapPct, setGapPct] = useState<number>(0.1)
   const [events, setEvents] = useState<MarketEvent[]>([])
   const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [success, setSuccess] = useState<string | null>(null)
@@ -398,6 +401,22 @@ export default function CandleControls() {
   // Only the latest tap may set the status message, so rapid
   // UP -> DOWN -> UP taps never show a stale direction.
   const candleTapRef = useRef(0)
+  // One physical press = one command (2026-12-27): a press can reach
+  // a handler twice (touch + synthesized click, double-tap). The
+  // same button re-firing inside 400ms is ignored BEFORE any toggle
+  // logic runs — without this, a double-fired Drift UP read its own
+  // optimistic start and toggled itself off, writing extra segments
+  // from one press. A different button (opposite direction) is
+  // never blocked, so change-of-mind stays instant. The service
+  // layer gate (marketEvents) is the second line of defence.
+  const lastPressRef = useRef(new Map<string, number>())
+  const isDuplicatePress = (key: string): boolean => {
+    const now = performance.now()
+    const last = lastPressRef.current.get(key)
+    if (last !== undefined && now - last < 400) return true
+    lastPressRef.current.set(key, now)
+    return false
+  }
   // Open live trades (admin-read only): the live totals above the
   // market selector and the confirm prompt's UP $ / DOWN $ totals.
   const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
@@ -597,6 +616,7 @@ export default function CandleControls() {
   }
 
   async function handleGap(gapDirection: Direction): Promise<void> {
+    if (isDuplicatePress(`gap:${gapDirection}`)) return
     setSuccess(null)
     setError(null)
     setHeightLimitMessage(null)
@@ -722,6 +742,7 @@ export default function CandleControls() {
    * pressing the opposite direction reverses it from that instant.
    */
   async function handleDriftTap(driftDirection: Direction): Promise<void> {
+    if (isDuplicatePress(`drift:${driftDirection}`)) return
     setSuccess(null)
     setError(null)
     setHeightLimitMessage(null)
@@ -796,6 +817,7 @@ export default function CandleControls() {
    * running and helps.
    */
   async function handleConfirmDirection(candleDirection: Direction): Promise<void> {
+    if (isDuplicatePress(`confirm:${candleDirection}`)) return
     setSuccess(null)
     setError(null)
     setHeightLimitMessage(null)
@@ -1306,6 +1328,16 @@ export default function CandleControls() {
             )}
           </button>
         </div>
+        {drift !== null && (
+          <button
+            type="button"
+            onClick={() => void handleDriftTap(drift.direction)}
+            disabled={!market}
+            className="mt-2 inline-flex items-center justify-center gap-2 rounded-xl border border-slate-400 bg-slate-200 px-4 py-2.5 text-sm font-extrabold text-ink-950 transition hover:opacity-90 active:scale-95 disabled:opacity-60"
+          >
+            <Square className="h-4 w-4" /> STOP — stop directional movement
+          </button>
+        )}
         <p className="mt-2 text-sm font-semibold text-slate-200" aria-live="polite">
           {drift !== null
             ? `Drifting slowly ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
