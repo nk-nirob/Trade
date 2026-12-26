@@ -83,6 +83,7 @@ import {
   buildAutoRampEventId,
   clampPayoutPercent,
   effectivePayoutPercent,
+  equalPinForClose,
   equalRefundDirectionForClose,
   isAutoRampWindow,
   isAutoSweepWindow,
@@ -102,6 +103,7 @@ import {
 } from '../src/services/marketControl.ts'
 import {
   continuousDisplayPrice,
+  glideTargetInstantMs,
   interpolatePrice,
   nextTickDelayMs,
   shouldSnapPrice,
@@ -1841,6 +1843,144 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   })
   check('marker written in post-close grace settles refund side',
     equalRefundDirectionForClose([lateMarker], closeMs) === nirobDecision?.refundDirection)
+
+  // NIrob exactness (2026-12-26 late): "closing happens slightly
+  // above or below or between the 2 trades — not on any one
+  // side's trade". The marker pin must land price(close-1) and
+  // the closed candle's close EXACTLY on the refund entry level
+  // (relative epsilon 1e-9), for every timing/distance below.
+  check('equal marker id carries entry level bit-exact',
+    parseAutoEqualEventId(buildAutoEqualEventId(60, closeMs, 3, 'DOWN', 122.52))?.refundEntryLevel === 122.52 &&
+    parseAutoEqualEventId(buildAutoEqualEventId(60, closeMs, 3, 'UP', 1.08537))?.refundEntryLevel === 1.08537 &&
+    parseAutoEqualEventId(buildAutoEqualEventId(60, closeMs, 3, 'UP'))?.refundEntryLevel === null)
+  const pinMarker = (
+    index: number,
+    side: 'UP' | 'DOWN',
+    level: number,
+    executeAtMs: number,
+  ): MarketEvent =>
+    ev({
+      id: buildAutoEqualEventId(60, closeMs, index, side, level),
+      direction: side, magnitudePct: 0.01,
+      executeAtMs, createdAtMs: executeAtMs, source: 'auto',
+      marketId: 'nkb', candleCloseMs: closeMs,
+    })
+  const exactAtEntry = (events: MarketEvent[], level: number): boolean =>
+    approx(settlementPriceAtExpiryMs('NKB', 100, events, closeMs), level, 1e-9) &&
+    approx(
+      adjustedClosedCandle('NKB', 100, events, (closeMs - 60_000) / 1000, 60).close,
+      level,
+      1e-9,
+    )
+  const plainClose = adjustedPriceAtMs('NKB', 100, [], closeMs - 1)
+  // Various entry distances, marker only (no segment): pin alone
+  // glides the close onto the entry, above/below/between entries.
+  for (const [label, level, atMs] of [
+    ['entry above projected, marker at ramp start', plainClose * 1.003, startMs],
+    ['entry below projected, marker mid-ramp', plainClose * 0.997, closeMs - 9_000],
+    ['entry between the two trades, marker last 2s', plainClose * 1.0004, closeMs - 2_000],
+    ['tiny 0.003% correction (old deadband miss)', plainClose * 1.00003, closeMs - 5_000],
+    ['tiny 0.008% correction (old 0.01% floor overshoot)', plainClose * 0.99992, closeMs - 5_000],
+    ['post-close grace marker, no segment at all', plainClose * 1.002, closeMs + 1_500],
+  ] as const) {
+    const events = [pinMarker(0, 'UP', level, atMs)]
+    check(`equal pin closes EXACTLY on entry: ${label}`,
+      exactAtEntry(events, level),
+      String(settlementPriceAtExpiryMs('NKB', 100, events, closeMs)))
+  }
+  // Segment + pin (the scheduler's real write): segment sized
+  // exact, pin exactifies the residual.
+  const segLevel = plainClose * 1.0025
+  const segMove = sizeAutoEqualRampMove({
+    refundEntryLevel: segLevel, projectedClosePrice: plainClose,
+  })
+  check('equal segment magnitude is exact, no 0.01% floor',
+    segMove !== null && segMove.magnitudesPct.length === 1 &&
+    approx(segMove.magnitudesPct[0], 0.25, 1e-9) &&
+    approx(
+      sizeAutoEqualRampMove({
+        refundEntryLevel: plainClose * 1.00008, projectedClosePrice: plainClose,
+      })?.magnitudesPct[0] ?? -1,
+      0.008,
+      1e-9,
+    ),
+    JSON.stringify(segMove))
+  const segEvents: MarketEvent[] = [
+    ...(segMove?.magnitudesPct ?? []).map((magnitudePct, i) =>
+      ev({
+        id: buildAutoRampEventId(60, closeMs, i), direction: 'UP', magnitudePct,
+        executeAtMs: startMs, createdAtMs: startMs, source: 'auto',
+        marketId: 'nkb', candleCloseMs: closeMs,
+      })),
+    pinMarker(1, 'UP', segLevel, startMs),
+  ]
+  check('segment + pin closes EXACTLY on entry, tiny wick',
+    exactAtEntry(segEvents, segLevel) &&
+    (() => {
+      const c = adjustedClosedCandle('NKB', 100, segEvents, (closeMs - 60_000) / 1000, 60)
+      return c.high - Math.max(c.open, c.close) < c.close * 0.001 &&
+        Math.min(c.open, c.close) - c.low < c.close * 0.001
+    })(),
+    String(settlementPriceAtExpiryMs('NKB', 100, segEvents, closeMs)))
+  // Old-style floored segment overshoots; pin pulls it back exact.
+  const overshootEvents: MarketEvent[] = [
+    ev({
+      id: buildAutoRampEventId(60, closeMs, 0), direction: 'UP', magnitudePct: 0.01,
+      executeAtMs: startMs, createdAtMs: startMs, source: 'auto',
+      marketId: 'nkb', candleCloseMs: closeMs,
+    }),
+    pinMarker(1, 'UP', plainClose * 1.00008, startMs),
+  ]
+  check('pin exactifies an overshooting segment residual',
+    exactAtEntry(overshootEvents, plainClose * 1.00008),
+    String(settlementPriceAtExpiryMs('NKB', 100, overshootEvents, closeMs)))
+  // Re-aim: a late trade moves the refund level; latest marker wins.
+  const reaimEvents = [
+    pinMarker(0, 'UP', plainClose * 1.001, startMs),
+    pinMarker(1, 'DOWN', plainClose * 0.999, closeMs - 3_000),
+  ]
+  check('re-aimed pin closes EXACTLY on the new refund entry',
+    equalPinForClose(reaimEvents, closeMs)?.entryLevel === plainClose * 0.999 &&
+    exactAtEntry(reaimEvents, plainClose * 0.999),
+    String(settlementPriceAtExpiryMs('NKB', 100, reaimEvents, closeMs)))
+  // Height cap: entry 3% away — pin stops at 1%, marker still refunds.
+  const farLevel = plainClose * 1.03
+  const farEvents = [pinMarker(0, 'UP', farLevel, startMs)]
+  check('pin respects 1% height limit when entry is far',
+    approx(
+      settlementPriceAtExpiryMs('NKB', 100, farEvents, closeMs),
+      plainClose * (1 + CANDLE_HEIGHT_LIMIT_PCT / 100),
+      1e-9,
+    ) && equalRefundDirectionForClose(farEvents, closeMs) === 'UP',
+    String(settlementPriceAtExpiryMs('NKB', 100, farEvents, closeMs)))
+  // Cleared marker / manual confirm remove the pin entirely.
+  const clearedPin = [
+    pinMarker(0, 'UP', plainClose * 1.002, startMs),
+    ev({
+      id: buildAutoEqualEventId(60, closeMs, 1, null), direction: 'UP',
+      magnitudePct: 0.01, executeAtMs: startMs + 1000,
+      createdAtMs: startMs + 1000, source: 'auto', marketId: 'nkb',
+      candleCloseMs: closeMs,
+    }),
+  ]
+  check('cleared marker removes pin, natural close returns',
+    equalPinForClose(clearedPin, closeMs) === null &&
+    approx(settlementPriceAtExpiryMs('NKB', 100, clearedPin, closeMs), plainClose, 1e-12))
+  const manualPin = [
+    pinMarker(0, 'UP', plainClose * 1.002, startMs),
+    ev({
+      id: buildCandleRampDirectiveEventId(60, closeMs, 0.5, startMs + 2000, 1),
+      direction: 'DOWN', magnitudePct: 1, executeAtMs: startMs + 2000,
+      createdAtMs: startMs + 2000, source: 'gap', marketId: 'nkb',
+      candleCloseMs: closeMs,
+    }),
+  ]
+  check('manual confirm after marker voids pin',
+    equalPinForClose(manualPin, closeMs) === null)
+  // Glide: final second targets the exact close, not next second.
+  check('glide final second targets exact close instant',
+    glideTargetInstantMs(closeMs - 1000, closeMs) === closeMs - 1 &&
+    glideTargetInstantMs(closeMs - 30_000, closeMs) === closeMs - 29_000)
 
 }
 

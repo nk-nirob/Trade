@@ -85,6 +85,7 @@ import {
   confirmRampEndMs,
   decideAutoForClose,
   decideCandleHold,
+  equalPinForClose,
   equalRefundDirectionForClose,
   isAutoSweepWindow,
   AUTO_POST_CLOSE_GRACE_MS,
@@ -346,6 +347,8 @@ async function fireAutoRampEvents(input: {
   magnitudesPct: number[]
   /** undefined = leave marker as-is; null = clear; side = refund it. */
   markerRefundDirection: Direction | null | undefined
+  /** Refund entry level pinned in the marker id (exact close). */
+  markerRefundEntryLevel?: number | null
   startIndex: number
   upUsd: number
   downUsd: number
@@ -366,6 +369,7 @@ async function fireAutoRampEvents(input: {
           input.candleCloseMs,
           input.startIndex + segmentIds.length,
           input.markerRefundDirection,
+          input.markerRefundEntryLevel ?? null,
         )
   await runTransaction(db, async (tx) => {
     for (const id of [...segmentIds, ...(markerId ? [markerId] : [])]) {
@@ -520,9 +524,17 @@ function sweepAutoMode(): void {
               projectedClosePrice,
               gapPct: setting.gapPct,
             })
+      // Marker must carry the CURRENT refund side AND entry level
+      // (pin): rewrite when the side flips, when a late trade moves
+      // the refund extreme, or when an older marker has no level.
+      const pinNow = equalPinForClose(events, candleCloseMs)
       const markerNeeded =
         result.kind === 'equal'
-          ? markerNow !== result.refundDirection
+          ? markerNow !== result.refundDirection ||
+            (result.refundEntryLevel !== null &&
+              (pinNow === null ||
+                pinNow.refundDirection !== result.refundDirection ||
+                pinNow.entryLevel !== result.refundEntryLevel))
           : markerNow !== null
       // Height limit: if this candle's auto move already applied
       // the full 1%, more segments cannot enlarge it (engine caps
@@ -546,6 +558,8 @@ function sweepAutoMode(): void {
             ? result.refundDirection
             : null
           : undefined,
+        markerRefundEntryLevel:
+          result.kind === 'equal' ? result.refundEntryLevel : null,
         startIndex,
         upUsd: result.decision.upUsd,
         downUsd: result.decision.downUsd,

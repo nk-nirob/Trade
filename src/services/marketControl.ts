@@ -802,23 +802,61 @@ export function isAutoRampEvent(e: MarketEvent): boolean {
   return parseAutoRampEventId(e.id) !== null
 }
 
+/**
+ * Exact float64 <-> 16 hex chars, so the refund entry level can
+ * ride inside the marker event id with ZERO rounding (Firestore
+ * rules allow no extra event fields, and magnitudePct is capped
+ * at 15 — an entry price like 122.52 cannot ride there). NIrob
+ * (2026-12-26 late): the equal close must land EXACTLY on the
+ * refund side's entry line, not slightly above/below/between the
+ * two trades — the pin below needs the level bit-exact.
+ */
+function encodeEntryLevelHex(level: number): string {
+  const view = new DataView(new ArrayBuffer(8))
+  view.setFloat64(0, level)
+  let hex = ''
+  for (let i = 0; i < 8; i++) hex += view.getUint8(i).toString(16).padStart(2, '0')
+  return hex
+}
+
+function decodeEntryLevelHex(hex: string): number | null {
+  if (!/^[0-9a-f]{16}$/.test(hex)) return null
+  const view = new DataView(new ArrayBuffer(8))
+  for (let i = 0; i < 8; i++) view.setUint8(i, parseInt(hex.slice(i * 2, i * 2 + 2), 16))
+  const level = view.getFloat64(0)
+  return Number.isFinite(level) && level > 0 ? level : null
+}
+
 export function buildAutoEqualEventId(
   timeframeSeconds: number,
   candleCloseMs: number,
   index: number,
   refundDirection: Direction | null,
+  refundEntryLevel?: number | null,
 ): string {
   const side = refundDirection === null ? 'none' : refundDirection.toLowerCase()
-  return `auto-equal-${timeframeSeconds}-${candleCloseMs}-${index}-${side}`
+  const base = `auto-equal-${timeframeSeconds}-${candleCloseMs}-${index}-${side}`
+  if (
+    refundDirection === null ||
+    refundEntryLevel === null ||
+    refundEntryLevel === undefined ||
+    !Number.isFinite(refundEntryLevel) ||
+    refundEntryLevel <= 0
+  ) {
+    return base
+  }
+  return `${base}-${encodeEntryLevelHex(refundEntryLevel)}`
 }
 
-const AUTO_EQUAL_ID_RE = /^auto-equal-(\d+)-(\d+)-(\d+)-(up|down|none)$/
+const AUTO_EQUAL_ID_RE = /^auto-equal-(\d+)-(\d+)-(\d+)-(up|down|none)(?:-([0-9a-f]{16}))?$/
 
 export function parseAutoEqualEventId(eventId: string): {
   timeframeSeconds: number
   candleCloseMs: number
   index: number
   refundDirection: Direction | null
+  /** Refund side's entry price level, bit-exact; null on old ids. */
+  refundEntryLevel: number | null
 } | null {
   const match = AUTO_EQUAL_ID_RE.exec(eventId)
   if (!match) return null
@@ -831,6 +869,7 @@ export function parseAutoEqualEventId(eventId: string): {
     index: Number(match[3]),
     refundDirection:
       match[4] === 'none' ? null : match[4] === 'up' ? 'UP' : 'DOWN',
+    refundEntryLevel: match[5] ? decodeEntryLevelHex(match[5]) : null,
   }
 }
 
@@ -965,6 +1004,26 @@ export function autoRampFactorAt(
   return autoRampFactorFromSegments(autoRampSegments(events), atMs)
 }
 
+/**
+ * Applied (1%-clamped) auto-ramp factor of ONE close's segments at
+ * `atMs` — the equal pin counts this against the height limit so
+ * segments + pin together never push a candle past 1%.
+ */
+export function autoRampGroupFactorAt(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+  atMs: number,
+): number {
+  let group = 1
+  for (const segment of autoRampSegments(events)) {
+    if (segment.candleCloseMs !== candleCloseMs) continue
+    if (atMs <= segment.startMs) continue
+    const progress = autoRampProgressAt(segment, atMs)
+    if (progress > 0) group *= Math.pow(segment.fullFactor, progress)
+  }
+  return clampCandleHeightFactor(group)
+}
+
 /** Next segment/marker index for one close (duplicate-client guard). */
 export function nextAutoEventIndex(
   events: readonly MarketEvent[],
@@ -994,12 +1053,21 @@ export function nextAutoEventIndex(
  * the marker keeps the outcomes exact when that side's entries
  * differ from each other or the height cap intervenes.
  */
-export function equalRefundDirectionForClose(
+interface LatestEqualMarker {
+  index: number
+  executeAtMs: number
+  timeframeSeconds: number
+  candleCloseMs: number
+  refund: Direction | null
+  refundEntryLevel: number | null
+}
+
+/** Latest equal marker for one close, or null (cleared/manual-void). */
+function latestEqualMarkerForClose(
   events: readonly MarketEvent[],
   candleCloseMs: number,
-): Direction | null {
-  let latest: { index: number; executeAtMs: number; refund: Direction | null } | null =
-    null
+): LatestEqualMarker | null {
+  let latest: LatestEqualMarker | null = null
   let manualAt: number | null = null
   for (const event of events) {
     if (!isAppliedEvent(event)) continue
@@ -1013,7 +1081,10 @@ export function equalRefundDirectionForClose(
         latest = {
           index: marker.index,
           executeAtMs: event.executeAtMs,
+          timeframeSeconds: marker.timeframeSeconds,
+          candleCloseMs: marker.candleCloseMs,
           refund: marker.refundDirection,
+          refundEntryLevel: marker.refundEntryLevel,
         }
       }
       continue
@@ -1025,7 +1096,128 @@ export function equalRefundDirectionForClose(
   }
   if (latest === null || latest.refund === null) return null
   if (manualAt !== null && manualAt > latest.executeAtMs) return null
-  return latest.refund
+  return latest
+}
+
+export function equalRefundDirectionForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): Direction | null {
+  return latestEqualMarkerForClose(events, candleCloseMs)?.refund ?? null
+}
+
+/**
+ * Equal-close PIN (NIrob, 2026-12-26 late: "closing happens
+ * slightly above or below or between the 2 trades — closing does
+ * not happen on any one side's trade"). The correction-segment
+ * ramp alone could miss the entry line: the 0.01% minimum event
+ * magnitude overshot tiny corrections, the 0.005% deadband left
+ * the close off the line, the per-close 1% group clamp truncated
+ * stacked corrections, a stale snapshot re-aimed from old totals,
+ * and a last-second pair decided in the post-close grace got a
+ * marker with NO price move at all. The pin removes every one of
+ * those misses: the marker carries the refund entry level
+ * bit-exact in its id, and the price engine glides a residual
+ * factor (smoothstep, last-19s window, tiny wick) chosen so
+ * price(close - 1ms) == entry level EXACTLY, whatever the
+ * segments/natural series did. A marker written in the post-close
+ * grace pins retroactively over the last-19s window, so the
+ * closed candle's close edge sits on the refund entry line on
+ * every device. The 1% candle-height limit still wins: when the
+ * entry sits farther than the limit allows (counting the auto
+ * segments already applied for that close), the pin stops at the
+ * limit and the settlement marker still refunds/loses exactly.
+ */
+export interface EqualClosePin {
+  refundDirection: Direction
+  entryLevel: number
+  timeframeSeconds: number
+  candleCloseMs: number
+  /** Glide start: marker write instant, or window start if late. */
+  startMs: number
+  /** Glide end: just before the close (full factor by close-1). */
+  endMs: number
+}
+
+function pinFromMarker(marker: LatestEqualMarker): EqualClosePin | null {
+  if (marker.refund === null || marker.refundEntryLevel === null) return null
+  const windowStartMs = marker.candleCloseMs - autoRampWindowMs(marker.timeframeSeconds)
+  // Pre-close marker: glide from its write instant (no rewriting
+  // the already-seen path). Post-close grace marker: glide
+  // retroactively over the whole ramp window so the closed candle
+  // still lands on the entry line.
+  const startMs =
+    marker.executeAtMs < marker.candleCloseMs
+      ? Math.max(windowStartMs, marker.executeAtMs)
+      : windowStartMs
+  return {
+    refundDirection: marker.refund,
+    entryLevel: marker.refundEntryLevel,
+    timeframeSeconds: marker.timeframeSeconds,
+    candleCloseMs: marker.candleCloseMs,
+    startMs,
+    endMs: autoRampEndMs(startMs, marker.candleCloseMs),
+  }
+}
+
+/** Pin in force for one close, or null (no marker/level/manual). */
+export function equalPinForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): EqualClosePin | null {
+  const marker = latestEqualMarkerForClose(events, candleCloseMs)
+  return marker === null ? null : pinFromMarker(marker)
+}
+
+const equalPinsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; pins: EqualClosePin[] }
+>()
+
+/** Every close's pin (latest marker per close), in close order. */
+export function equalClosePins(
+  events: readonly MarketEvent[],
+): EqualClosePin[] {
+  const cached = equalPinsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.pins
+  const closes = new Set<number>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const marker = parseAutoEqualEventId(event.id)
+    if (marker !== null && marker.refundDirection !== null) {
+      closes.add(marker.candleCloseMs)
+    }
+  }
+  const pins: EqualClosePin[] = []
+  for (const closeMs of closes) {
+    const pin = equalPinForClose(events, closeMs)
+    if (pin !== null) pins.push(pin)
+  }
+  pins.sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+  // Overlapping windows (closes seconds apart): a later pin must
+  // not start gliding before the earlier pin's close, or its
+  // partial factor would pull the earlier close off its entry.
+  for (let i = 1; i < pins.length; i++) {
+    if (pins[i].startMs < pins[i - 1].candleCloseMs) {
+      pins[i] = {
+        ...pins[i],
+        startMs: pins[i - 1].candleCloseMs,
+        endMs: autoRampEndMs(pins[i - 1].candleCloseMs, pins[i].candleCloseMs),
+      }
+    }
+  }
+  equalPinsCache.set(events, { length: events.length, pins })
+  return pins
+}
+
+/** Eased pin progress 0..1 at `atMs` (full from endMs onwards). */
+export function equalPinProgressAt(pin: EqualClosePin, atMs: number): number {
+  if (atMs <= pin.startMs) return 0
+  if (atMs >= pin.endMs) return 1
+  const spanMs = pin.endMs - pin.startMs
+  if (spanMs <= 0) return 1
+  const raw = Math.min(1, (atMs - pin.startMs) / spanMs)
+  return raw * raw * (3 - 2 * raw)
 }
 
 /**
@@ -1165,6 +1357,54 @@ function baseLogAtKnot(symbol: string, basePrice: number, knotIndex: number): nu
   return knotLogPrice(symbol, knotIndex)
 }
 
+/**
+ * Full pin factors per (events, symbol, basePrice): each pin's
+ * factor is entryLevel / (price at its close-1 without this pin,
+ * earlier pins included), clamped so this close's auto segments +
+ * pin stay inside the 1% height limit. Cached because candle
+ * building calls adjustedPriceAtMs thousands of times per build.
+ */
+const equalPinFactorsCache = new WeakMap<
+  readonly MarketEvent[],
+  Map<string, { length: number; factors: number[] }>
+>()
+
+function equalPinFactors(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  pins: readonly EqualClosePin[],
+): number[] {
+  let byKey = equalPinFactorsCache.get(events)
+  if (byKey === undefined) {
+    byKey = new Map()
+    equalPinFactorsCache.set(events, byKey)
+  }
+  const key = `${symbol}|${basePrice}`
+  const cached = byKey.get(key)
+  if (cached !== undefined && cached.length === events.length) return cached.factors
+  const factors: number[] = []
+  let earlierPinFactor = 1
+  for (const pin of pins) {
+    const refMs = pin.candleCloseMs - 1
+    const refPrice =
+      basePriceAtMs(symbol, basePrice, refMs) *
+      computeEventMultiplier(events, refMs) *
+      earlierPinFactor
+    let factor = refPrice > 0 ? pin.entryLevel / refPrice : 1
+    // Height limit wins: segments already applied for this close
+    // plus the pin must stay within +/-1% combined.
+    const groupFactor = autoRampGroupFactorAt(events, pin.candleCloseMs, refMs)
+    const cap = CANDLE_HEIGHT_LIMIT_PCT / 100
+    factor = Math.min((1 + cap) / groupFactor, Math.max((1 - cap) / groupFactor, factor))
+    if (!Number.isFinite(factor) || factor <= 0) factor = 1
+    factors.push(factor)
+    earlierPinFactor *= factor
+  }
+  byKey.set(key, { length: events.length, factors })
+  return factors
+}
+
 /** Adjusted price of one market at `atMs` (epoch ms). */
 export function adjustedPriceAtMs(
   symbol: string,
@@ -1172,7 +1412,15 @@ export function adjustedPriceAtMs(
   events: readonly MarketEvent[],
   atMs: number,
 ): number {
-  return basePriceAtMs(symbol, basePrice, atMs) * computeEventMultiplier(events, atMs)
+  let price = basePriceAtMs(symbol, basePrice, atMs) * computeEventMultiplier(events, atMs)
+  const pins = equalClosePins(events)
+  if (pins.length === 0) return price
+  const factors = equalPinFactors(symbol, basePrice, events, pins)
+  for (let i = 0; i < pins.length; i++) {
+    const progress = equalPinProgressAt(pins[i], atMs)
+    if (progress > 0) price *= Math.pow(factors[i], progress)
+  }
+  return price
 }
 
 /**
@@ -1283,6 +1531,14 @@ function includeEventExtremes(
       if (price > range.high) range.high = price
       if (price < range.low) range.low = price
     }
+  }
+  // Equal-pin path extremes: same monotonic glide; sample the pin
+  // end (where price sits exactly on the refund entry level).
+  for (const pin of equalClosePins(events)) {
+    if (pin.endMs <= fromMs || pin.endMs > toMs) continue
+    const price = adjustedPriceAtMs(symbol, basePrice, events, pin.endMs)
+    if (price > range.high) range.high = price
+    if (price < range.low) range.low = price
   }
   // Confirm-ramp path extremes: the ramp factor is monotonic, so its
   // extremes land at the segment end / supersede instant — sample
@@ -2610,6 +2866,19 @@ export interface AutoRampMove {
 }
 
 /**
+ * Exact auto-segment magnitude for a factor (already clamped to
+ * the 1% height limit, so one segment always suffices). NO 0.01%
+ * minimum floor: chainEventMagnitudes floored tiny corrections
+ * UP to 0.01%, overshooting the refund entry line by up to 2x the
+ * needed move (NIrob: close landed slightly above/below the
+ * entry). Firestore rules only require magnitudePct > 0.
+ */
+export function exactAutoMagnitudes(factor: number): number[] {
+  const magnitudePct = Math.abs(factor - 1) * 100
+  return magnitudePct > 0 ? [magnitudePct] : []
+}
+
+/**
  * Size one auto-ramp correction (NIrob, 2026-12-26): the projected
  * close (deterministic series + every event already written, exact
  * because the series is a pure function of time) must land beyond
@@ -2664,10 +2933,7 @@ export function sizeAutoRampMove(input: {
   return {
     targetPrice,
     factor: cappedFactor,
-    magnitudesPct: capAdminMagnitudes(
-      direction,
-      chainEventMagnitudes(direction, cappedFactor),
-    ),
+    magnitudesPct: exactAutoMagnitudes(cappedFactor),
     needed: true,
   }
 }
@@ -2708,10 +2974,12 @@ export function sizeAutoEqualRampMove(input: {
   const direction: Direction =
     refundEntryLevel >= projectedClosePrice ? 'UP' : 'DOWN'
   const rawFactor = refundEntryLevel / projectedClosePrice
-  // Already closing at the entry level (within half the smallest
-  // writable event magnitude): writing a segment would overshoot
-  // the level it is meant to land on.
-  if (Math.abs(rawFactor - 1) < 0.00005) {
+  // Already closing at the entry level within float noise. The old
+  // 0.005% deadband left the close visibly off the entry line
+  // (NIrob, 2026-12-26 late) — corrections are now exact-magnitude
+  // and the marker pin exactifies any residual, so only true
+  // float noise is skipped.
+  if (Math.abs(rawFactor - 1) < 1e-9) {
     return {
       targetPrice: refundEntryLevel,
       factor: 1,
@@ -2725,10 +2993,7 @@ export function sizeAutoEqualRampMove(input: {
   return {
     targetPrice: refundEntryLevel,
     factor: cappedFactor,
-    magnitudesPct: capAdminMagnitudes(
-      direction,
-      chainEventMagnitudes(direction, cappedFactor),
-    ),
+    magnitudesPct: exactAutoMagnitudes(cappedFactor),
     needed: true,
     direction,
     reachesEntryLevel: Math.abs(cappedFactor - rawFactor) < 1e-12,

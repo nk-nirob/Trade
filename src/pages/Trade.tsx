@@ -175,6 +175,7 @@ import {
 import { subscribeChartUploads } from '../services/chartUploads'
 import {
   continuousDisplayPrice,
+  glideTargetInstantMs,
   shouldSnapPrice,
 } from '../services/priceSmoothing'
 import {
@@ -1323,6 +1324,7 @@ export default function Trade({
     symbol: string
     basePrice: number
     bucketTime: number
+    bucketSeconds: number
     exact: Candle
     haExact: Candle | undefined
     displayed: number
@@ -1664,6 +1666,12 @@ export default function Trade({
       lastFrameMs = nowMs
       const secondStartMs = Math.floor(nowMs / 1000) * 1000
       const events = marketEventsRef.current
+      // Final second of the candle: glide to the EXACT close
+      // (bucketClose - 1ms), never toward next candle's first
+      // price — that pulled the displayed close off the exact
+      // close / refund entry line at the closing moment.
+      const bucketCloseMs = (smooth.bucketTime + smooth.bucketSeconds) * 1000
+      const targetMs = glideTargetInstantMs(secondStartMs, bucketCloseMs)
       if (
         endpointCache === null ||
         endpointCache.secondStartMs !== secondStartMs ||
@@ -1675,7 +1683,7 @@ export default function Trade({
           events,
           symbol: smooth.symbol,
           from: adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, secondStartMs),
-          to: adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, secondStartMs + 1000),
+          to: adjustedPriceAtMs(smooth.symbol, smooth.basePrice, events, targetMs),
         }
       }
       const displayed = continuousDisplayPrice(endpointCache.from, endpointCache.to, nowMs)
@@ -2176,6 +2184,7 @@ export default function Trade({
                 symbol: livePair.symbol,
                 basePrice: livePair.basePrice,
                 bucketTime: bucket,
+                bucketSeconds: candleSeconds,
                 exact: updated,
                 haExact: haUpdated,
                 displayed: from,

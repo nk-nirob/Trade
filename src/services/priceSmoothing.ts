@@ -73,6 +73,22 @@ export function nextTickDelayMs(nowMs: number): number {
 }
 
 /**
+ * Instant whose exact price the glide targets this second. In the
+ * candle's FINAL second the target is the exact close
+ * (bucketCloseMs - 1), NOT next second's price: gliding toward
+ * the next candle's first price pulled the displayed close off
+ * the exact close — on an equal-amount close it visibly missed
+ * the refund entry line, landing slightly above/below it at the
+ * closing moment (NIrob, 2026-12-26 late).
+ */
+export function glideTargetInstantMs(
+  secondStartMs: number,
+  bucketCloseMs: number,
+): number {
+  return Math.min(secondStartMs + 1000, bucketCloseMs - 1)
+}
+
+/**
  * Displayed close at `nowMs`, interpolating continuously between
  * the exact price at this second's start (`priceAtSecondStart`)
  * and the exact price at next second's start
