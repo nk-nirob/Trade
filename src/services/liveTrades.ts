@@ -11,7 +11,7 @@
  *
  * A client that disconnects mid-trade leaves a stale doc behind;
  * totals exclude docs whose expiry has passed, and the Admin panel
- * can delete stale docs. Publishing is best-effort: until NIrob
+ * can delete stale docs. Publishing is best-effort: until the owner
  * publishes the updated rules the writes are denied and silently
  * ignored — trading itself is never blocked by this.
  */
@@ -32,7 +32,7 @@ export const LIVE_TRADES_COLLECTION = 'liveTrades'
 /** Publish (or refresh) one open live trade. Best-effort, never
  * throws; returns false when the write did not land so the caller
  * retries — a silently unpublished trade never reaches Auto Mode
- * totals (NIrob's equal $1/$1 test). */
+ * totals (the owner's equal $1/$1 test). */
 export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
   try {
     const { db } = getFirebase()
@@ -57,7 +57,7 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
     } catch {
       // Older published rules reject the timeframeSeconds field —
       // retry without it so live totals/Auto keep working until
-      // NIrob publishes the latest rules.
+      // the owner publishes the latest rules.
       await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), base)
       return true
     }

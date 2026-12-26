@@ -1,5 +1,5 @@
 /**
- * Device session registry (NIrob, 2026-12-26): every signed-in
+ * Device session registry (the owner, 2026-12-26): every signed-in
  * device registers itself under `users/{uid}/devices/{deviceId}`
  * with a heartbeat, so the same account on PC + phone + tablet is
  * visible — and more than MAX_ACTIVE_DEVICES active devices is

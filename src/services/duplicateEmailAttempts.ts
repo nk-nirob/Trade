@@ -1,5 +1,5 @@
 /**
- * Duplicate-email sign-up attempts (NIrob, 2026-12-26): when the
+ * Duplicate-email sign-up attempts (the owner, 2026-12-26): when the
  * same email tries to create an account a second time, Firebase
  * blocks it (auth/email-already-in-use / credential-already-in-use)
  * and the attempt is recorded here so the Admin Panel shows a

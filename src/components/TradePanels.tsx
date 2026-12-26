@@ -799,7 +799,7 @@ export function AccountModal({
   onWithdraw: () => void
   /** Opens Transactions (deposit + withdrawal requests with status). */
   onTransactions: () => void
-  /** Logout — under the Account option (NIrob, 2026-12-26). */
+  /** Logout — under the Account option (the owner, 2026-12-26). */
   onSignOut?: () => void
   accountId: string
   /** Real display name from the signed-in Firebase profile. */
@@ -1014,7 +1014,7 @@ export function AccountModal({
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's leaderboard rule (2026-12-20): only people who trade with a
+ * the owner's leaderboard rule (2026-12-20): only people who trade with a
  * LIVE (Real) account appear; the board shows the top 20 by net live
  * profit; a live loss is visible only to the trader who made it
  * (losers never appear to others — enforced by the query filter and

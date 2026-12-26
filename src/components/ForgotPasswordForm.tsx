@@ -1,5 +1,5 @@
 /**
- * Forgot password form (NIrob, 2026-12-27) — shared by the user
+ * Forgot password form (the owner, 2026-12-27) — shared by the user
  * login screen and the admin login: enter the email, we send a
  * Firebase password-reset link, then a clear "check your inbox"
  * confirmation. No emoji, English only.

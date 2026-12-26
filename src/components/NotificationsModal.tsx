@@ -3,7 +3,7 @@
  *
  * The bell no longer opens trade history. It shows admin-managed site
  * notifications, newest first, or the exact empty state requested by
- * NIrob: "No notification available".
+ * the owner: "No notification available".
  */
 import { Bell, X } from 'lucide-react'
 import type { SiteNotification } from '../services/notifications'

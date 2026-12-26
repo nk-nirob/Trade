@@ -295,7 +295,7 @@ check('equal sides -> no fire', decideAutoMode({ upUsd: 5000, downUsd: 5000 }, 1
 check('no trades -> no fire', decideAutoMode({ upUsd: 0, downUsd: 0 }, 100) === null)
 check('small threshold $100 fires', decideAutoMode({ upUsd: 101, downUsd: 0 }, 100)?.gapDirection === 'DOWN')
 
-// One-sided book (NIrob 2026-12-26): only UP / only DOWN, other side
+// One-sided book (the owner 2026-12-26): only UP / only DOWN, other side
 // exactly $0 -> candle toward the $0 side, all traded-side trades
 // lose, REGARDLESS of threshold.
 check('only UP below threshold -> DOWN (one-sided, no threshold)', decideAutoMode({ upUsd: 5, downUsd: 0 }, 1000)?.gapDirection === 'DOWN')
@@ -372,7 +372,7 @@ check('UP candle not already beyond', upMove?.alreadyBeyondMargin === false)
 const downMove = candleDirectionMove('DOWN', 100, 100.5, 0.1)
 check('DOWN candle crosses open by margin', downMove !== null && approx(downMove.targetPrice, 99.9) && approx(100.5 * (1 - downMove.magnitudePct / 100), 99.9), JSON.stringify(downMove))
 // Already beyond margin: the tap still visibly moves in the chosen
-// direction by the full margin (NIrob: tap UP -> candle moves UP).
+// direction by the full margin (the owner: tap UP -> candle moves UP).
 const armed = candleDirectionMove('UP', 100, 100.5, 0.1)
 check(
   'already green beyond margin -> still moves up by margin',
@@ -398,7 +398,7 @@ check('hold does nothing while direction holds', decideCandleHold('UP', 100, 100
 check('hold DOWN corrects drift up', decideCandleHold('DOWN', 100, 100.05, 0.1) !== null)
 check('bad inputs -> null', candleDirectionMove('UP', 0, 99, 0.1) === null && candleDirectionMove('UP', 100, 99, 0) === null)
 
-// Candle-height limit (NIrob, 2026-12-26): one candle
+// Candle-height limit (the owner, 2026-12-26): one candle
 // pushed at most 1% tall (reference-pic height) — never a giant candle, even via
 // chained events. Normal confirm (price near open) still crosses;
 // extreme distance is shortened by the cap (cap wins, disclosed).
@@ -446,7 +446,7 @@ check('chained magnitudes trimmed to 1% compounded total',
     capAdminMagnitudes('DOWN', [15, 15]).reduce((f, pct) => f * (1 - pct / 100), 1),
     0.99, 1e-12))
 
-// Engine height cap (NIrob, 2026-12-26: "big candle remove option
+// Engine height cap (the owner, 2026-12-26: "big candle remove option
 // lagbe na, tumi remove dew"): an already-happened oversized event
 // renders within the 1% limit on every device, no removal tap.
 {
@@ -515,7 +515,7 @@ const directiveEvents = [
 ]
 const directives = latestCandleDirectives(directiveEvents, 'nkb', T + 25_000)
 check('latest tap wins per candle, closed candle dropped', directives.length === 2 && directives[0].direction === 'DOWN' && directives[1].timeframeSeconds === 300, JSON.stringify(directives))
-// NIrob's exact sequence on ONE candle: UP -> green, then DOWN -> red,
+// the owner's exact sequence on ONE candle: UP -> green, then DOWN -> red,
 // then UP -> green again; every tap visibly moves (>= default margin)
 // and the candle closes in the LAST pressed direction. Same-ms taps
 // stay separate ordered events via the sequence suffix.
@@ -811,7 +811,7 @@ check('one-sided at threshold at 5s close -> fires toward $0 side', decideAutoFo
 
 // Admin closing-time label == Trade chip label == bucket close at
 // boundary instants T-1s, T, T+1s for every timeframe — never the
-// bucket start, never the next candle's close. Includes NIrob's
+// bucket start, never the next candle's close. Includes the owner's
 // example: 20:53:50 Dhaka, 1m selected -> closes at 20:54:00.
 console.log('Admin/Trade closing-time label at boundaries')
 {
@@ -980,7 +980,7 @@ console.log('last-20s confirm prompt')
 
 console.log('live totals inside Candle Control (no Live Totals option)')
 {
-  // NIrob (2026-12-20): the Live Totals sidebar option is removed;
+  // the owner (2026-12-20): the Live Totals sidebar option is removed;
   // the totals sit above the market selector in Candle Control and
   // follow the selected market + selected candle timeframe.
   const adminSrc = readFileSync('src/pages/Admin.tsx', 'utf8')
@@ -996,7 +996,7 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   )
   // Same trade set, switching the selected market / timeframe
   // changes the totals exactly as the embedded block recomputes.
-  // NIrob: real means real live balance only — demo/fake never show.
+  // the owner: real means real live balance only — demo/fake never show.
   const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
   check(
     'only Real-mode open positions are published to liveTrades',
@@ -1016,7 +1016,7 @@ console.log('live totals inside Candle Control (no Live Totals option)')
 
 console.log('scheduled section removed; gap chips; auto gap crosses majority entries')
 {
-  // NIrob (2026-12-20): remove the scheduled-move section
+  // the owner (2026-12-20): remove the scheduled-move section
   // (Direction / Move size / When / "My Own Market Trade Details
   // Update"); direction is confirmed in the last 20 seconds; GAP
   // UP/DOWN keep % chips like margin; no tap = no gap; Auto gaps
@@ -1043,7 +1043,7 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
     schedulerSrc.includes('sizeAutoRampMove({') && schedulerSrc.includes('buildAutoRampEventId') &&
     !schedulerSrc.includes('sizeAutoGapMove({'))
 
-  // NIrob's example: candle running small red (open 100, now 99.9),
+  // the owner's example: candle running small red (open 100, now 99.9),
   // but DOWN has more live dollars -> Auto gaps UP and closes above
   // every DOWN entry, so DOWN loses and the smaller UP side profits.
   const closeMs = T + 60_000
@@ -1304,7 +1304,7 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
 }
 
 
-// Slow confirm ramp (NIrob, 2026-12-20): whichever Confirm UP/DOWN
+// Slow confirm ramp (the owner, 2026-12-20): whichever Confirm UP/DOWN
 // he presses, price moves SLOWLY that way — no instant jump — and
 // still closes that colour, however far from the open. Change of
 // mind reverses smoothly; latest confirm wins.
@@ -1444,7 +1444,7 @@ console.log('smooth chart display')
     controlsSrc3.includes('moves slowly'))
 }
 
-// Continuous candle (NIrob, 2026-12-21): user-panel candle runs
+// Continuous candle (the owner, 2026-12-21): user-panel candle runs
 // all the time, no stopped gaps. Manual/Auto corrected same day:
 // Auto is the default even while he is in the Admin Panel; manual
 // control applies only to the candle he actively controls, then
@@ -1597,7 +1597,7 @@ console.log('payout clamp 30-95 + payout auto mode')
   check('Trade UI + placement snapshot use effective payout',
     tradeSrcPayout.includes('effectivePayoutPercent(pair, now)') &&
     tradeSrcPayout.includes('payoutPercent: effectivePayoutPercent(livePair, nowMs)'))
-  // Market % updates live in Admin Auto Mode (NIrob, 2026-12-26):
+  // Market % updates live in Admin Auto Mode (the owner, 2026-12-26):
   // 1s server-clock tick, same effectivePayoutPercent as user panel,
   // anchor + Payout Auto state shown beside the live %.
   check('admin Auto Mode/Markets market % ticks live every second',
@@ -1801,25 +1801,25 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   })]
   check('manual confirm after marker voids refund', equalRefundDirectionForClose(manualAfterMarker, closeMs) === null)
 
-  // NIrob's exact test (2026-12-26): SAME user, $1 UP + $1 DOWN on
+  // the owner's exact test (2026-12-26): SAME user, $1 UP + $1 DOWN on
   // the same candle, second trade placed in the last seconds. The
   // decision must be equal/refund, the sweep window must still be
   // open just after the close (snapshot can land late; settlement
   // waits 3s), and a marker written in that grace must settle one
   // side REFUND (stake back) and the other LOSS.
-  const nirobTrades: LiveTradeDoc[] = [
-    trade({ id: 'n1', uid: 'nirob', direction: 'UP', amountUsd: 1, entryPrice: 122.5, expiryMs: closeMs, createdAtMs: closeMs - 30_000 }),
-    trade({ id: 'n2', uid: 'nirob', direction: 'DOWN', amountUsd: 1, entryPrice: 122.52, expiryMs: closeMs, createdAtMs: closeMs - 2_000 }),
+  const ownerTrades: LiveTradeDoc[] = [
+    trade({ id: 'n1', uid: 'owner', direction: 'UP', amountUsd: 1, entryPrice: 122.5, expiryMs: closeMs, createdAtMs: closeMs - 30_000 }),
+    trade({ id: 'n2', uid: 'owner', direction: 'DOWN', amountUsd: 1, entryPrice: 122.52, expiryMs: closeMs, createdAtMs: closeMs - 2_000 }),
   ]
-  const nirobDecision = decideAutoForClose({
-    trades: nirobTrades, events: [], marketId: 'nkb', candleCloseMs: closeMs,
+  const ownerDecision = decideAutoForClose({
+    trades: ownerTrades, events: [], marketId: 'nkb', candleCloseMs: closeMs,
     nowMs: closeMs - 2_000, thresholdUsd: 100, projectedClosePrice: 122.51,
   })
   check('same user $1 UP + $1 DOWN same candle decides equal refund/loss',
-    nirobDecision?.kind === 'equal' && nirobDecision.refundDirection !== null &&
-    nirobDecision.refundEntryLevel !== null &&
-    nirobDecision.decision.upUsd === 1 && nirobDecision.decision.downUsd === 1,
-    JSON.stringify(nirobDecision))
+    ownerDecision?.kind === 'equal' && ownerDecision.refundDirection !== null &&
+    ownerDecision.refundEntryLevel !== null &&
+    ownerDecision.decision.upUsd === 1 && ownerDecision.decision.downUsd === 1,
+    JSON.stringify(ownerDecision))
   check('auto sweep window covers final instants + post-close grace',
     isAutoSweepWindow(closeMs - 100, closeMs, 60) &&
     isAutoSweepWindow(closeMs + AUTO_POST_CLOSE_GRACE_MS, closeMs, 60) &&
@@ -1828,23 +1828,23 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   // Post-close decision (effective now = final instant) still sees
   // both just-expired trades as equal.
   const postCloseDecision = decideAutoForClose({
-    trades: nirobTrades, events: [], marketId: 'nkb', candleCloseMs: closeMs,
+    trades: ownerTrades, events: [], marketId: 'nkb', candleCloseMs: closeMs,
     nowMs: Math.min(closeMs + 1500, closeMs - 1), thresholdUsd: 100,
     projectedClosePrice: 122.51,
   })
   check('late snapshot after close still decides equal from final-instant totals',
-    postCloseDecision?.kind === 'equal' && postCloseDecision.refundDirection === nirobDecision?.refundDirection,
+    postCloseDecision?.kind === 'equal' && postCloseDecision.refundDirection === ownerDecision?.refundDirection,
     JSON.stringify(postCloseDecision))
   const lateMarker = ev({
-    id: buildAutoEqualEventId(60, closeMs, 0, nirobDecision?.refundDirection ?? 'UP'),
-    direction: nirobDecision?.refundDirection ?? 'UP', magnitudePct: 0.01,
+    id: buildAutoEqualEventId(60, closeMs, 0, ownerDecision?.refundDirection ?? 'UP'),
+    direction: ownerDecision?.refundDirection ?? 'UP', magnitudePct: 0.01,
     executeAtMs: closeMs + 1500, createdAtMs: closeMs + 1500,
     source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
   })
   check('marker written in post-close grace settles refund side',
-    equalRefundDirectionForClose([lateMarker], closeMs) === nirobDecision?.refundDirection)
+    equalRefundDirectionForClose([lateMarker], closeMs) === ownerDecision?.refundDirection)
 
-  // NIrob exactness (2026-12-26 late): "closing happens slightly
+  // the owner exactness (2026-12-26 late): "closing happens slightly
   // above or below or between the 2 trades — not on any one
   // side's trade". The marker pin must land price(close-1) and
   // the closed candle's close EXACTLY on the refund entry level

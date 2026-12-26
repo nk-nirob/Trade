@@ -1,5 +1,5 @@
 /**
- * Session inactivity rule (NIrob, 2026-12-26): once logged in on a
+ * Session inactivity rule (the owner, 2026-12-26): once logged in on a
  * device/desktop, the account stays logged in — no auto logout
  * before 3 days — unless the user logs out or the app data is
  * deleted. If the account is not entered for a continuous 3 days

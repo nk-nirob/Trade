@@ -122,7 +122,7 @@ const UID = 'test-uid-123'
 // sign-in repair of a missing profile).
 const registeredCreate: Doc = {
   uid: UID,
-  displayName: 'NIrob Khan',
+  displayName: 'Test User',
   email: 'user@example.com',
   createdAt: new Date(),
   demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
@@ -147,7 +147,7 @@ const anonymousCreate: Doc = {
 const guestDoc: Doc = { ...anonymousCreate }
 const upgradedDoc: Doc = {
   ...guestDoc,
-  displayName: 'NIrob Khan',
+  displayName: 'Test User',
   email: 'user@example.com',
   demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
   isAnonymous: false,

@@ -2,7 +2,7 @@
  * indicators — chart indicators for the Trade chart (2026-12-13).
  *
  * Starter set (coordinator's choice, disclosed): MA (20), EMA (20),
- * RSI (14), MACD (12, 26, 9), Bollinger Bands (20, 2). NIrob can add
+ * RSI (14), MACD (12, 26, 9), Bollinger Bands (20, 2). the owner can add
  * more from the Admin Panel — the list lives in Firestore
  * (`settings/indicators`, see `indicatorSettings.ts`); these defaults
  * apply when nothing is stored there.

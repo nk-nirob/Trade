@@ -1,7 +1,7 @@
 /**
  * CRYPTONIXX admin push sender (Cloud Functions, 2nd gen).
  *
- * NIrob (2026-12-26): "offline a o jeno notification ashhe" +
+ * the owner (2026-12-26): "offline a o jeno notification ashhe" +
  * "koro" for the server part — so an admin who allowed
  * notifications gets them even when the app/browser is fully
  * closed. This sender watches the same collections the Admin
@@ -306,7 +306,7 @@ export const onDeviceSessionWritten = onDocumentWritten(
 )
 
 /**
- * Guest-account orphan sweep (NIrob, 2026-12-27): guests are
+ * Guest-account orphan sweep (the owner, 2026-12-27): guests are
  * local-only now, so no new anonymous accounts are created.
  * This deletes the anonymous accounts left over from before
  * (and any future strays) once they have been inactive for

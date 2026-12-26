@@ -12,7 +12,7 @@
  * admin audit log.
  *
  * FIRST-ADMIN BOOTSTRAP (kept in code + report only, never in the UI):
- * NIrob signs in as a normal user, then his `users/{uid}` document's
+ * the owner signs in as a normal user, then his `users/{uid}` document's
  * `role` field is set to `admin` in the Firebase console (Firestore
  * Database → users → his uid). He then signs in with that same
  * email/password and opens https://cryptonixx-admin.vercel.app/ — the
@@ -24,7 +24,7 @@
  * fully admin-managed Payment Settings (dynamic deposit methods),
  * market management + Auto Mode (`MarketControls`) and candle
  * control for every market (`CandleControls`, with the live UP/DOWN
- * totals embedded above its market selector — NIrob removed the
+ * totals embedded above its market selector — the owner removed the
  * separate Live Totals option 2026-12-20), and the Withdraw
  * Request queue (manual withdrawals, 2026-12-21).
  */
@@ -135,7 +135,7 @@ const inputClassName =
 
 
 /**
- * Sidebar navigation (NIrob, 2026-12-20): Dashboard first (the
+ * Sidebar navigation (the owner, 2026-12-20): Dashboard first (the
  * stat cards + users view from his screenshot), a 3-line hamburger
  * on the left, and every option neatly organised with its OWN name —
  * selecting an option opens only that section. Markets and Auto
@@ -265,7 +265,7 @@ export default function Admin({
   // admin data. Waits for `authResolved` so the placeholder local
   // guest is never judged (see above).
   //
-  // NIrob's requirement (2026-12-20, round 2): on any phone, desktop
+  // the owner's requirement (2026-12-20, round 2): on any phone, desktop
   // or tab where an admin account (ANY admin — purely role-based, no
   // email-specific logic) is signed in, /nkadmin must confirm and
   // open automatically with no reloads; if no email account is
@@ -295,7 +295,7 @@ export default function Admin({
     }
     if (!uid || uid.startsWith('local-guest-') || isAnonymousUser) {
       // No email account signed in (local guest, Firebase anonymous
-      // guest, or signed out): denied promptly, per NIrob's rule.
+      // guest, or signed out): denied promptly, per the owner's rule.
       // Guests are local-only (no anonymous Firebase account is
       // created), and authResolved waits for the definitive
       // auth state, so a guest here is definitive.
@@ -487,7 +487,7 @@ export default function Admin({
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
-  // Browser notifications (NIrob, 2026-12-26): after logging in
+  // Browser notifications (the owner, 2026-12-26): after logging in
   // to the Admin Panel, ask notification permission — whoever
   // allows gets browser notifications for new deposit / withdraw
   // requests, support messages, duplicate-email attempts,
@@ -499,14 +499,14 @@ export default function Admin({
   const [notifPermission, setNotifPermission] =
     useState<AdminNotificationPermission>('default')
   const [notifPromptDismissed, setNotifPromptDismissed] = useState(false)
-  // PWA install (NIrob, 2026-12-26: the APP should get offline
+  // PWA install (the owner, 2026-12-26: the APP should get offline
   // notifications; web not working offline is fine). Capture the
   // browser install prompt; installed (standalone) app gets the
   // same permission flow, ready for push delivery.
   const [installPrompt, setInstallPrompt] = useState(false)
   const [installGuidance, setInstallGuidance] = useState(false)
   const [installDismissed, setInstallDismissed] = useState(false)
-  // Same as user panel (NIrob, 2026-12-26: "admin panel er o
+  // Same as user panel (the owner, 2026-12-26: "admin panel er o
   // download ta amon kore dew"): pressing Install starts Chrome's
   // install dialog immediately via the early-captured prompt;
   // guidance only when Chrome has not offered one (iOS etc.).
@@ -589,7 +589,7 @@ export default function Admin({
     }
   }, [uid])
 
-  // Red-dot notifications (NIrob, 2026-12-26): a new deposit
+  // Red-dot notifications (the owner, 2026-12-26): a new deposit
   // request, withdraw request or support message puts a red dot
   // on that sidebar option; opening the section (seen) clears it.
   // Seen marks persist per admin (adminBadges.ts).
@@ -656,7 +656,7 @@ export default function Admin({
     }
     return () => unsubs.forEach((u) => u())
   }, [gate, dispatchAlerts])
-  // Repeated same-candle trades (NIrob, 2026-12-26): 1-4 users
+  // Repeated same-candle trades (the owner, 2026-12-26): 1-4 users
   // repeatedly trading one candle puts a red dot on Dashboard and
   // an alert entry there, updating as it repeats.
   useEffect(() => {
@@ -766,7 +766,7 @@ export default function Admin({
   }
 
   if (gate === 'denied' || !user) {
-    // Clean admin login page (NIrob, 2026-12-27): on the admin URL
+    // Clean admin login page (the owner, 2026-12-27): on the admin URL
     // a signed-out visitor sees only the email + password login —
     // no user-site UI, no sign-up, no access-denied clutter. The
     // denied screen below is only for a signed-in NON-admin.

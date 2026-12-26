@@ -8,7 +8,7 @@
  *     Admin Panel tab is open or in the background. Clicking one
  *     focuses the panel (or opens it) at the right section.
  *  2. Receive true Web Push / FCM payloads when a push sender
- *     exists server-side (Cloud Functions / FCM). Until NIrob sets
+ *     exists server-side (Cloud Functions / FCM). Until the owner sets
  *     that sender up, no push payloads arrive — notifications
  *     above are fired by the open panel itself. This file is the
  *     standard FCM background-handler location, ready for it.

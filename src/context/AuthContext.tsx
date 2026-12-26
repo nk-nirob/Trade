@@ -21,7 +21,7 @@
  * real identity landed. Home/Trade never wait on it.
  *
  * Visitors never hit a login wall and are LOCAL-ONLY guests
- * (NIrob, 2026-12-27): no Firebase Anonymous Auth account is
+ * (the owner, 2026-12-27): no Firebase Anonymous Auth account is
  * created for a visit, hard refresh or leave — the guest is a
  * device-local identity with localStorage demo state ($10,000,
  * balance/history persist on this device). Signing up creates a
@@ -265,7 +265,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     /** A registered Firebase user landed. */
     const handleRealUser = (nextUser: User) => {
-      // 3-day inactivity rule (NIrob, 2026-12-26): a registered
+      // 3-day inactivity rule (the owner, 2026-12-26): a registered
       // account not entered on this device for a continuous 3 days
       // auto-logs-out; before that the persisted login simply stays.
       // Guests are unaffected.
@@ -329,7 +329,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Local guest (no session) or leftover anonymous session:
         // the session is the device-local guest — never a stale
         // identity, and NO new anonymous Firebase account is
-        // created on visit / hard refresh / leave (NIrob,
+        // created on visit / hard refresh / leave (the owner,
         // 2026-12-27). authStateChanged's first callback is
         // definitive (persisted session restored first), so the
         // Admin gate can judge this guest immediately.
@@ -371,7 +371,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   // Leaving/hard-refreshing must not leave a guest account
-  // behind (NIrob, 2026-12-27): guests are local-only so there
+  // behind (the owner, 2026-12-27): guests are local-only so there
   // is normally nothing to delete; if a leftover anonymous
   // session is still being cleaned up, best-effort delete it on
   // pagehide too. Registered users are never deleted on leave.

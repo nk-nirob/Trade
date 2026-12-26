@@ -1,5 +1,5 @@
 /**
- * Install-app prompt rules (NIrob, 2026-12-26): the Install option
+ * Install-app prompt rules (the owner, 2026-12-26): the Install option
  * sits beside the notification bell in the user-panel top bar and
  * the banner shows on the WEB every time a registered user logs in
  * or enters, until the app is installed. Dismissing ("Not now")
@@ -13,7 +13,7 @@ export const INSTALL_BANNER_DISMISS_KEY =
 
 /**
  * Two separate installable apps, two separate deployments
- * (NIrob, 2026-12-27): the user website (VITE_APP_MODE=user)
+ * (the owner, 2026-12-27): the user website (VITE_APP_MODE=user)
  * installs "CRYPTONIXX"; the separate Admin deployment
  * (VITE_APP_MODE=admin, e.g. cryptonixx-admin.vercel.app)
  * installs "CRYPTONIXX Admin" opening the panel at "/".
@@ -82,7 +82,7 @@ export function isIosDevice(): boolean {
 }
 
 /**
- * Early install-prompt capture (NIrob, 2026-12-26: "download e chap
+ * Early install-prompt capture (the owner, 2026-12-26: "download e chap
  * dile auto Chrome e download howa start hobe"). Chrome fires
  * `beforeinstallprompt` once, early; the banner/button/Admin chunk
  * mount late (lazy pages), so their own listeners missed it and

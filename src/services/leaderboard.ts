@@ -1,5 +1,5 @@
 /**
- * Live-account leaderboard (NIrob's rule, 2026-12-20).
+ * Live-account leaderboard (the owner's rule, 2026-12-20).
  *
  * - ONLY people who trade with a LIVE (Real) account appear.
  * - The board shows the TOP 20 by highest net profit from settled
@@ -20,7 +20,7 @@
  * sync effect in src/pages/Trade.tsx). A user who never traded live
  * gets no doc and never appears.
  *
- * Everything here is best-effort and never throws: until NIrob
+ * Everything here is best-effort and never throws: until the owner
  * deploys the updated firestore.rules, reads/writes are denied by
  * the old default-deny rule, and the UI simply shows its empty
  * state. No console spam.

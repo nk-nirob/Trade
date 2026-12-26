@@ -1,5 +1,5 @@
 /**
- * Tests for NIrob's 2026-12-26 evening fixes:
+ * Tests for the owner's 2026-12-26 evening fixes:
  *  (1) Chrome install: pressing Install/download starts Chrome's
  *      install dialog — early beforeinstallprompt capture (inline
  *      in index.html + shared service), PWA installability criteria
@@ -70,7 +70,7 @@ const banner = read('src/components/InstallAppBanner.tsx')
 check('banner Install button always shown (press starts install)',
   banner.includes('Install app') && !banner.includes('{installPrompt && ('))
 
-// --- Admin Panel install same as user panel (NIrob, 2026-12-26) ---
+// --- Admin Panel install same as user panel (the owner, 2026-12-26) ---
 const admin = read('src/pages/Admin.tsx')
 const adminHeader = admin.slice(admin.indexOf('<header className="sticky'))
 check('admin header has Install button beside the bell',
@@ -97,7 +97,7 @@ check('pill timer clears settled mark after 5s',
     trade.includes('current.id === id ? null : current'))
 check('settlement stamps settledAtMs', trade.includes('settledAtMs: serverNowMs()'))
 
-// --- Separate Admin app (NIrob, 2026-12-26): user app "CRYPTONIXX",
+// --- Separate Admin app (the owner, 2026-12-26): user app "CRYPTONIXX",
 // Admin Panel installs "CRYPTONIXX Admin", side by side. ---
 const adminManifest = JSON.parse(read('public/manifest-admin.webmanifest'))
 check('admin manifest name CRYPTONIXX Admin', adminManifest.name === 'CRYPTONIXX Admin')

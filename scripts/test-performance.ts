@@ -1,5 +1,5 @@
 /**
- * Tests for low-end entry performance (NIrob, 2026-12-21):
+ * Tests for low-end entry performance (the owner, 2026-12-21):
  * entering the user panel sat sparse/stopped for a long time, and
  * the app must support low-end devices.
  *

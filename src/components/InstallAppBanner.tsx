@@ -10,7 +10,7 @@ import {
 } from '../services/installApp'
 
 /**
- * User-panel Install app banner (NIrob, 2026-12-26): like the Admin
+ * User-panel Install app banner (the owner, 2026-12-26): like the Admin
  * Panel banner, but for website users — people who logged in through
  * the website can download/install the CRYPTONIXX app for faster
  * access and notifications. Shows every login/entry on the web
@@ -56,7 +56,7 @@ export default function InstallAppBanner({
 
   const dismiss = () => {
     // Session only: next login/entry on the web it shows again,
-    // until the app is installed (NIrob, 2026-12-26).
+    // until the app is installed (the owner, 2026-12-26).
     setSessionDismissed(true)
     try {
       window.sessionStorage.setItem(INSTALL_BANNER_DISMISS_KEY, '1')

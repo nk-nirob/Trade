@@ -3,7 +3,7 @@
  * (generalised from the NKB-only controls, 2026-12-20).
  *
  * Direction is confirmed in the last 20 seconds (Confirm UP /
- * Confirm DOWN prompt below): whichever NIrob confirms, that colour
+ * Confirm DOWN prompt below): whichever the owner confirms, that colour
  * candle closes. The scheduled-move section was removed at his
  * direction (2026-12-20) — no new scheduled moves can be created.
  * Already-scheduled pending events from before still execute via
@@ -13,14 +13,14 @@
  * GAP UP / GAP DOWN force the selected gap % (0.1–3 chips, capped
  * at the 1% candle-height limit)
  * immediately — the price jumps now and shows as
- * a gap on every user's chart. If NIrob does not tap GAP, the
+ * a gap on every user's chart. If the owner does not tap GAP, the
  * market never gaps on its own: the only other gap is an Auto Mode
  * decision, sized to cross the majority side's entry prices.
  *
  * Executed (including GAP and Auto Mode) and cancelled history is
  * shown per market.
  *
- * Live totals (NIrob, 2026-12-20): the separate Live Totals option
+ * Live totals (the owner, 2026-12-20): the separate Live Totals option
  * was removed; the live (Real account) UP vs DOWN dollar totals now
  * sit ABOVE the market selector here and follow the selected market
  * + selected candle timeframe — open live trades expiring inside
@@ -124,7 +124,7 @@ function timeframeLabel(seconds: number): string {
 
 
 /**
- * Event history lists, memoized (NIrob: "candle control onek slow
+ * Event history lists, memoized (the owner: "candle control onek slow
  * select hoy — fast kore dew"). The panel re-renders on a 200ms
  * clock tick; without this, every tick rebuilt the pending /
  * executed / cancelled rows and market/timeframe selection felt
@@ -350,7 +350,7 @@ const EventHistory = memo(function EventHistory(props: {
 /**
  * One selectable chip, memoized so the 200ms clock tick and
  * unrelated state changes never re-render the market / timeframe /
- * gap chip rows — selection responds instantly (NIrob: candle
+ * gap chip rows — selection responds instantly (the owner: candle
  * control select was very slow).
  */
 const ChipButton = memo(function ChipButton(props: {
@@ -491,7 +491,7 @@ export default function CandleControls() {
   // slowly that way, same press again stops, opposite reverses.
   const drift = activeDrift(events, nowMs)
 
-  // Last-20-seconds confirm prompt (NIrob, 2026-12-20): in the final
+  // Last-20-seconds confirm prompt (the owner, 2026-12-20): in the final
   // 20s of the selected candle the panel asks him to confirm UP or
   // DOWN; the confirmed colour closes in normal conditions, with
   // the total move capped at the 1% height limit so the candle never
@@ -534,7 +534,7 @@ export default function CandleControls() {
     totals: confirmTotals,
   })
   const confirmSecondsLeft = Math.max(0, Math.ceil((candleCloseMs - nowMs) / 1000))
-  // Manual vs Auto (NIrob, corrected 2026-12-21): Auto is the
+  // Manual vs Auto (the owner, corrected 2026-12-21): Auto is the
   // default even while he sits in this panel. Manual applies only
   // to a candle he actively controls (confirmed direction); the
   // next candle is Auto again unless he controls it too.
@@ -570,7 +570,7 @@ export default function CandleControls() {
     }
   }
 
-  // Candle-height limit (NIrob, 2026-12-26): however much he keeps
+  // Candle-height limit (the owner, 2026-12-26): however much he keeps
   // pushing one candle, it can be at most 1% tall from pushing.
   // Further push in that direction is blocked and the panel shows
   // "Candle height limit crossed".
@@ -608,7 +608,7 @@ export default function CandleControls() {
       setError('You must be signed in to control candles.')
       return
     }
-    // One tap confirms (NIrob, 2026-12-26): instant feedback and
+    // One tap confirms (the owner, 2026-12-26): instant feedback and
     // optimistic price move, write in the background, button never
     // disabled while writing — no second click ever needed.
     const gapTapMs = serverNowMs()
@@ -713,7 +713,7 @@ export default function CandleControls() {
   }
 
   /**
-   * Drift press = slow drift (NIrob, 2026-12-20): pressing UP
+   * Drift press = slow drift (the owner, 2026-12-20): pressing UP
    * starts the price drifting SLOWLY up (fixed
    * DRIFT_RATE_PCT_PER_10S per 10 seconds — no instant jump, and
    * gentle enough that the natural little-up/little-down wiggle
@@ -787,7 +787,7 @@ export default function CandleControls() {
 
   /**
    * Last-20-seconds Confirm UP / Confirm DOWN: whichever direction
-   * NIrob presses, the price moves SLOWLY that way (confirm ramp,
+   * the owner presses, the price moves SLOWLY that way (confirm ramp,
    * no instant jump) and that colour candle closes no matter how
    * far above/below the open price sits (automatic sizing chained
    * across capped events + hold, latest confirm wins). A drift running
@@ -842,14 +842,14 @@ export default function CandleControls() {
       setError('Could not size the candle move. Try again.')
       return
     }
-    // Buttons stay enabled while the write is in flight: NIrob can
+    // Buttons stay enabled while the write is in flight: the owner can
     // confirm UP, then immediately DOWN, then UP again — every
     // confirm flips the candle at once (optimistic local publish)
     // and the latest confirm wins the hold. Only the latest tap
     // sets the status message.
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
-    // One press confirms (NIrob, 2026-12-26): instant feedback on
+    // One press confirms (the owner, 2026-12-26): instant feedback on
     // the tap itself, write in the background, button never
     // disabled — no 2/3 clicks, whichever he presses registers.
     setSuccess(
@@ -980,7 +980,7 @@ export default function CandleControls() {
         )}
       </div>
 
-      {/* Manual / Auto mode (NIrob, corrected 2026-12-21): Auto by
+      {/* Manual / Auto mode (the owner, corrected 2026-12-21): Auto by
           default, manual only for the candle he controls. */}
       <p className="mt-4 rounded-xl border border-ink-600 bg-ink-950 px-4 py-3 text-sm font-semibold text-slate-200">
         {confirmedDirection !== null
@@ -994,7 +994,7 @@ export default function CandleControls() {
               : 'Auto Mode is OFF for this market (saved setting), so candles close naturally. Turn Auto ON below and Save; manual confirm still works per candle.'}
       </p>
 
-      {/* Live totals — above the market selector (NIrob, 2026-12-20).
+      {/* Live totals — above the market selector (the owner, 2026-12-20).
           Follows the selected market + selected candle timeframe:
           real (Live account) dollars on UP vs DOWN trades expiring
           in that timeframe's current candle. Demo never counted. */}
@@ -1396,7 +1396,7 @@ export default function CandleControls() {
         )}
       </div>
 
-      {/* Gap up / Gap down (NIrob, 2026-12-20): its own clean block.
+      {/* Gap up / Gap down (the owner, 2026-12-20): its own clean block.
           Pick any gap % from the chips and tap GAP UP / GAP DOWN to
           jump the price instantly. If he
           does not tap, the market never gaps on its own — the only

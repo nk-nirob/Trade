@@ -1,5 +1,5 @@
 /**
- * Trade amount/time label placement on the chart (NIrob, 2026-12-26):
+ * Trade amount/time label placement on the chart (the owner, 2026-12-26):
  * the open-trade pill sits at the SIDE of its entry candle — never
  * centered over the candle body. It prefers the candle's right side;
  * when that would run into the price axis / chart edge it flips to

@@ -19,7 +19,7 @@
  *
  *   1. KNOTS — the price is defined at 5-second "knots" (every timeframe
  *      the app offers is a multiple of 5s). A knot's log-price is a sum
- *      of multi-scale TREND components (2026-12-26, NIrob: candles must
+ *      of multi-scale TREND components (2026-12-26, the owner: candles must
  *      trend in runs up/down, not pure chop):
  *
  *          W(symbol, n) = sum_k amp_k * v_k(symbol, n / M_k)
@@ -87,7 +87,7 @@ export interface DeterministicCandle {
 export const KNOT_SECONDS = 5
 
 /**
- * Wick size (NIrob, 2026-12-26: "sob candle a ato wick dicho kn,
+ * Wick size (the owner, 2026-12-26: "sob candle a ato wick dicho kn,
  * bollam na wick candle kom hobe"): the raw intra-bucket path
  * extremes left wicks averaging ~47% of the 1m candle range
  * (median wick/body ~0.89). Candle high/low therefore keep only
@@ -271,7 +271,7 @@ function baseKnotLogPrice(symbol: string, knotIndex: number): number {
 
 
 /* ------------------------------------------------------------------ */
-/* Run-length control (NIrob, 2026-12-26)                              */
+/* Run-length control (the owner, 2026-12-26)                              */
 /*                                                                     */
 /* "aksathe 4/5 bar same candle hote parbe highest, r onekkhon por     */
 /* por aksathe same candle hobe tao beshi na 12 ta highest" —          */
@@ -295,7 +295,7 @@ function baseKnotLogPrice(symbol: string, knotIndex: number): number {
 /* (symbol, bucket). Uploaded-chart series are exempt (they follow     */
 /* the uploaded picture — see marketControl.basePriceAtMs), and        */
 /* Admin Confirm/Auto/Drift/GAP events apply on top and may extend     */
-/* a run when NIrob or Auto Mode decides a colour.                     */
+/* a run when the owner or Auto Mode decides a colour.                     */
 /* ------------------------------------------------------------------ */
 
 const RUN_SCALES_SECONDS = [

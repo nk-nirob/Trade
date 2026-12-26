@@ -1,7 +1,7 @@
 /**
  * Password change / reset validation (pure, no Firebase imports).
  *
- * NIrob, 2026-12-27: inside the Admin Panel the admin changes their
+ * the owner, 2026-12-27: inside the Admin Panel the admin changes their
  * password with Old password + New password + Confirm password —
  * the change happens only when the old password is correct (the
  * service reauthenticates with it before updating). On the user

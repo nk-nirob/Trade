@@ -8,15 +8,15 @@
  * server-side, so a tampered client still cannot act as admin).
  *
  * FIRST-ADMIN BOOTSTRAP (no admin email is ever handed out):
- *   1. NIrob signs up / signs in as a normal user (role 'user').
+ *   1. the owner signs up / signs in as a normal user (role 'user').
  *   2. In the Firebase console (Firestore Database → users collection),
- *      open NIrob's user document (id = his Auth uid) and set its
+ *      open the owner's user document (id = his Auth uid) and set its
  *      `role` field to the string `admin`. There is no admin email,
  *      no seed script and no backdoor account — this one console edit
  *      is the only way the first admin is created.
- *   3. NIrob signs in with that same email/password and opens the
+ *   3. the owner signs in with that same email/password and opens the
  *      Admin Panel. Roles are edited ONLY in the Firebase console
- *      (NIrob, 2026-12-26): there is no role control in the panel,
+ *      (the owner, 2026-12-26): there is no role control in the panel,
  *      and firestore.rules deny every client role write, admin
  *      included — the console bypasses rules.
  *
@@ -211,7 +211,7 @@ async function readLiveBalance(uid: string): Promise<number | null> {
 
 /**
  * List EMAIL-REGISTERED users only, newest first (limit 100), with
- * live balances and presence. Anonymous guests are hidden (NIrob,
+ * live balances and presence. Anonymous guests are hidden (the owner,
  * 2026-12-26: "guest user show korar dorkar nai, jara email diye
  * account create korbe tader show korbe"). A wider window is read
  * first so guests cannot crowd registered users out of the list.
@@ -245,7 +245,7 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
 /**
  * Totals for the stat cards — EMAIL-REGISTERED accounts only;
  * anonymous guests are excluded from total, online and offline
- * (NIrob, 2026-12-26). Online is counted from `lastSeen` within
+ * (the owner, 2026-12-26). Online is counted from `lastSeen` within
  * the 90s window; offline is the remainder. The scan reads up to
  * 500 user docs — fine at this scale.
  */
@@ -414,7 +414,7 @@ export async function adjustRealBalance(
 }
 
 /**
- * Ban or unban an account (NIrob, 2026-12-26). A banned account
+ * Ban or unban an account (the owner, 2026-12-26). A banned account
  * cannot trade, deposit or withdraw (enforced in the user panel
  * and in firestore.rules for deposit/withdraw creation) until an
  * admin unbans it. Recorded in the audit log. An admin cannot ban

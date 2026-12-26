@@ -1,7 +1,7 @@
 /**
  * supportMessages — user -> admin support messages (2026-12-26).
  *
- * NIrob: if someone sends a support message, a red dot appears in
+ * the owner: if someone sends a support message, a red dot appears in
  * the Admin Panel; when seen, the dot goes away. Support was
  * FAQ-only before, so this is the minimal messaging behind it:
  * a user sends a message from Support in the user panel (phone +

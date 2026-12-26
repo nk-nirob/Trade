@@ -1,6 +1,6 @@
 /**
  * chartImageExtract — turn a chart PICTURE into candle rows
- * (2026-12-26, NIrob: "jei pic select korbo oi pic a jeirokom
+ * (2026-12-26, the owner: "jei pic select korbo oi pic a jeirokom
  * candle dekhabe oirokom candle hobe" — whichever picture I
  * select, the candles will be like the candles in that picture).
  *

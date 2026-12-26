@@ -1,5 +1,5 @@
 /**
- * Tests for guest-account cleanup (NIrob, 2026-12-27):
+ * Tests for guest-account cleanup (the owner, 2026-12-27):
  * no anonymous Firebase account on visit/refresh/leave,
  * leftover anonymous deleted, registered untouched,
  * server orphan sweep selection.

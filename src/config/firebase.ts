@@ -1,9 +1,9 @@
 /**
  * Firebase configuration — CRYPTONIXX.
  *
- * ENV-ONLY (NIrob, 2026-12-27): no Firebase config values live in
+ * ENV-ONLY (the owner, 2026-12-27): no Firebase config values live in
  * frontend code anymore. Values come from Vercel Environment
- * Variables (VITE_FIREBASE_*), which NIrob manages in the Vercel
+ * Variables (VITE_FIREBASE_*), which the owner manages in the Vercel
  * dashboard ("backend config"). If they are missing, getFirebase()
  * throws a clear configuration error and the app degrades to the
  * local-guest experience instead of crash-looping.

@@ -53,7 +53,7 @@ export function marketEventsCollection(marketId: string): string {
 }
 
 /** GAP % options the admin picks from — capped at the moderate
- * 1% candle-height limit (NIrob, 2026-12-26), so a GAP tap can
+ * 1% candle-height limit (the owner, 2026-12-26), so a GAP tap can
  * never create a giant candle. */
 export const MARKET_PERCENT_OPTIONS = [0.1, 0.25, 0.5, 0.75, 1] as const
 
@@ -156,7 +156,7 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   // Dedupe identical event sets (cache snapshot then server
   // snapshot on entry): a fresh array identity for unchanged
   // events rebuilt the whole Trade chart (2000 candles, chart
-  // destroy/recreate) — the entry freeze NIrob reported
+  // destroy/recreate) — the entry freeze the owner reported
   // 2026-12-21. Content fingerprint covers every field the price
   // engine reads.
   const fingerprint = merged
@@ -306,12 +306,12 @@ export async function gapMarketEvent(input: {
  * Admin: Confirm UP / Confirm DOWN tap. Writes the decisive move
  * as executed 'gap' event(s) with a deterministic RAMP directive
  * id encoding timeframe / candle close / automatic margin (see
- * marketControl): whichever NIrob presses, the price moves SLOWLY
+ * marketControl): whichever the owner presses, the price moves SLOWLY
  * that way (the price engine ramps the factor in gradually,
  * completing before the close) and still closes that colour. The
  * admin-client scheduler arms the hold-until-close correction from
  * history alone. The total move is capped at the 1%
- * Admin candle-size limit (NIrob, 2026-12-26) so the candle never
+ * Admin candle-size limit (the owner, 2026-12-26) so the candle never
  * becomes giant; near the open the confirmed colour still closes.
  */
 let candleTapSequence = 0
@@ -367,7 +367,7 @@ export async function candleDirectionEvent(input: {
     candleCloseMs: input.candleCloseMs,
   }))
   // Optimistic local publish: this browser's Admin status and Trade
-  // chart flip the instant NIrob taps, before the Firestore writes
+  // chart flip the instant the owner taps, before the Firestore writes
   // are acknowledged. Other clients flip on snapshot delivery
   // (settlement grace covers last-moment taps). Removed if a write
   // fails.

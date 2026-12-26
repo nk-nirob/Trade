@@ -6,7 +6,7 @@
  * Auto Mode settings (same pattern as settings/payments). Signed-in
  * users may read it; only admins may write it (firestore.rules).
  *
- * GRACEFUL DEGRADATION: until NIrob publishes the updated rules (or
+ * GRACEFUL DEGRADATION: until the owner publishes the updated rules (or
  * before any admin save creates the document), reads fail closed to
  * the hard-coded built-in markets — no crash, no console spam — and
  * the Trade page behaves exactly as before this feature.
@@ -57,7 +57,7 @@ function publish(settings: MarketSettings): void {
   // markets array identity for unchanged content made the Trade
   // page tear down price subscriptions and rebuild the whole
   // 2000-candle chart on entry — the candle looked stopped for a
-  // while, then ran (NIrob, 2026-12-21). Subscribers still get the
+  // while, then ran (the owner, 2026-12-21). Subscribers still get the
   // cached value immediately on subscribe.
   const fingerprint = JSON.stringify(settings)
   if (fingerprint === lastPublishedFingerprint) return

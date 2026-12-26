@@ -1,5 +1,5 @@
 /**
- * AffiliateModal — user-panel affiliate view (NIrob, 2026-12-26).
+ * AffiliateModal — user-panel affiliate view (the owner, 2026-12-26).
  *
  * Shows the referral link (the 8-character UID is the code), referred
  * users, their total approved deposits, settled Real turnover, the

@@ -1,7 +1,7 @@
 /**
  * IndicatorControls — Admin Panel Indicators section (2026-12-13).
  *
- * NIrob manages the Trade chart's indicator list here: the current
+ * the owner manages the Trade chart's indicator list here: the current
  * indicators (built-in defaults until the first save), enable/disable
  * or remove any of them, and add new ones by name + type + parameters.
  * The list is stored in Firestore (`settings/indicators`) so every

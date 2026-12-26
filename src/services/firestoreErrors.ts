@@ -1,5 +1,5 @@
 /**
- * Friendly Firestore error mapping for the Admin Panel (NIrob,
+ * Friendly Firestore error mapping for the Admin Panel (the owner,
  * 2026-12-26): when a view fails with "Missing or insufficient
  * permissions" it almost always means the updated firestore.rules
  * have not been published in the Firebase console yet. Show that

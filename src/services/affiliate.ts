@@ -1,5 +1,5 @@
 /**
- * Affiliate system — Firestore side (2026-12-26, NIrob's spec).
+ * Affiliate system — Firestore side (2026-12-26, the owner's spec).
  * Pure math/tiers/UID derivation live in `affiliateRules.ts`.
  *
  * Design (no server / Cloud Functions — everything client + rules):
@@ -32,7 +32,7 @@
  *   exactly that amount. An admin can also credit pending earnings
  *   from the Admin Panel (audit-logged) as a fallback.
  *
- * Everything here is best-effort until NIrob publishes the updated
+ * Everything here is best-effort until the owner publishes the updated
  * firestore.rules: writes are denied by the old rules and swallowed,
  * trading/sign-up are never blocked.
  */

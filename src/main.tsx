@@ -10,7 +10,7 @@ import {
 
 // User website installs as "CRYPTONIXX"; the separate Admin
 // deployment (VITE_APP_MODE=admin) installs "CRYPTONIXX Admin"
-// (NIrob, 2026-12-27).
+// (the owner, 2026-12-27).
 applyAppManifestForMode(import.meta.env.VITE_APP_MODE === 'admin')
 
 // Adopt Chrome's install offer immediately (also captured inline in
@@ -22,7 +22,7 @@ captureInstallPromptEarly()
 // candle and its closing time) even when a device clock is skewed.
 startServerClockSync()
 
-// Register the notification/PWA service worker (NIrob, 2026-12-26:
+// Register the notification/PWA service worker (the owner, 2026-12-26:
 // the installed APP should receive admin notifications; the plain
 // web tab only needs online/background alerts). Registration alone
 // asks no permission — the Admin Panel asks after admin login, and

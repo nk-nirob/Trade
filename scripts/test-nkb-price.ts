@@ -270,7 +270,7 @@ check('standard stepper unchanged: $3,000 up stays (atMax)', (() => {
 check('NKB percent: 1% of $10,000 clamps to $100', percentAmount(10000, 1, 5, 25000) === 100)
 check('NKB percent: 1% of $100 clamps up to $5 min', percentAmount(100, 1, 5, 25000) === 5)
 check('NKB percent: 100% of $30,000 clamps to $25,000 max', percentAmount(30000, 100, 5, 25000) === 25000)
-// Investment % mode (NIrob, 2026-12-26): user sets any percent themselves.
+// Investment % mode (the owner, 2026-12-26): user sets any percent themselves.
 check('percent: arbitrary 37% of $1,010.22 = $373.78', percentAmount(1010.22, 37) === 373.78)
 check('percent: decimal 2.5% of $1,000 = $25', percentAmount(1000, 2.5) === 25)
 check('percent: 1% of $10 clamps up to $0.40 min', percentAmount(10, 1) === 0.4)

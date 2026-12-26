@@ -1,5 +1,5 @@
 /**
- * Change Password — Admin Panel (NIrob, 2026-12-27).
+ * Change Password — Admin Panel (the owner, 2026-12-27).
  *
  * Old password + New password + Confirm password. The old
  * password is verified by Firebase reauthentication before the

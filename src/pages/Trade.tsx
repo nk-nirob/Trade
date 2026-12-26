@@ -243,7 +243,7 @@ import { formatClock, formatCountdown, formatDateTime, formatUsd } from '../lib/
  * low-end devices — see deviceCapability.ts) is built synchronously
  * on entry so the live candle runs immediately; the rest of the
  * 2000 backfills during idle time in small slices and is prepended
- * without moving the visible range (NIrob, 2026-12-21: entering the
+ * without moving the visible range (the owner, 2026-12-21: entering the
  * user panel sat sparse/stopped for a long time, and low-end
  * devices must be supported). Building all 2000 up front cost
  * ~1.7s at 1d on a desktop CPU — far worse on a low-end phone.
@@ -386,7 +386,7 @@ function pushCandle(
 
 /**
  * Minimum candle-close chip width in px (small "00:59" countdown +
- * clock icon, NIrob 2026-12-26), used to clamp the chip inside the
+ * clock icon, the owner 2026-12-26), used to clamp the chip inside the
  * chart so it never slides under the price axis or out of the
  * container. Longer countdowns (12h/1d candles) pass a wider
  * estimate to the position helper.
@@ -676,7 +676,7 @@ function TextDraftInput({
 }
 
 /** How long the WIN/LOSS result pill stays on the chart after a
-    trade ends (NIrob, 2026-12-26): 5 seconds, then it disappears.
+    trade ends (the owner, 2026-12-26): 5 seconds, then it disappears.
     The result remains in Trade History. */
 export const RESULT_PILL_VISIBLE_MS = 5_000
 
@@ -711,7 +711,7 @@ interface TradeMark {
   /** Milliseconds left until expiry (drives the pill countdown). */
   countdownMs: number
   /** Pill placement at the SIDE of the entry candle (never centered
-   *  over the candle body — NIrob, 2026-12-26). */
+   *  over the candle body — the owner, 2026-12-26). */
   labelLeft: number | null
   labelTransform: string
 }
@@ -867,7 +867,7 @@ export default function Trade({
         // Keep the existing object when nothing the chart/panel
         // reads actually changed: a new pair identity rebuilds
         // the whole chart, which froze the candle on entry when
-        // settings snapshots replayed (NIrob, 2026-12-21).
+        // settings snapshots replayed (the owner, 2026-12-21).
         const sameMarket =
           fresh.symbol === prev.symbol &&
           fresh.basePrice === prev.basePrice &&
@@ -974,7 +974,7 @@ export default function Trade({
    *   upper duration chips row (5s, 10s, 15s, 30s, 1m, 2m, 5m, 10m,
    *   15m, 30m, 1h, 2h, 4h, 12h, 1d) show; trades enter immediately
    *   and expire exactly `durationSeconds` after placement.
-   * - ON (default on open, NIrob 2026-12-20): the Time duration box
+   * - ON (default on open, the owner 2026-12-20): the Time duration box
    *   AND the duration chips row hide, and
    *   a Quotex-style Time box shows instead — the auto-selected
    *   local expiry for the selected chart timeframe, with a dropdown
@@ -991,7 +991,7 @@ export default function Trade({
    */
   const [localTimeEnabled, setLocalTimeEnabled] = useState(() => {
     try {
-      // Local time is selected by default when Trade opens (NIrob,
+      // Local time is selected by default when Trade opens (the owner,
       // 2026-12-20) — ON for guests and registered users alike
       // unless the user explicitly switched it off before ('0' is
       // the only persisted value that starts in duration mode; a
@@ -1013,7 +1013,7 @@ export default function Trade({
   const [chartType, setChartType] = useState<ChartType>('Candles')
   const [amount, setAmount] = useState('1')
   /**
-   * Investment mode (SWITCH below the Investment box, NIrob
+   * Investment mode (SWITCH below the Investment box, the owner
    * 2026-12-26): 'usd' shows the dollar amount as before; 'percent'
    * puts % in place of the dollar — no percent grid, the user sets
    * any percent (1–100) themselves and the trade amount is that
@@ -1087,7 +1087,7 @@ export default function Trade({
         // Rebuild the chart only when the correction actually moves
         // the market clock materially. The first sync landing with
         // a near-zero offset used to rebuild all 2000 candles on
-        // entry for nothing — part of the entry freeze (NIrob,
+        // entry for nothing — part of the entry freeze (the owner,
         // 2026-12-21).
         if (Math.abs(offsetMs) >= 250) setClockVersion((v) => v + 1)
       }),
@@ -1312,7 +1312,7 @@ export default function Trade({
   const chartTypeRef = useRef<ChartType>(chartType)
   const priceMapRef = useRef(new Map<string, number>())
   /**
-   * Display-only smoothing of the live candle (Quotex-smooth, NIrob
+   * Display-only smoothing of the live candle (Quotex-smooth, the owner
    * 2026-12-20; continuous motion 2026-12-21): the displayed close
    * interpolates every animation frame from this second's exact
    * price to next second's exact price (deterministic series), so
@@ -1399,7 +1399,7 @@ export default function Trade({
    * Record a settled trade so its result shows as a pill on the chart
    * (WIN +$X.XX / LOSS -$X.XX with the trade amount) instead of a big
    * banner. The pill disappears 5 seconds after the trade ends
-   * (NIrob, 2026-12-26); Trade History keeps the result.
+   * (the owner, 2026-12-26); Trade History keeps the result.
    */
   const recordSettled = (settled: SettledTrade[]) => {
     if (settled.length === 0) return
@@ -1502,7 +1502,7 @@ export default function Trade({
   }, [engine, profile])
 
   // Live-account leaderboard: keep this user's own `leaderboard/{uid}`
-  // doc in sync with their settled LIVE trades (NIrob's rule: top 20
+  // doc in sync with their settled LIVE trades (the owner's rule: top 20
   // by live profit; a live loss is visible only to its owner; demo
   // results never count — see src/services/leaderboard.ts). Runs on
   // load (first snapshot with history) and after every real trade
@@ -1655,7 +1655,7 @@ export default function Trade({
       raf = requestAnimationFrame(frame)
       const smooth = smoothRef.current
       if (smooth === null) return
-      // Continuous motion, all the time (NIrob, 2026-12-21): the
+      // Continuous motion, all the time (the owner, 2026-12-21): the
       // series is deterministic, so interpolate the displayed
       // close from this second's exact price to next second's
       // exact price. The candle moves every frame and never sits
@@ -2093,7 +2093,7 @@ export default function Trade({
   // is looking at a different pair, or the admin disabled theirs).
   // Keyed by symbol+basePrice, not the markets array identity, so a
   // settings snapshot replay never tears down and restarts every
-  // price timer (entry freeze, NIrob 2026-12-21).
+  // price timer (entry freeze, the owner 2026-12-21).
   const marketsKey = markets.map((m) => `${m.symbol}|${m.basePrice}`).join(';')
   useEffect(() => {
     const unsubscribes = markets.map((p) =>
@@ -3387,7 +3387,7 @@ export default function Trade({
   // it stays visible while the user pans left/right through history.
   // The close is the next Asia/Dhaka-clock boundary for the selected
   // timeframe — the identical bucket Admin candle control targets.
-  // NIrob (2026-12-26): the user chart chip is a SMALL countdown only
+  // the owner (2026-12-26): the user chart chip is a SMALL countdown only
   // (mm:ss, like his 2nd screenshot), not the big "Candle closes at
   // HH:MM:SS" text. Admin Panel keeps the full closing-time display.
   const candleCloseAtMs = nextLocalBoundaryMs(now, timeframeSeconds)
@@ -3948,7 +3948,7 @@ export default function Trade({
   }
 
   /**
-   * Investment SWITCH toggles $ mode ⇄ % mode (NIrob, 2026-12-26).
+   * Investment SWITCH toggles $ mode ⇄ % mode (the owner, 2026-12-26).
    * % mode puts % in place of the dollar in the Investment box — no
    * percent grid; the user types or steps any percent (1–100)
    * themselves. Switching back to $ shows the dollar amount exactly
@@ -4373,7 +4373,7 @@ export default function Trade({
             desktop alike, not just dismissed. */}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {/* Install option beside the notification bell — web only,
-              hidden inside the installed app (NIrob, 2026-12-26). */}
+              hidden inside the installed app (the owner, 2026-12-26). */}
           <InstallAppButton />
           <button
             type="button"
@@ -4403,7 +4403,7 @@ export default function Trade({
             onOpenPanel={(p) => setPanel(p)}
             onSignOut={() => void signOut()}
           />
-          {/* No standalone logout icon (NIrob, 2026-12-26): Logout
+          {/* No standalone logout icon (the owner, 2026-12-26): Logout
               lives under the Account option (account dropdown /
               Account modal). */}
           <button

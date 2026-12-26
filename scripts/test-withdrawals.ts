@@ -1,10 +1,10 @@
 /**
  * Tests for Deposit Request / Withdraw Request / Transactions
- * (NIrob, 2026-12-21):
+ * (the owner, 2026-12-21):
  *
  *   npm run test:withdrawals
  *
- * NIrob's spec: Admin Panel "Deposit Request" lists only deposit
+ * the owner's spec: Admin Panel "Deposit Request" lists only deposit
  * requesters + requested dollars, Accept credits EXACTLY that
  * amount to the Live balance (not more, not less), Reject shows as
  * Rejected in the user panel Transactions. New "Withdraw Request"
@@ -78,7 +78,7 @@ assert(throws(() => validateWithdrawAmountUsd(0, 50)), 'withdraw zero is blocked
 assert(validateWithdrawAmountUsd(10.005, 50) === 10.01 || validateWithdrawAmountUsd(10.005, 50) === 10, 'withdraw amount cent-rounded exactly once')
 
 // (d) Receiving account validation per currency.
-assert(validateWithdrawAccount('BDT', '01712345678', 'bKash') === '01712345678', 'bKash number accepted')
+assert(validateWithdrawAccount('BDT', '01300000001', 'bKash') === '01300000001', 'bKash number accepted')
 assert(validateWithdrawAccount('BDT', '+880 1712-345678', 'Nagad') === '+880 1712-345678', 'Nagad number with country code accepted')
 assert(throws(() => validateWithdrawAccount('BDT', 'abc', 'bKash')), 'invalid bKash number blocked')
 assert(validateWithdrawAccount('USD', 'TXYZabc123456789', 'Binance (TRC20)') === 'TXYZabc123456789', 'TRC20 address accepted')
@@ -91,7 +91,7 @@ const rows = mergeTransactions(
     { id: 'd2', methodName: 'Nagad', amountUsd: 5, status: 'approved', createdAtMs: 1000 },
   ],
   [
-    { id: 'w1', methodName: 'bKash', amountUsd: 7, status: 'pending', createdAtMs: 2000, account: '01712345678' },
+    { id: 'w1', methodName: 'bKash', amountUsd: 7, status: 'pending', createdAtMs: 2000, account: '01300000001' },
     { id: 'w2', methodName: 'Binance (TRC20)', amountUsd: 3, status: 'rejected', createdAtMs: 4000, account: 'TXYZabc123' },
   ],
 )
@@ -133,7 +133,7 @@ function validWithdrawCreateMirror(
 const baseWithdraw: Doc = {
   uid: 'u1', displayName: 'Trader One', email: 'one@example.com',
   methodId: 'bkash', methodName: 'bKash', currency: 'BDT',
-  amountUsd: 20, account: '01712345678', status: 'pending', createdAt: 'ts',
+  amountUsd: 20, account: '01300000001', status: 'pending', createdAt: 'ts',
 }
 assert(validWithdrawCreateMirror(baseWithdraw, { uid: 'u1', provider: 'password' }, 50), 'rules: valid withdraw create passes')
 assert(!validWithdrawCreateMirror(baseWithdraw, { uid: 'u1', provider: 'anonymous' }, 50), 'rules: guest withdraw create denied')

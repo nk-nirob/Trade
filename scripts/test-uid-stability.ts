@@ -1,5 +1,5 @@
 /**
- * UID stability tests (NIrob, 2026-12-26: the user-panel UID must
+ * UID stability tests (the owner, 2026-12-26: the user-panel UID must
  * NEVER change). Simulates relogin / other device / guest upgrade
  * at the resolver level and asserts the rules lock.
  *   node scripts/test-uid-stability.ts

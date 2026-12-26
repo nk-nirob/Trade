@@ -121,7 +121,7 @@ export interface SettledTrade {
 }
 
 /**
- * Settlement grace after expiry. NIrob's rule: an Admin UP/DOWN tap
+ * Settlement grace after expiry. the owner's rule: an Admin UP/DOWN tap
  * even at the last moment before candle closing must decide that
  * candle. The tap is timestamped before the close, but its Firestore
  * snapshot may reach a trader's client slightly after the close, so

@@ -1,5 +1,5 @@
 /**
- * Pure alert builders for the admin push sender (NIrob,
+ * Pure alert builders for the admin push sender (the owner,
  * 2026-12-26: app fully closed thakleo notification ashbe).
  *
  * These mirror the client-side builders in

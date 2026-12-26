@@ -1,5 +1,5 @@
 /**
- * Build-mode split + login error mapping (NIrob, 2026-12-27):
+ * Build-mode split + login error mapping (the owner, 2026-12-27):
  * - User website (VITE_APP_MODE=user/default): /nkadmin is NOT an
  *   admin route, Admin chunk is conditionally imported only in
  *   admin mode.

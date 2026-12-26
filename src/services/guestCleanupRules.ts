@@ -1,5 +1,5 @@
 /**
- * Guest-account cleanup rules (NIrob, 2026-12-27).
+ * Guest-account cleanup rules (the owner, 2026-12-27).
  *
  * "Why do guest accounts remain when a user leaves the website?
  * If a user hard-refreshes or leaves, the guest accounts should

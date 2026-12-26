@@ -1,5 +1,5 @@
 /**
- * RepeatedTradeAlerts — Admin Dashboard alert list (NIrob,
+ * RepeatedTradeAlerts — Admin Dashboard alert list (the owner,
  * 2026-12-26): when 1-4 users repeatedly trade the same candle,
  * an entry appears here (market, timeframe, candle close, user
  * count, total $) and updates live as it repeats, with a red dot

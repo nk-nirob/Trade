@@ -1,5 +1,5 @@
 /**
- * Build-mode split (NIrob, 2026-12-27): the Admin Panel is a
+ * Build-mode split (the owner, 2026-12-27): the Admin Panel is a
  * SEPARATE deployment from the user website, so nobody can reach
  * admin access from the user site.
  *
@@ -9,7 +9,7 @@
  * - VITE_APP_MODE=admin (cryptonixx-admin.vercel.app ONLY): only
  *   the Admin Panel, served at the root path "/", plus the clean
  *   admin login page. No Home/Trade/Sign Up pages are reachable,
- *   and admin access exists on no other URL (NIrob, 2026-12-27).
+ *   and admin access exists on no other URL (the owner, 2026-12-27).
  *
  * Same repo, same Firebase project — only the build mode differs.
  * Pure functions, no Firebase imports, so tests can exercise them.

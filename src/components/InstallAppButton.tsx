@@ -9,7 +9,7 @@ import {
 } from '../services/installApp'
 
 /**
- * Install option beside the notification bell (NIrob, 2026-12-26):
+ * Install option beside the notification bell (the owner, 2026-12-26):
  * visible on the web top bar (phone + desktop, guest or registered)
  * until the app is installed; completely hidden inside the
  * installed app (standalone display). Tapping triggers the native

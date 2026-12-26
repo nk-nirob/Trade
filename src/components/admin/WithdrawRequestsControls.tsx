@@ -1,6 +1,6 @@
 /**
  * WithdrawRequestsControls — Admin Panel → Withdraw Request
- * (NIrob, 2026-12-21). Only users who requested a withdrawal are
+ * (the owner, 2026-12-21). Only users who requested a withdrawal are
  * listed, with their name, withdrawal account and requested dollar
  * amount. Accept deducts exactly that amount from their Live
  * balance atomically with the status change + audit record; Reject

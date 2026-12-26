@@ -1,5 +1,5 @@
 /**
- * TransactionsModal — the user panel transaction option (NIrob,
+ * TransactionsModal — the user panel transaction option (the owner,
  * 2026-12-21): one timeline of the user's deposit AND withdrawal
  * requests with amounts and Pending / Approved (deposit) / Success (withdrawal) / Rejected status.
  * A rejected deposit or withdrawal shows here as Rejected.

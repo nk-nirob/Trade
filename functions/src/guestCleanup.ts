@@ -1,5 +1,5 @@
 /**
- * Anonymous-guest orphan cleanup selection (NIrob, 2026-12-27).
+ * Anonymous-guest orphan cleanup selection (the owner, 2026-12-27).
  * Pure logic, unit-tested from the root test suite.
  *
  * An orphan is a Firebase Auth user with NO email/password (or

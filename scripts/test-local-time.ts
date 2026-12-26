@@ -257,7 +257,7 @@ const expiryLabel = (ms: number): string =>
 
 // ------------------------------------- closing-time label example (Admin)
 {
-  // NIrob's example: 2026-12-20 20:53:50 Asia/Dhaka == 14:53:50 UTC,
+  // the owner's example: 2026-12-20 20:53:50 Asia/Dhaka == 14:53:50 UTC,
   // 1m selected in Admin candle control -> closes at 20:54:00 Dhaka
   // (8:54:00 PM on a phone/Windows clock). The Admin bucket ==
   // Trade chip boundary assertions live in test-market-control.ts,

@@ -2,7 +2,7 @@
  * Admin gate state machine — pure logic, unit-tested in
  * scripts/test-admin-gate.ts.
  *
- * NIrob's bug (2026-12-20): opening /nkadmin as a genuine admin
+ * the owner's bug (2026-12-20): opening /nkadmin as a genuine admin
  * showed "Access denied" and only opened after many reloads. The
  * gate must therefore NEVER deny on anything except a definitive
  * answer:
@@ -99,7 +99,7 @@ export function adminGateReducer(
     }
     case 'profile-missing-timeout':
     case 'cache-timeout':
-      // Round 2 (2026-12-20 evening): NIrob still needed 2–3 reloads.
+      // Round 2 (2026-12-20 evening): the owner still needed 2–3 reloads.
       // The grace timers were the remaining denial path: on a slow
       // connection the first snapshot is an empty/stale CACHE snapshot
       // and the server snapshot can land after the grace period, so

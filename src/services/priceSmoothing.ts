@@ -1,6 +1,6 @@
 /**
  * priceSmoothing — DISPLAY-ONLY interpolation for the Trade chart's
- * live candle (NIrob, 2026-12-20: "user panel er market er candle
+ * live candle (the owner, 2026-12-20: "user panel er market er candle
  * move gula smoothly kore dew, jeno candle atkiye atkiye na dekhay,
  * Quotex er moto smoothly move dekhay").
  *
@@ -17,7 +17,7 @@
  * larger than the snap threshold in one tick) snaps instantly so
  * gaps still look like gaps.
  *
- * CONTINUOUS MOTION (NIrob, 2026-12-21: "user panel er candle all
+ * CONTINUOUS MOTION (the owner, 2026-12-21: "user panel er candle all
  * time running thake" — on entering, the candle stayed stopped for
  * a while, then ran for a while). The old glide ran from the
  * previous tick to the newest tick over exactly one tick interval
@@ -79,7 +79,7 @@ export function nextTickDelayMs(nowMs: number): number {
  * the next candle's first price pulled the displayed close off
  * the exact close — on an equal-amount close it visibly missed
  * the refund entry line, landing slightly above/below it at the
- * closing moment (NIrob, 2026-12-26 late).
+ * closing moment (the owner, 2026-12-26 late).
  */
 export function glideTargetInstantMs(
   secondStartMs: number,

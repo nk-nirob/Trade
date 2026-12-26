@@ -1,5 +1,5 @@
 /**
- * UID + affiliate pure rules — CRYPTONIXX (2026-12-26, NIrob's spec).
+ * UID + affiliate pure rules — CRYPTONIXX (2026-12-26, the owner's spec).
  *
  * 8-character UID: every account shows a short public UID (also its
  * referral code). It is derived DETERMINISTICALLY from the Firebase
@@ -16,7 +16,7 @@
  * `publicUid` and falls back to the deterministic derivation (e.g.
  * before the updated rules are published).
  *
- * Affiliate rates (NIrob: referred deposits $10–100 → 2% of turnover,
+ * Affiliate rates (the owner: referred deposits $10–100 → 2% of turnover,
  * $200–500 → 5%). Gaps filled sensibly and disclosed in the UI:
  *   total approved deposits < $10        → 0%
  *   $10 ≤ total deposits < $200          → 2%  (covers $101–199)
@@ -94,7 +94,7 @@ export function publicUidCandidates(firebaseUid: string, count = 12): string[] {
 }
 
 /**
- * UID stability (NIrob, 2026-12-26: "user panel er UID jeno kokhno
+ * UID stability (the owner, 2026-12-26: "user panel er UID jeno kokhno
  * change na hoy" — the UID must NEVER change):
  *  - Assigned once: claimed in uidRegistry at profile creation (or
  *    backfilled once when missing) and stored on the profile.

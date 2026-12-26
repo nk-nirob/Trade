@@ -1,7 +1,7 @@
 /**
  * uploadedChart — Admin-uploaded OHLC chart series (2026-12-26).
  *
- * NIrob asked for an Admin Panel system to upload a chart so the
+ * the owner asked for an Admin Panel system to upload a chart so the
  * market's candles become like that same chart — specifically a
  * chart PICTURE picked from phone/desktop files. The picture is
  * analysed client-side into OHLC rows (chartImageExtract.ts,

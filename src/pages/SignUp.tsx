@@ -100,7 +100,7 @@ export default function SignUp({
             id="signup-name"
             type="text"
             autoComplete="name"
-            placeholder="e.g. NIrob"
+            placeholder="Your full name"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             disabled={loading}

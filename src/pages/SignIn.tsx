@@ -3,7 +3,7 @@
  *
  * Real Firebase Authentication (email + password). Two variants:
  * - user (cryptonixx.vercel.app): "Welcome back", Create an
- *   account link, Forgot password (NIrob, 2026-12-27).
+ *   account link, Forgot password (the owner, 2026-12-27).
  * - admin (cryptonixx-admin.vercel.app ONLY): clean Admin Panel
  *   login — no user-site UI, no sign-up, no back-to-home. Admin
  *   access exists only on the admin URL; the user website ships

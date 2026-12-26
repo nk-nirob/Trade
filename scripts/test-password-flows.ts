@@ -1,5 +1,5 @@
 /**
- * Admin-only URL + login/password flows (NIrob, 2026-12-27):
+ * Admin-only URL + login/password flows (the owner, 2026-12-27):
  * - Admin access ONLY on cryptonixx-admin.vercel.app: clean admin
  *   login page (email + password, no user UI, no sign-up), panel
  *   after admin login, non-admin denied.

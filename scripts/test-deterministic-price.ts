@@ -203,7 +203,7 @@ const BASE_EURUSD = 1.085
 }
 
 // ---------------------------------------------------------------- trend runs
-// NIrob (2026-12-26): "aksathe 4/5 bar same candle hote parbe
+// the owner (2026-12-26): "aksathe 4/5 bar same candle hote parbe
 // highest, r onekkhon por por aksathe same candle hobe tao beshi
 // na 12 ta highest" + market up but candles must not staircase:
 // mixed pullback candles, varied body sizes, trend preserved.
@@ -248,7 +248,7 @@ const BASE_EURUSD = 1.085
 }
 
 // ---------------------------------------------------------------- small wicks
-// NIrob (2026-12-26): "sob candle a ato wick dicho kn, bollam na
+// the owner (2026-12-26): "sob candle a ato wick dicho kn, bollam na
 // wick candle kom hobe" — wicks must be small/short on every
 // timeframe. Before: 1m wick averaged ~47% of range, median
 // wick/body ~0.89. Now series tuning + WICK_SHRINK_FACTOR.

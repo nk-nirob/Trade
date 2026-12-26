@@ -252,7 +252,7 @@ export class DemoTradingService implements TradingService {
     if (position.payoutPercent === undefined) {
       throw new Error('Position is not a fixed-time trade.')
     }
-    // Equal UP/DOWN totals marker (NIrob, 2026-12-26 evening): the
+    // Equal UP/DOWN totals marker (the owner, 2026-12-26 evening): the
     // candle closes at the refund side's entry price level, that
     // side gets its stake back (REFUND, P&L $0) and the other
     // side loses — exactly, for every trade expiring at that

@@ -1,5 +1,5 @@
 /**
- * SignalsPanel — free auto signals (NIrob, 2026-12-26): a live bot
+ * SignalsPanel — free auto signals (the owner, 2026-12-26): a live bot
  * signal feed where a NEW signal appears every 1 second, one after
  * another continuously. Consecutive signals rotate markets (next
  * signal = different market); each signal's trade duration /

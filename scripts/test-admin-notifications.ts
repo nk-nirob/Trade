@@ -99,7 +99,7 @@ const manifest = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8'))
 assert(manifest.name === 'CRYPTONIXX' && manifest.display === 'standalone', 'manifest: CRYPTONIXX standalone app')
 assert(manifest.icons.some((i: { sizes: string }) => i.sizes === '192x192'), 'manifest has 192 icon')
 assert(manifest.icons.some((i: { sizes: string }) => i.sizes === '512x512'), 'manifest has 512 icon')
-// Admin is its own separate deployment/app (NIrob, 2026-12-27):
+// Admin is its own separate deployment/app (the owner, 2026-12-27):
 // no admin route in the user website at all.
 const adminManifest = JSON.parse(readFileSync('public/manifest-admin.webmanifest', 'utf8'))
 assert(adminManifest.name === 'CRYPTONIXX Admin' && adminManifest.start_url === '/' && adminManifest.id === '/', 'admin manifest: CRYPTONIXX Admin separate app')
@@ -113,7 +113,7 @@ assert(admin.includes('Install the CRYPTONIXX Admin app for notifications'), 'in
 assert(admin.includes('Add to Home Screen'), 'iOS install guidance present')
 assert(admin.includes('isInstalledAppDisplay'), 'installed-app detection present')
 
-// One-tap confirm/drift/gap (NIrob: one press confirms, no 2/3 clicks).
+// One-tap confirm/drift/gap (the owner: one press confirms, no 2/3 clicks).
 const candle = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
 assert(!candle.includes('disabled={submitting'), 'GAP buttons never disabled while writing')
 assert(!/disabled=\{[^}]*busy/.test(candle.split('Confirm UP')[0].split('Drift UP')[1] ?? ''),
@@ -123,7 +123,7 @@ assert(candle.includes('active:scale-95'), 'buttons give instant tactile feedbac
 assert(candle.includes('Confirmed ${candleDirection}'), 'confirm gives instant feedback on tap')
 assert(!candle.includes('window.confirm'), 'no confirmation dialog on candle buttons')
 
-// User-panel install (NIrob 2026-12-26): banner shows every
+// User-panel install (the owner 2026-12-26): banner shows every
 // login/entry on the web until installed; dismiss is session-only;
 // top-bar Install icon beside the bell shows on web generally and
 // never inside the installed app.

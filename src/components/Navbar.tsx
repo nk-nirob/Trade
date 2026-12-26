@@ -89,7 +89,7 @@ export default function Navbar({
 
         <div className="hidden shrink-0 items-center gap-3 md:flex">
           {user ? (
-            /* Account menu — Logout lives under Account (NIrob,
+            /* Account menu — Logout lives under Account (the owner,
                2026-12-26), not as a standalone button. */
             <div className="relative">
               <button
@@ -233,7 +233,7 @@ export default function Navbar({
               </button>
             )}
             {user ? (
-              /* Logout under the Account option (NIrob, 2026-12-26). */
+              /* Logout under the Account option (the owner, 2026-12-26). */
               <div className="mt-2 rounded-lg border border-white/10 px-3 py-2">
                 <p className="flex items-center gap-2 pt-1 text-xs font-bold tracking-wide text-slate-400 uppercase">
                   <User className="h-3.5 w-3.5" /> Account

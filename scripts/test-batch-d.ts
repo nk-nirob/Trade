@@ -1,5 +1,5 @@
 /**
- * Tests for batch D (NIrob, 2026-12-26), items 8/12/13/14/15:
+ * Tests for batch D (the owner, 2026-12-26), items 8/12/13/14/15:
  *   npm run test:batch-d
  *
  * 8  trade amount/time pill at the SIDE of the candle, not middle
@@ -53,9 +53,9 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
 // 12: saved method validation/normalize + Success label + 48h text.
 {
   const saved = validateSavedWithdrawMethod({
-    methodId: 'bkash', methodName: 'bKash', currency: 'BDT', account: '01712345678',
+    methodId: 'bkash', methodName: 'bKash', currency: 'BDT', account: '01300000001',
   })
-  assert(saved.account === '01712345678', 'saved bKash method validates')
+  assert(saved.account === '01300000001', 'saved bKash method validates')
   assert(normalizeSavedWithdrawMethod(saved)?.methodId === 'bkash', 'saved method round-trips')
   assert(normalizeSavedWithdrawMethod({ methodId: 'bkash' }) === null, 'partial saved doc rejected')
   assert(normalizeSavedWithdrawMethod(null) === null, 'no saved method = null')

@@ -1,5 +1,5 @@
 /**
- * Saved withdrawal payment method (NIrob, 2026-12-26): the user saves
+ * Saved withdrawal payment method (the owner, 2026-12-26): the user saves
  * their withdrawal method + receiving account once and the next
  * withdrawal reuses it — no re-entering. Stored per user at
  * `users/{uid}/settings/withdrawMethod`; firestore.rules allow only

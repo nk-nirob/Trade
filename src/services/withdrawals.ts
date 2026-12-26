@@ -1,12 +1,12 @@
 /**
- * Manual withdrawal system — CRYPTONIXX (NIrob, 2026-12-21).
+ * Manual withdrawal system — CRYPTONIXX (the owner, 2026-12-21).
  *
  * The user requests a withdrawal from their Live balance to their
  * own bKash/Nagad number or Binance (TRC20) address, choosing from
  * the same admin-managed payment methods used for deposits
  * (`settings/payments`; enabled methods are offered — the admin's
  * own account number is irrelevant here, the user enters THEIR
- * receiving account). NIrob pays out manually and accepts/rejects
+ * receiving account). the owner pays out manually and accepts/rejects
  * in Admin Panel → Withdraw Request.
  *
  * Balance handling: nothing is deducted at request time. Pending

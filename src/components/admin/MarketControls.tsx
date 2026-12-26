@@ -91,11 +91,11 @@ export default function MarketControls({
   showAdd = false,
 }: {
   /** 'markets' = market list only; 'auto' = Auto Mode settings only.
-   *  NIrob asked for each Admin option to have its own name/view, so
+   *  the owner asked for each Admin option to have its own name/view, so
    *  Markets and Auto Mode are separate sidebar options sharing this
    *  component's load/save logic (same settings document). */
   view?: 'markets' | 'auto'
-  /** Add-market form shows ONLY in Add & Manage (NIrob: other options
+  /** Add-market form shows ONLY in Add & Manage (the owner: other options
    *  must not carry add options — it looks bad). Elsewhere this is
    *  list/edit/enable/delete only. */
   showAdd?: boolean
@@ -133,7 +133,7 @@ export default function MarketControls({
     [settings],
   )
 
-  // Market % updates live (NIrob, 2026-12-26: "market % jeno update
+  // Market % updates live (the owner, 2026-12-26: "market % jeno update
   // hoy admin panel er auto mode a"): tick every second with the
   // server-synced clock and the same effectivePayoutPercent the user
   // panel uses, so Admin Auto Mode / Markets always show the exact

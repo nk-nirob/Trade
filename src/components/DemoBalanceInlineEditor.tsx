@@ -1,7 +1,7 @@
 /**
  * DemoBalanceInlineEditor — inline demo-balance editor (2026-12-13).
  *
- * Matches NIrob's reference: a pencil on the Demo Account row opens
+ * Matches the owner's reference: a pencil on the Demo Account row opens
  * this editor directly below that row — a "New value" floating-label
  * input prefilled with the current demo balance, and below it a
  * full-width BLUE "Confirm" button with a right-arrow icon.

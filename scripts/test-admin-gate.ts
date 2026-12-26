@@ -4,7 +4,7 @@
  *
  *   npm run test:admin-gate
  *
- * Regression test for NIrob's 2026-12-20 report: opening /nkadmin as
+ * Regression test for the owner's 2026-12-20 report: opening /nkadmin as
  * a genuine admin showed "Access denied" and only opened after many
  * reloads. The gate must deny ONLY on a definitive answer (server
  * profile role 'user', or a definitive guest session); auth still
@@ -177,7 +177,7 @@ function run(events: AdminGateEvent[]): AdminGateView {
   assert(view.state === 'admin', 'live role grant flips denied to admin')
 }
 
-// Round 2 failing sequences (NIrob still needed 2–3 reloads): every
+// Round 2 failing sequences (the owner still needed 2–3 reloads): every
 // one must reach admin with no denied and no reload.
 // (a) Cold tab, stale cached 'user', server snapshot slower than the
 //     old 8s grace: cache -> timeout -> timeout -> server admin.

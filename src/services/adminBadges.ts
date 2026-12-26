@@ -1,6 +1,6 @@
 /**
  * adminBadges — red-dot notification state for the Admin Panel
- * (2026-12-26, NIrob: deposit request / withdraw request /
+ * (2026-12-26, the owner: deposit request / withdraw request /
  * support message ele red dot uthbe, seen korle chole jabe).
  *
  * A section shows a red dot when its newest unseen item

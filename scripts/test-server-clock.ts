@@ -5,7 +5,7 @@
  *   TZ=Pacific/Kiritimati npm run test:server-clock   (UTC+14 device)
  *   TZ=America/New_York npm run test:server-clock     (UTC-5 device)
  *
- * NIrob's requirement: phone, tablet or desktop — every device shows
+ * the owner's requirement: phone, tablet or desktop — every device shows
  * the SAME candle and the SAME closing timeframe, with candle
  * closing time on UTC+6 (Asia/Dhaka). Two things can break that:
  * device timezone (bucket math is already Dhaka-canonical) and
@@ -202,7 +202,7 @@ for (const tf of CHART_TIMEFRAMES) {
   )
 }
 
-// Uncorrected skew really would diverge (the bug NIrob saw): a phone
+// Uncorrected skew really would diverge (the bug the owner saw): a phone
 // 5 minutes fast sits in a different 1m bucket than the desktop.
 assert(
   localBucketStartMs(TRUE_NOW_MS + 300_000, 60) !==

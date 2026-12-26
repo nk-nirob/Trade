@@ -1,5 +1,5 @@
 /**
- * Cross-device account sync helpers (NIrob, 2026-12-26): the same
+ * Cross-device account sync helpers (the owner, 2026-12-26): the same
  * account opened on PC and phone (or 4-5 devices) must show the
  * SAME balance everywhere. The old whole-document fire-and-forget
  * write let a stale device overwrite a newer balance/trades.

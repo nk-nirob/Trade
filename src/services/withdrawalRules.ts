@@ -2,7 +2,7 @@
  * Pure withdrawal validation + transaction-list logic (no Firebase),
  * shared by the withdrawal service, the user modals and the tests.
  *
- * Balance handling (chosen design, NIrob 2026-12-21): a withdrawal
+ * Balance handling (chosen design, the owner 2026-12-21): a withdrawal
  * request does NOT deduct at request time — the exact requested
  * amount is deducted from the Live balance only when an admin
  * accepts it. Pending requests RESERVE their amount: a new request
@@ -166,7 +166,7 @@ interface WithdrawLike {
 /**
  * Merge the user's deposit and withdrawal requests into one
  * newest-first Transactions timeline. Rejected requests stay in the
- * list with their Rejected status (NIrob: a reject must show in the
+ * list with their Rejected status (the owner: a reject must show in the
  * user panel transaction option).
  */
 export function mergeTransactions(
@@ -197,7 +197,7 @@ export function mergeTransactions(
 }
 
 /* ------------------------------------------------------------------ */
-/* Saved withdrawal payment method (NIrob, 2026-12-26)                 */
+/* Saved withdrawal payment method (the owner, 2026-12-26)                 */
 /* The user can save their withdrawal method + receiving account so   */
 /* the next withdrawal reuses it without re-entering. Stored per     */
 /* user at users/{uid}/settings/withdrawMethod (owner-only rules).   */

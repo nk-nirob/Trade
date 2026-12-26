@@ -189,7 +189,7 @@ export class DemoPriceProvider implements PriceProvider {
     set.add(onTick)
     // Immediate first tick: on entering the user panel the candle
     // must run from the first moment, never sit stopped waiting
-    // for the first interval (NIrob, 2026-12-21).
+    // for the first interval (the owner, 2026-12-21).
     this.emitTick(symbol)
     if (!this.timers.has(symbol)) {
       // Ticks aligned to the wall-clock second boundary (not an

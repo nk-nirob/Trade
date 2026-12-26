@@ -1,5 +1,5 @@
 /**
- * Repeated same-candle trade alerts (NIrob, 2026-12-26): when
+ * Repeated same-candle trade alerts (the owner, 2026-12-26): when
  * 1-4 users keep trading the same candle repeatedly in the user
  * panel, the Admin Panel gets a notification (red dot + alert
  * list entry) that keeps updating as it repeats.

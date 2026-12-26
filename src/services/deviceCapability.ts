@@ -1,6 +1,6 @@
 /**
  * deviceCapability — cheap, synchronous hints for low-end phones
- * (NIrob, 2026-12-21: "amar app ba website low device a o jeno
+ * (the owner, 2026-12-21: "amar app ba website low device a o jeno
  * support kore" — the app/website must support low-end devices too).
  *
  * The Trade page uses this to decide how much work to do up front:

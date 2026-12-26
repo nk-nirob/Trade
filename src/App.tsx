@@ -12,7 +12,7 @@ import type { OtcPair } from './types'
 export type Page = AppPage
 
 /**
- * Build-mode split (NIrob, 2026-12-27): the user website
+ * Build-mode split (the owner, 2026-12-27): the user website
  * (VITE_APP_MODE=user, default) ships NO Admin Panel at all —
  * /nkadmin is not a route and the Admin chunk is not in the
  * bundle. The Admin Panel is a separate deployment
@@ -24,7 +24,7 @@ const IS_ADMIN_MODE = import.meta.env.VITE_APP_MODE === 'admin'
 const APP_MODE = parseAppMode(import.meta.env.VITE_APP_MODE)
 
 /**
- * Code-split pages (NIrob, 2026-12-21 — low-end device support):
+ * Code-split pages (the owner, 2026-12-21 — low-end device support):
  * Trade (chart library + the whole trading UI), Admin, Sign In and
  * Sign Up each load as their own chunk instead of one 1.35MB bundle
  * every phone had to download and parse before anything ran. Home
@@ -33,7 +33,7 @@ const APP_MODE = parseAppMode(import.meta.env.VITE_APP_MODE)
  * so tapping Trade still opens instantly.
  */
 /**
- * The split is total (NIrob, 2026-12-27): the admin deployment
+ * The split is total (the owner, 2026-12-27): the admin deployment
  * ships no Home/Trade/Sign Up/install-banner code at all — only
  * the clean admin login page and the panel. The user deployment
  * ships no Admin code. Direct env comparisons let the bundler
@@ -116,7 +116,7 @@ function AppContent() {
   // never thrown — see src/services/presence.ts.)
   useEffect(() => {
     // Presence/device registry are for registered accounts only:
-    // local guests have no Firebase account (NIrob, 2026-12-27),
+    // local guests have no Firebase account (the owner, 2026-12-27),
     // so writing presence for them would only fail.
     if (!user || user.isAnonymous) return
     // Loaded lazily so presence/scheduler code stays out of the

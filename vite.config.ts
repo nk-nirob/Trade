@@ -3,7 +3,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 
 /**
- * Build-mode split (NIrob, 2026-12-27): VITE_APP_MODE=admin builds
+ * Build-mode split (the owner, 2026-12-27): VITE_APP_MODE=admin builds
  * the separate Admin deployment (panel at "/", CRYPTONIXX Admin
  * app, noindex). Default/user builds are the user website with no
  * Admin Panel route or chunk at all.

@@ -1,7 +1,7 @@
 /**
  * indicatorSettings — admin-managed chart indicator list (2026-12-13).
  *
- * The list lives in Firestore at `settings/indicators` so NIrob can
+ * The list lives in Firestore at `settings/indicators` so the owner can
  * add / enable / disable / remove indicators from the Admin Panel and
  * every user sees the change. The Trade chart subscribes to it and
  * falls back to `DEFAULT_INDICATORS` (see `indicators.ts`) when no

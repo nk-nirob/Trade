@@ -1,6 +1,6 @@
 /**
  * DuplicateEmailAlerts — Admin Dashboard alert list for blocked
- * duplicate-email sign-up attempts (NIrob, 2026-12-26): same email
+ * duplicate-email sign-up attempts (the owner, 2026-12-26): same email
  * trying to create an account a second time is caught here with a
  * red-dot notification on Dashboard. Only renders when attempts
  * exist, so the Dashboard stays clean otherwise.

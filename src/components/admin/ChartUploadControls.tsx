@@ -2,7 +2,7 @@
  * ChartUploadControls — Admin "Chart Upload" section + the same
  * upload panel inside Add & Manage (2026-12-26).
  *
- * NIrob: "side a akta option thakbe jeita te chap dile phone ba
+ * the owner: "side a akta option thakbe jeita te chap dile phone ba
  * desktop sobgular file open hobe r jei pic select korbo oi pic a
  * jeirokom candle dekhabe oirokom candle hobe" — an upload option
  * at the side; pressing it opens the files on phone or desktop,
@@ -154,7 +154,7 @@ export default function ChartUploadControls({
   showAdd: _showAdd = false,
 }: {
   /**
-   * Kept for the Add & Manage call site. Since 2026-12-26 NIrob
+   * Kept for the Add & Manage call site. Since 2026-12-26 the owner
    * wants the upload option directly in the Chart Upload view, so
    * the side upload panel shows in both places.
    */

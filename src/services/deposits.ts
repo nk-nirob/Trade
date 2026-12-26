@@ -1,7 +1,7 @@
 /**
  * Manual deposit system — CRYPTONIXX.
  *
- * NIrob verifies every payment himself and approves or rejects the
+ * the owner verifies every payment himself and approves or rejects the
  * request in the Admin Panel. There is no payment gateway and no
  * blockchain verification in this code: the user sends money to the
  * admin-configured number/address, submits the payment proof, and an

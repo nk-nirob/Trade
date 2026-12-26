@@ -1,8 +1,8 @@
 /**
- * SiteLogo — CRYPTONIXX brand logo (NIrob, 2026-12-27).
+ * SiteLogo — CRYPTONIXX brand logo (the owner, 2026-12-27).
  *
  * HARDCODED: the bundled CRYPTONIXX logo (`public/cryptonixx-logo.png`,
- * from NIrob's Brand logo.png) is the only logo. It cannot be changed
+ * from the owner's Brand logo.png) is the only logo. It cannot be changed
  * from the Admin Panel — the old Branding logo-URL override was removed.
  */
 export const BRAND_LOGO_URL = '/cryptonixx-logo.png'

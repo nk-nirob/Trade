@@ -162,7 +162,7 @@ export function secondsToCandleCloseMs(nowMs: number, timeframeSeconds: number):
 
 /**
  * Cutoff before a candle close for local-time expiry. Long candles use
- * NIrob's literal 30-second cutoff; candles shorter than 1m use half
+ * the owner's literal 30-second cutoff; candles shorter than 1m use half
  * their duration, so a 30s candle has a 15s cutoff and a 5s candle a
  * 2.5s cutoff.
  */

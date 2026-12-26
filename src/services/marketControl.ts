@@ -128,7 +128,7 @@ export const DEFAULT_AUTO_GAP_PCT = 0.2
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's payout rule (2026-12-26): payout % — manual/customize AND
+ * the owner's payout rule (2026-12-26): payout % — manual/customize AND
  * auto mode — always stays within 30%-95%. Every entry point clamps:
  * admin forms, settings parsing (normalize), validation, merged
  * built-ins/customs and the settlement snapshot at placement.
@@ -449,7 +449,7 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's drift rule (2026-12-20): pressing Drift UP / DOWN must NOT
+ * the owner's drift rule (2026-12-20): pressing Drift UP / DOWN must NOT
  * jump the candle at once. One press starts an even SLOWER drift in
  * that direction — a little up, a little down from the natural
  * deterministic series, but net movement keeps going the selected
@@ -486,7 +486,7 @@ export const DRIFT_RATE_WINDOW_MS = 10_000
 /** Fixed slow drift rate: 0.1% per 10 seconds (0.01%/second). */
 export const DRIFT_RATE_PCT_PER_10S = 0.1
 /**
- * Candle-height limit (NIrob, 2026-12-26, reference screenshot):
+ * Candle-height limit (the owner, 2026-12-26, reference screenshot):
  * a candle's pushed height will be "this big like the 1st pic" —
  * in Auto Mode too, and in Admin candle control too; trying to
  * make it bigger must not work. The reference candle is roughly
@@ -689,7 +689,7 @@ export function hasAppliedEvents(events: readonly MarketEvent[]): boolean {
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's Auto Mode refinements (2026-12-26):
+ * the owner's Auto Mode refinements (2026-12-26):
  * - No last-instant deciding GAP. From 19 seconds before the close
  *   (or the whole candle on timeframes shorter than 19s) the candle
  *   moves SLOWLY / NORMALLY toward the minority side, completing by
@@ -705,7 +705,7 @@ export function hasAppliedEvents(events: readonly MarketEvent[]): boolean {
  *   pre/post jump extremes are folded in for auto events. A manual
  *   GAP tap can still gap instantly.
  * - Exactly equal UP/DOWN live totals (both > $0, equal to the cent):
- *   not everyone loses. NIrob clarified (2026-12-26 evening): the
+ *   not everyone loses. the owner clarified (2026-12-26 evening): the
  *   candle closes AT one side's entry price level — where that
  *   side's trade was opened — so that side is REFUNDED (stake back,
  *   P&L $0, outcome REFUND) and the other side loses. The ramp
@@ -714,7 +714,7 @@ export function hasAppliedEvents(events: readonly MarketEvent[]): boolean {
  *   reads the same way guarantees the outcomes when entries differ
  *   or the 1% height cap keeps the close short of the level. This
  *   applies whenever Auto is enabled for the market (no threshold
- *   for the equal case — NIrob set none).
+ *   for the equal case — the owner set none).
  *
  * Event ids (source 'auto', existing fields only, no rules change):
  *   auto-ramp-{timeframeSeconds}-{candleCloseMs}-{index}
@@ -749,7 +749,7 @@ export function isAutoRampWindow(
 }
 
 /**
- * Post-close grace for the Auto sweep (NIrob's $1 UP + $1 DOWN test,
+ * Post-close grace for the Auto sweep (the owner's $1 UP + $1 DOWN test,
  * 2026-12-26): a trade placed in the last 1-2 seconds publishes to
  * liveTrades and reaches the admin client by snapshot — that can
  * land just AFTER the candle close. Settlement waits 3s, so the
@@ -806,7 +806,7 @@ export function isAutoRampEvent(e: MarketEvent): boolean {
  * Exact float64 <-> 16 hex chars, so the refund entry level can
  * ride inside the marker event id with ZERO rounding (Firestore
  * rules allow no extra event fields, and magnitudePct is capped
- * at 15 — an entry price like 122.52 cannot ride there). NIrob
+ * at 15 — an entry price like 122.52 cannot ride there). the owner
  * (2026-12-26 late): the equal close must land EXACTLY on the
  * refund side's entry line, not slightly above/below/between the
  * two trades — the pin below needs the level bit-exact.
@@ -1107,7 +1107,7 @@ export function equalRefundDirectionForClose(
 }
 
 /**
- * Equal-close PIN (NIrob, 2026-12-26 late: "closing happens
+ * Equal-close PIN (the owner, 2026-12-26 late: "closing happens
  * slightly above or below or between the 2 trades — closing does
  * not happen on any one side's trade"). The correction-segment
  * ramp alone could miss the entry line: the 0.01% minimum event
@@ -1223,10 +1223,10 @@ export function equalPinProgressAt(pin: EqualClosePin, atMs: number): number {
 /**
  * Same-instant instant-event groups with each group's net factor
  * clamped to the 1% candle-height limit. This is the engine
- * guarantee behind "you remove it" (NIrob, 2026-12-26): an old
+ * guarantee behind "you remove it" (the owner, 2026-12-26): an old
  * oversized GAP / chained push already in Firestore renders
  * within the limit on every device immediately — no removal
- * option, no tap from NIrob. Later separate pushes are their own
+ * option, no tap from the owner. Later separate pushes are their own
  * groups (the Admin Panel blocks pushing one candle past the
  * limit; see candleHeightLimitState).
  */
@@ -1308,7 +1308,7 @@ export function computeEventMultiplier(
  * close so an in-flight confirm ramp counts in full), and whether
  * pushing further in `direction` would cross the 1% candle-height
  * limit. The Admin Panel shows "Candle height limit crossed" and
- * blocks the push when this is true (NIrob, 2026-12-26).
+ * blocks the push when this is true (the owner, 2026-12-26).
  */
 export function candleHeightLimitState(
   events: readonly MarketEvent[],
@@ -1458,7 +1458,7 @@ export function settlementPriceAtExpiryMs(
 }
 
 /**
- * Shrink the base-series wick in a candle range (NIrob: wicks small
+ * Shrink the base-series wick in a candle range (the owner: wicks small
  * on every candle — see deterministicPrice.WICK_SHRINK_FACTOR).
  * Applied BEFORE includeEventExtremes, so Admin gap/confirm/drift
  * extremes still fold back in full; uploaded-chart candles are
@@ -1495,7 +1495,7 @@ function includeEventExtremes(
     const e = events[i]
     if (!isAppliedEvent(e)) continue
     // Auto ramp / equal-marker events never jump: folding pre/post
-    // extremes for them would inflate the wick (NIrob: auto candles
+    // extremes for them would inflate the wick (the owner: auto candles
     // keep very small wicks). Their path extremes are sampled at the
     // segment end below, exactly where the smooth ramp arrived.
     if (isAutoRampEvent(e) || isAutoEqualEvent(e)) continue
@@ -1901,7 +1901,7 @@ export interface AutoModeDecision {
 }
 
 /**
- * NIrob's Auto Mode rule: when the LARGER side's live total exceeds
+ * the owner's Auto Mode rule: when the LARGER side's live total exceeds
  * the admin's threshold, the side with MORE dollars loses and the
  * side with FEWER dollars wins — so the gap goes AGAINST the
  * majority (UP majority -> move DOWN, DOWN majority -> move UP).
@@ -1909,7 +1909,7 @@ export interface AutoModeDecision {
  * in decideAutoForClose. A larger side at/below the threshold
  * decides nothing: the candle closes naturally.
  *
- * One-sided book (NIrob, 2026-12-26): trades on only ONE side and
+ * One-sided book (the owner, 2026-12-26): trades on only ONE side and
  * exactly $0 on the other — the candle goes toward the $0 side and
  * every traded-side trade loses, REGARDLESS of the threshold (like
  * the equal-$ case). Auto toggle OFF still means no decision; that
@@ -1938,7 +1938,7 @@ export function decideAutoMode(
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's free-signal rule: an auto signal for every market and
+ * the owner's free-signal rule: an auto signal for every market and
  * timeframe whose direction is the side that PROFITS under Auto
  * Mode — the minority-dollar side, because the majority side loses.
  * Live totals are admin-read only, so an admin client publishes
@@ -2028,7 +2028,7 @@ export interface SignalEntry {
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's running-candle rule: pick a market + candle time, tap
+ * the owner's running-candle rule: pick a market + candle time, tap
  * UP candle / DOWN candle, and the CURRENTLY RUNNING candle of that
  * timeframe becomes green (price above its open) or red (price below
  * its open) immediately — and must still be that colour when it
@@ -2099,7 +2099,7 @@ export function runningCandleBucket(
 
 /**
  * Automatic Confirm margin: Confirm UP/DOWN lands price this far
- * beyond the candle open. NIrob removed the margin % setting
+ * beyond the candle open. the owner removed the margin % setting
  * (2026-12-20) — sizing is automatic. Since 2026-12-26 the total
  * Confirm move is capped at MAX_ADMIN_CANDLE_MOVE_PCT (1%) so the
  * candle never becomes giant; in normal conditions (price near the
@@ -2211,7 +2211,7 @@ function sizeCandleMove(
       ? Math.max(marginTargetPrice, visibleTargetPrice)
       : Math.min(marginTargetPrice, visibleTargetPrice)
     : marginTargetPrice
-  // Candle-height limit (NIrob, 2026-12-26): one Admin action
+  // Candle-height limit (the owner, 2026-12-26): one Admin action
   // moves price at most MAX_ADMIN_CANDLE_MOVE_PCT (1%), even via
   // chained events — never a giant candle. If price sits extremely
   // far from the open, the cap wins and the colour may not flip;
@@ -2305,7 +2305,7 @@ export function buildCandleDirectiveEventId(
 }
 
 /**
- * Deterministic id for a SLOW confirm directive (NIrob, 2026-12-20):
+ * Deterministic id for a SLOW confirm directive (the owner, 2026-12-20):
  * Confirm UP/DOWN no longer jumps the price at once — whichever he
  * presses, the price moves SLOWLY that way and still closes that
  * colour. Same fields as the legacy directive id with a `ramp-`
@@ -2423,7 +2423,7 @@ export function latestCandleDirectives(
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's confirm rule (2026-12-20): "jeita te chap dibo oidik a
+ * the owner's confirm rule (2026-12-20): "jeita te chap dibo oidik a
  * ashte ashte move korte thakbe" — whichever Confirm UP / DOWN he
  * presses, the price moves SLOWLY in that direction (no instant
  * jump) and the candle still closes that colour, however far price
@@ -2629,7 +2629,7 @@ export function confirmRampFactorAt(
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's rule (2026-12-20): "At whichever timeframe I give UP or
+ * the owner's rule (2026-12-20): "At whichever timeframe I give UP or
  * DOWN, only that timeframe's candle becomes UP or DOWN; the rest
  * stay on the auto system — whichever side has more dollar trades,
  * that side loses."
@@ -2647,7 +2647,7 @@ export function confirmRampFactorAt(
  * deploy straddling a close can never double-fire. Source stays
  * 'auto' with the existing fields — no firestore.rules change.
  *
- * MANUAL WINS: if NIrob directed any timeframe's candle closing at
+ * MANUAL WINS: if the owner directed any timeframe's candle closing at
  * timestamp T (running-candle UP/DOWN tap), Auto Mode is suppressed
  * for that market at T — one price series cannot close two ways at
  * the same instant, and his tap (plus its hold correction) decides.
@@ -2790,7 +2790,7 @@ export interface AutoGapMove {
 }
 
 /**
- * Size the Auto Mode deciding gap (NIrob, 2026-12-20): not merely a
+ * Size the Auto Mode deciding gap (the owner, 2026-12-20): not merely a
  * fixed % — the gap must CROSS the majority side's entry prices so
  * the majority really loses. His example: the candle is running
  * small red, but DOWN has more trade dollars, so Auto gaps UP and
@@ -2870,7 +2870,7 @@ export interface AutoRampMove {
  * the 1% height limit, so one segment always suffices). NO 0.01%
  * minimum floor: chainEventMagnitudes floored tiny corrections
  * UP to 0.01%, overshooting the refund entry line by up to 2x the
- * needed move (NIrob: close landed slightly above/below the
+ * needed move (the owner: close landed slightly above/below the
  * entry). Firestore rules only require magnitudePct > 0.
  */
 export function exactAutoMagnitudes(factor: number): number[] {
@@ -2879,7 +2879,7 @@ export function exactAutoMagnitudes(factor: number): number[] {
 }
 
 /**
- * Size one auto-ramp correction (NIrob, 2026-12-26): the projected
+ * Size one auto-ramp correction (the owner, 2026-12-26): the projected
  * close (deterministic series + every event already written, exact
  * because the series is a pure function of time) must land beyond
  * the losing side's entry extreme by the saved gap % margin. The
@@ -2939,7 +2939,7 @@ export function sizeAutoRampMove(input: {
 }
 
 /**
- * Size the equal-totals ramp (NIrob, 2026-12-26 evening): unlike
+ * Size the equal-totals ramp (the owner, 2026-12-26 evening): unlike
  * the majority ramp, which closes BEYOND the losing extreme, the
  * equal case closes exactly AT the refund side's entry price
  * level — where its trade was opened — so that side is refunded
@@ -2976,7 +2976,7 @@ export function sizeAutoEqualRampMove(input: {
   const rawFactor = refundEntryLevel / projectedClosePrice
   // Already closing at the entry level within float noise. The old
   // 0.005% deadband left the close visibly off the entry line
-  // (NIrob, 2026-12-26 late) — corrections are now exact-magnitude
+  // (the owner, 2026-12-26 late) — corrections are now exact-magnitude
   // and the marker pin exactifies any residual, so only true
   // float noise is skipped.
   if (Math.abs(rawFactor - 1) < 1e-9) {
@@ -3064,7 +3064,7 @@ export function decideAutoForClose(input: {
   }
 
   // Equal totals (both sides > $0, equal to the cent — totals are
-  // cent-rounded): NIrob's rule (2026-12-26 evening) — the candle
+  // cent-rounded): the owner's rule (2026-12-26 evening) — the candle
   // closes AT one side's entry price level, that side is refunded
   // and the other side loses, whenever Auto is enabled (no
   // threshold for this case). Which side refunds: prefer the side
@@ -3160,7 +3160,7 @@ export function decideAutoForClose(input: {
 /* ------------------------------------------------------------------ */
 
 /**
- * NIrob's confirm workflow (2026-12-20): margin-beyond-open stays as
+ * the owner's confirm workflow (2026-12-20): margin-beyond-open stays as
  * it is, but direction is CONFIRMED in the last 20 seconds — the
  * Admin panel asks him to confirm UP or DOWN for the selected
  * market + timeframe candle; whichever he confirms, that colour
@@ -3215,7 +3215,7 @@ export function confirmedDirectionForCandle(
 }
 
 export type ConfirmFallbackState =
-  /** NIrob confirmed — that colour closes, Auto suppressed. */
+  /** the owner confirmed — that colour closes, Auto suppressed. */
   | 'manual'
   /** No confirm: Auto will decide, majority side loses. */
   | 'auto-decides'
@@ -3241,7 +3241,7 @@ export interface ConfirmFallback {
 }
 
 /**
- * What happens at this close if NIrob does not confirm — computed
+ * What happens at this close if the owner does not confirm — computed
  * with the SAME rules the scheduler's Auto Mode uses (toggle +
  * threshold + majority-loses), so the prompt never promises a
  * fallback the scheduler would not actually fire.

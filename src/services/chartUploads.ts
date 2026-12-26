@@ -7,7 +7,7 @@
  * the price engine reads synchronously; subscribers (Trade chart,
  * Admin section) re-render/rebuild when the registry changes.
  *
- * GRACEFUL DEGRADATION: until NIrob publishes the updated rules the
+ * GRACEFUL DEGRADATION: until the owner publishes the updated rules the
  * read is denied and every market simply keeps its built-in
  * deterministic series — no crash, retry in the background so
  * publishing the rules takes effect without a reload.

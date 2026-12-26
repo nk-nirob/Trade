@@ -1,5 +1,5 @@
 /**
- * Auto signal bot rotation (NIrob, 2026-12-26 refined spec):
+ * Auto signal bot rotation (the owner, 2026-12-26 refined spec):
  * ONE active signal at a time. Trade duration minimum 1 minute,
  * maximum 15 minutes — the timeframe is chosen from 1m/2m/5m/10m/15m.
  * After one market's signal expires, the next signal is for a
@@ -146,7 +146,7 @@ export function appendBotSignals(
 }
 
 /**
- * Streaming feed (NIrob, 2026-12-26: "aktar por akta signal
+ * Streaming feed (the owner, 2026-12-26: "aktar por akta signal
  * ashtei thakbe 1s por por" — signals keep coming one after
  * another, every 1 second). A NEW signal is generated every
  * second: consecutive signals always use a different market

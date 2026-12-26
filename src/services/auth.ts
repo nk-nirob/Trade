@@ -75,7 +75,7 @@ import { validatePasswordChange, validateResetEmail } from './passwordRules'
 export { friendlyAuthError }
 
 /**
- * Forgot password (NIrob, 2026-12-27): email a Firebase password
+ * Forgot password (the owner, 2026-12-27): email a Firebase password
  * reset link. Used by the user login screen and the admin login.
  * The link opens Firebase's hosted reset page; the new password
  * then works on both deployments (same Firebase project).
@@ -88,7 +88,7 @@ export async function sendPasswordReset(email: string): Promise<void> {
 }
 
 /**
- * Change the signed-in account's password (Admin Panel, NIrob
+ * Change the signed-in account's password (Admin Panel, the owner
  * 2026-12-27): Old password + New password + Confirm password.
  * The old password is verified by reauthentication first — if it
  * is wrong, Firebase rejects and nothing changes. Only then is
@@ -448,7 +448,7 @@ async function legacyEnsureAnonymousProfile(user: User): Promise<UserProfile> {
 }
 
 /**
- * Delete a leftover Firebase ANONYMOUS guest account (NIrob,
+ * Delete a leftover Firebase ANONYMOUS guest account (the owner,
  * 2026-12-27): its Firestore profile + trading state + device
  * docs first (best-effort; rules allow an anonymous owner to
  * delete only their own guest docs), then the Auth user itself.
@@ -459,7 +459,7 @@ async function legacyEnsureAnonymousProfile(user: User): Promise<UserProfile> {
 export async function deleteAnonymousGuestAccount(user: User): Promise<boolean> {
   if (!user.isAnonymous) return false
   const { auth, db } = getFirebase()
-  // Race guard (NIrob login issue, 2026-12-27): if the current
+  // Race guard (the owner login issue, 2026-12-27): if the current
   // session is no longer THIS anonymous guest — e.g. the user just
   // signed in with email while cleanup was pending — abort. The
   // old code could delete/sign-out the fresh email session here,
@@ -600,7 +600,7 @@ export async function signIn(email: string, password: string): Promise<UserProfi
     return await ensureUserProfile(cred.user)
   } catch (err) {
     // Auth succeeded; only the profile repair failed. Do not fail
-    // the login for that (NIrob, 2026-12-27).
+    // the login for that (the owner, 2026-12-27).
     console.error('[cryptonixx] profile repair after sign-in failed:', err)
     return fallbackProfile(cred.user)
   }

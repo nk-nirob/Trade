@@ -3,7 +3,7 @@
  *
  *   npm run test:affiliate
  *
- * NIrob's spec: every created account shows an 8-character UID;
+ * the owner's spec: every created account shows an 8-character UID;
  * affiliate income 2% of turnover when the referred user's total
  * deposits are $10–100, 5% at $200–500. Gaps filled + disclosed:
  * <$10 → 0%, $10–$199.99 → 2%, ≥$200 → 5% (stays 5% above $500).
@@ -159,7 +159,7 @@ assert(
   'no stored code -> nothing applied',
 )
 
-// (d) Tier boundaries (NIrob: $10–100 -> 2%, $200–500 -> 5%; gaps filled).
+// (d) Tier boundaries (the owner: $10–100 -> 2%, $200–500 -> 5%; gaps filled).
 assert(affiliateRateForDeposits(0) === 0, 'tier: $0 deposits -> 0%')
 assert(affiliateRateForDeposits(9.99) === 0, 'tier: $9.99 -> 0%')
 assert(affiliateRateForDeposits(10) === 0.02, 'tier: $10 -> 2%')

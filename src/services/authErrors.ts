@@ -1,7 +1,7 @@
 /**
  * Friendly auth error messages (pure, no Firebase imports).
  *
- * NIrob, 2026-12-27: sign-in showed only "Something went wrong.
+ * the owner, 2026-12-27: sign-in showed only "Something went wrong.
  * Try again." on the new cryptonixx.vercel.app domain, which made
  * the real cause invisible. Every known Firebase code now maps to
  * a clear, actionable message, and unknown errors include their

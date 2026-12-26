@@ -27,12 +27,12 @@
  * loses. Coincident
  * closes decide once per (market, timestamp). A manual
  * running-candle directive for a candle closing at that timestamp
- * suppresses/truncates Auto there — NIrob's tap always wins.
+ * suppresses/truncates Auto there — the owner's tap always wins.
  * Segment ids are index-based per close and written in a
  * transaction, so two admin clients cannot both fire the same
  * correction.
  *
- * MANUAL vs AUTO (NIrob, corrected 2026-12-21): Auto Mode is the
+ * MANUAL vs AUTO (the owner, corrected 2026-12-21): Auto Mode is the
  * default whether or not the Admin Panel is open. Manual control
  * applies only to the specific candle he actively controls
  * (Confirm UP/DOWN directive): Auto is suppressed for that close
@@ -44,7 +44,7 @@
  * (firestore.rules — other users must never see live trades or move
  * prices). So the auto check activates only when the signed-in user
  * is an admin (verified from their own profile); on every other
- * client it is a silent no-op. NIrob watching the Admin panel (or
+ * client it is a silent no-op. the owner watching the Admin panel (or
  * signed in anywhere) is enough. Scheduled-event claiming still runs
  * on every client as before.
  *
@@ -310,7 +310,7 @@ async function refreshAdminClient(): Promise<void> {
   const uid = clientUid()
   if (!uid) return
   // Re-check periodically so a role granted while the page is open
-  // (NIrob's bootstrap flow) activates Auto Mode / candle holds
+  // (the owner's bootstrap flow) activates Auto Mode / candle holds
   // without a reload.
   if (uid === adminCheckUid && serverNowMs() - lastAdminCheckMs < 30_000) return
   adminCheckUid = uid
@@ -424,7 +424,7 @@ async function fireAutoRampEvents(input: {
 function sweepAutoMode(): void {
   if (!isAdminClient || latestSettings === null) return
   const now = serverNowMs()
-  // NIrob's corrected rule (2026-12-21): Auto is the default even
+  // the owner's corrected rule (2026-12-21): Auto is the default even
   // while he sits in the Admin Panel / Candle Control. Only a
   // candle he actively controls (manual directive for that close,
   // checked in decideAutoForClose) is exempt — that close only.
@@ -510,7 +510,7 @@ function sweepAutoMode(): void {
       }
 
       // Equal totals close AT the refund side's entry price level
-      // (NIrob, 2026-12-26 evening); majority/one-sided closes
+      // (the owner, 2026-12-26 evening); majority/one-sided closes
       // beyond the losing side's entry extreme.
       const move =
         result.kind === 'equal' && result.refundEntryLevel !== null
@@ -630,7 +630,7 @@ async function fireCandleHoldEvent(input: {
 
 /**
  * Running-candle hold check (admin clients only, fast sweep): inside
- * the pre-close window of a candle NIrob directed UP/DOWN, if price
+ * the pre-close window of a candle the owner directed UP/DOWN, if price
  * drifted back across that candle's open (or inside the margin),
  * fire a corrective move so the candle still closes the chosen
  * colour. Needs an admin client online near the close — only admins

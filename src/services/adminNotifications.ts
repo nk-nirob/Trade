@@ -1,6 +1,6 @@
 /**
  * adminNotifications — browser notifications for Admin Panel alerts
- * (NIrob, 2026-12-26: "offline a o jeno notification ashhe online a
+ * (the owner, 2026-12-26: "offline a o jeno notification ashhe online a
  * jeno ashe, r admin panel login korar por jeno notification
  * permission chay — je allow dibe she notification pabe, nahole
  * pabe na").
@@ -314,7 +314,7 @@ export async function showAdminNotification(alert: AdminAlert): Promise<boolean>
   }
 }
 
-/** Public VAPID key for FCM web push, when NIrob configures one. */
+/** Public VAPID key for FCM web push, when the owner configures one. */
 export function configuredVapidKey(): string {
   try {
     const key = (

@@ -1,7 +1,7 @@
 /**
  * DepositRequestsControls — the Admin Panel's deposit review queue.
  *
- * Pending requests show everything NIrob needs to verify the payment
+ * Pending requests show everything the owner needs to verify the payment
  * himself (user, method snapshot, native + USD amounts, sender
  * number/TrxID or TxHash, time). Approve credits the user's Live
  * (`realBalanceUsd`) balance atomically with the status change and
