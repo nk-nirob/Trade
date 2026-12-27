@@ -47,7 +47,6 @@ import {
   clampAdminGapPct,
   mergeDerivedAutoPins,
   mergeLocalAutoPins,
-  parseAutoRampEventId,
   parseAutoEqualEventId,
   parseAutoMajorityEventId,
   parseMarketEventsCache,
@@ -208,7 +207,7 @@ function saveCachedEvents(marketId: string, events: readonly MarketEvent[]): voi
 }
 
 const derivedPinsKey = (marketId: string) =>
-  `cryptonixx:derived-auto-pins:v1:${marketId}`
+  `cryptonixx:derived-auto-pins:v2:${marketId}`
 
 /**
  * Frozen derived Auto pins persist on-device (no TTL): a closed
@@ -220,6 +219,10 @@ const derivedPinsKey = (marketId: string) =>
  */
 function loadPersistedDerivedPins(marketId: string): MarketEvent[] {
   try {
+    // v1 pins could freeze a per-device own-totals decision (15 UP
+    // admin red vs 4 DOWN user green) — purge them; v2 pins derive
+    // only from shared contributions, identical everywhere.
+    window.localStorage.removeItem(`cryptonixx:derived-auto-pins:v1:${marketId}`)
     return parseMarketEventsCache(
       window.localStorage.getItem(derivedPinsKey(marketId)),
       marketId,
@@ -323,34 +326,39 @@ function publishChannelEvents(channel: MarketEventChannel): void {
       )
     }
   }
-  // Frozen closes: once a derived pin's candle has closed, that
-  // pin IS the candle — a shared marker/ramp landing late (its
-  // target can differ by the totals it saw) must not rewrite the
-  // closed bucket's colour/size on this device. The shared events
-  // stay in snapshotEvents for the scheduler/settlement readers;
-  // only the chart publish holds the frozen pin. Before the close
-  // a landed shared marker still supersedes the derived pin.
-  const frozenCloses = new Set(
-    channel.derivedAutoEvents
-      .filter((e) => (e.candleCloseMs ?? 0) > 0 && (e.candleCloseMs ?? 0) <= nowMs)
-      .map((e) => e.candleCloseMs as number),
-  )
+  // Shared marker ALWAYS wins after the close (owner, 2026-12-27
+  // late: admin red, other user green, both frozen): a derived
+  // pin frozen on this device must never filter out or override
+  // the shared marker every other device settles/sees with. The
+  // frozen derived pin only holds the closed candle while NO
+  // valid shared pin for that close exists. Before the close a
+  // derived correction may still outrank a stale opposite shared
+  // marker until the scheduler rewrite lands.
+  const sharedValidCloses = new Set<number>()
+  for (const event of channel.snapshotEvents) {
+    const majority = parseAutoMajorityEventId(event.id)
+    if (majority?.losingDirection != null && majority.targetLevel !== null) {
+      sharedValidCloses.add(majority.candleCloseMs)
+      continue
+    }
+    const equal = parseAutoEqualEventId(event.id)
+    if (equal?.refundDirection != null && equal.refundEntryLevel !== null) {
+      sharedValidCloses.add(equal.candleCloseMs)
+    }
+  }
   const merged = [
-    ...channel.snapshotEvents.filter((event) => {
-      const autoClose =
-        parseAutoMajorityEventId(event.id)?.candleCloseMs ??
-        parseAutoEqualEventId(event.id)?.candleCloseMs ??
-        parseAutoRampEventId(event.id)?.candleCloseMs
-      return autoClose === undefined || !frozenCloses.has(autoClose)
-    }),
+    ...channel.snapshotEvents,
     ...channel.derivedAutoEvents.filter((event) => {
       const marker =
         parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
-      if (marker !== null && frozenCloses.has(marker.candleCloseMs)) return true
-      return (
-        marker === null ||
-        !sharedValidPins.has(`${marker.candleCloseMs}:${event.direction}`)
-      )
+      if (marker === null) return true
+      if (
+        marker.candleCloseMs <= nowMs &&
+        sharedValidCloses.has(marker.candleCloseMs)
+      ) {
+        return false
+      }
+      return !sharedValidPins.has(`${marker.candleCloseMs}:${event.direction}`)
     }),
   ]
   merged.sort(

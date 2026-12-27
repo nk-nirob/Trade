@@ -111,6 +111,7 @@ import {
   autoDecisionCloseMs,
   isLocalTimeTrade,
   tradeCountsForAutoClose,
+  convergentAutoDecisionTrades,
   trendSignal,
   runningCandleOpenPrice,
   sizeAutoEqualRampMove,
@@ -179,6 +180,29 @@ let autoContributionsUnsub: (() => void) | null = null
 /** Trades Auto decides from: admin liveTrades + free contributions. */
 function autoTrades(): LiveTradeDoc[] {
   return mergeAutoTrades(mergeAutoTrades(liveTradesCache, autoContributionsCache), getOwnAutoTrades())
+}
+/**
+ * Totals that may DECIDE (derived pin, local pin, shared marker
+ * write, settlement context): shared contributions only, plus
+ * admin liveTrades on an admin client for the marker write.
+ * Own trades never decide — a user seeing only their own 4 DOWN
+ * derived an UP pin while the admin's complete totals (15 UP)
+ * derived red; both froze (owner, 2026-12-27 late).
+ */
+function decisionTrades(): LiveTradeDoc[] {
+  return convergentAutoDecisionTrades({
+    sharedContributions: autoContributionsCache,
+    adminLiveTrades: liveTradesCache,
+    isAdminClient,
+  })
+}
+/** Visible derived pin source: shared contributions ONLY, for
+ * admin and user alike, so every device derives the same pin. */
+function derivedPinTrades(): LiveTradeDoc[] {
+  return convergentAutoDecisionTrades({
+    sharedContributions: autoContributionsCache,
+    isAdminClient: false,
+  })
 }
 let liveTradesUnsub: (() => void) | null = null
 let latestSettings: MarketSettings | null = null
@@ -509,7 +533,7 @@ function sweepAutoMode(): void {
   // sitting in Candle Control, sweep missed). Auto is ON by
   // default, so no settings = no explicit OFF markets yet.
   setAutoSettlementContext(
-    autoTrades(),
+    decisionTrades(),
     latestSettings === null
       ? []
       : latestMarkets
@@ -535,7 +559,7 @@ function sweepAutoMode(): void {
   }
   // Local-time trades only (owner, 2026-12-27 late): duration
   // trades never decide and their mot dollar never shows.
-  for (const trade of autoTrades()) {
+  for (const trade of decisionTrades()) {
     if (!isLocalTimeTrade(trade)) continue
     const decisionCloseMs = autoDecisionCloseMs(trade)
     if (
@@ -557,30 +581,25 @@ function sweepAutoMode(): void {
     const stabilizedPins = stabilizeLocalAutoPins(
       lockedLocalPins.get(marketId) ?? [],
       localAutoPinEvents({
-        trades: autoTrades(), events, market, marketId, setting, nowMs: now,
+        trades: derivedPinTrades(), events, market, marketId, setting, nowMs: now,
       }),
       now,
     )
     lockedLocalPins.set(marketId, stabilizedPins)
     setLocalAutoEvents(marketId, stabilizedPins)
-    // Visible minority height candle: derived from the shared
-    // contributions snapshot so phone/desktop/tablet derive the
-    // identical pin. Own open LIVE trades + admin liveTrades are
-    // merged in as a fallback for the seconds before a
-    // contribution lands (or while its write is denied): without
-    // them the trader's own chart showed a small candle and no
-    // height candle at all (owner, 2026-12-27 late). Deduped by
-    // trade id, so a landed contribution never double-counts;
-    // other devices converge on the same pin via the shared
-    // contribution / marker.
+    // Visible minority height candle: derived ONLY from the
+    // shared contributions snapshot — admin and user alike — so
+    // phone/desktop/tablet derive the identical pin. The former
+    // own/admin fallback made opposite candles per device (15 UP
+    // admin red vs 4 DOWN user green, owner 2026-12-27 late):
+    // a contribution that has not landed yet simply means the
+    // pin forms when it lands, for everyone at once; the admin
+    // marker write (complete liveTrades) converges charts too.
     setDerivedAutoEvents(
       marketId,
       setting.enabled
         ? localAutoPinEvents({
-            trades: mergeAutoTrades(
-              mergeAutoTrades(autoContributionsCache, liveTradesCache),
-              getOwnAutoTrades(),
-            ),
+            trades: derivedPinTrades(),
             events,
             market,
             marketId,
@@ -613,7 +632,7 @@ function sweepAutoMode(): void {
         candleCloseMs - 1,
       )
       const result = decideAutoForClose({
-        trades: autoTrades(),
+        trades: decisionTrades(),
         events,
         marketId,
         candleCloseMs,

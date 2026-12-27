@@ -24,7 +24,7 @@ import {
   type DocumentData,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
-import { autoSettlementDirectiveFallback, mergeAutoTradesPure, parseAutoContributionData, type AutoSettlementDirective, type LiveTradeDoc } from './marketControl'
+import { autoSettlementDirectiveFallback, mergeAutoTradesPure, parseAutoContributionData, tradeCountsForAutoClose, type AutoSettlementDirective, type LiveTradeDoc } from './marketControl'
 import type { MarketEvent } from '../types'
 import { serverNowMs } from './serverClock'
 
@@ -170,9 +170,26 @@ export function autoSettlementFallback(input: {
   localTimeTrade?: boolean
 }): AutoSettlementDirective | null {
   if (autoDisabledMarkets.has(input.marketId)) return null
-  const visible = mergeAutoTrades(autoTradesSnapshot, ownAutoTrades)
+  // Convergent totals only (owner, 2026-12-27 late): the snapshot
+  // is shared contributions (+ admin liveTrades on admin). Own
+  // trades join ONLY when the shared set has nothing for this
+  // close (contribution denied + no admin marker): then the
+  // one-sided majority-loss guarantee still holds on this device
+  // and no shared decision exists to diverge from. When shared
+  // totals exist they decide identically for everyone — own-only
+  // dollars must never flip this device's winner.
+  const sharedForClose = autoTradesSnapshot.filter(
+    (t) => t.marketId === input.marketId && tradeCountsForAutoClose(t, input.expiryMs),
+  )
+  const visible =
+    sharedForClose.length > 0
+      ? autoTradesSnapshot
+      : mergeAutoTrades(autoTradesSnapshot, ownAutoTrades)
   return autoSettlementDirectiveFallback({
-    trades: input.ownTrade ? mergeAutoTrades(visible, [input.ownTrade]) : visible,
+    trades:
+      input.ownTrade && sharedForClose.length === 0
+        ? mergeAutoTrades(visible, [input.ownTrade])
+        : visible,
     events: input.events,
     marketId: input.marketId,
     expiryMs: input.expiryMs,

@@ -1168,10 +1168,13 @@ function latestEqualMarkerForClose(
     if (!isAppliedEvent(event)) continue
     const marker = parseAutoEqualEventId(event.id)
     if (marker !== null && Math.abs(marker.candleCloseMs - candleCloseMs) <= 999) {
+      const isLocal = event.actorUid === 'local-auto' || event.actorUid === 'shared-auto'
       if (
         latest === null ||
-        marker.index > latest.index ||
-        (marker.index === latest.index && event.executeAtMs > latest.executeAtMs)
+        (latest.isLocal && !isLocal) ||
+        (latest.isLocal === isLocal &&
+          (marker.index > latest.index ||
+            (marker.index === latest.index && event.executeAtMs > latest.executeAtMs)))
       ) {
         latest = {
           index: marker.index,
@@ -1180,7 +1183,7 @@ function latestEqualMarkerForClose(
           candleCloseMs: marker.candleCloseMs,
           refund: marker.refundDirection,
           refundEntryLevel: marker.refundEntryLevel,
-          isLocal: event.actorUid === 'local-auto',
+          isLocal: event.actorUid === 'local-auto' || event.actorUid === 'shared-auto',
         }
       }
       continue
@@ -1304,10 +1307,13 @@ function latestMajorityMarkerForClose(
     if (!isAppliedEvent(event)) continue
     const marker = parseAutoMajorityEventId(event.id)
     if (marker !== null && Math.abs(marker.candleCloseMs - candleCloseMs) <= 999) {
+      const isLocal = event.actorUid === 'local-auto' || event.actorUid === 'shared-auto'
       if (
         latest === null ||
-        marker.index > latest.index ||
-        (marker.index === latest.index && event.executeAtMs > latest.executeAtMs)
+        (latest.isLocal && !isLocal) ||
+        (latest.isLocal === isLocal &&
+          (marker.index > latest.index ||
+            (marker.index === latest.index && event.executeAtMs > latest.executeAtMs)))
       ) {
         latest = {
           index: marker.index,
@@ -1316,7 +1322,7 @@ function latestMajorityMarkerForClose(
           candleCloseMs: marker.candleCloseMs,
           losing: marker.losingDirection,
           targetLevel: marker.targetLevel,
-          isLocal: event.actorUid === 'local-auto',
+          isLocal: event.actorUid === 'local-auto' || event.actorUid === 'shared-auto',
         }
       }
       continue
@@ -4763,6 +4769,30 @@ export function parseAutoContributionData(id: string, data: Record<string, unkno
   }
 }
 /** Pure: merge liveTrades + contributions deduped by trade id. */
+/**
+ * Convergent Auto decision totals (owner, 2026-12-27 late: his
+ * desktop 15 UP red candle loss correct, another real user's
+ * 4 DOWN saw an UP candle and lost). Root cause: each device
+ * derived its pin/settlement from totals only it could see —
+ * admin liveTrades (complete) vs a user's own trades when the
+ * shared contributions had not landed — so opposite pins froze
+ * per device. Decision totals must therefore come ONLY from the
+ * shared anonymous contributions every client reads identically;
+ * an admin client may add liveTrades (the complete set) for the
+ * shared marker WRITE, which then converges every chart. Own
+ * trades never decide: they are already in the shared set once
+ * their contribution lands (publish retries until it does).
+ */
+export function convergentAutoDecisionTrades(input: {
+  sharedContributions: readonly LiveTradeDoc[]
+  adminLiveTrades?: readonly LiveTradeDoc[]
+  isAdminClient: boolean
+}): LiveTradeDoc[] {
+  return input.isAdminClient
+    ? mergeAutoTradesPure(input.adminLiveTrades ?? [], input.sharedContributions)
+    : [...input.sharedContributions]
+}
+
 export function mergeAutoTradesPure(live: readonly LiveTradeDoc[], contributions: readonly LiveTradeDoc[]): LiveTradeDoc[] {
   const byId = new Map<string, LiveTradeDoc>()
   for (const t of contributions) byId.set(t.id, t)

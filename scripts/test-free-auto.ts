@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, mergeDerivedAutoPins, adjustedClosedCandle, buildAdjustedChartCandles, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, exactAutoMagnitudes, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, mergeDerivedAutoPins, adjustedClosedCandle, buildAdjustedChartCandles, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, exactAutoMagnitudes, convergentAutoDecisionTrades, type LiveTradeDoc } from '../src/services/marketControl.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
 const close = 1767000060000
@@ -304,7 +304,8 @@ console.log('majority settlement fallback tests pass')
   }).length, 1)
   const schedSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
   assert.ok(schedSrc.includes('setDerivedAutoEvents('), 'derived pin published to chart')
-  assert.ok(schedSrc.includes('mergeAutoTrades(autoContributionsCache, liveTradesCache)'), 'derived from shared contributions + own/admin fallback')
+  assert.ok(schedSrc.includes('trades: derivedPinTrades()'), 'derived pin from shared contributions only')
+  assert.ok(!schedSrc.includes('getOwnAutoTrades(),\n            ),'), 'own trades never derive the visible pin')
   assert.ok(schedSrc.includes('Markers FIRST'), 'marker transaction separate from ramp')
   assert.ok(schedSrc.includes('getSharedMarketEvents(marketId)'), 'derived pin never suppresses shared marker write')
   const eventsSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
@@ -403,8 +404,8 @@ console.log('one-sided $0.40 height candle tests pass')
   // events filtered from chart publish, scheduler reads raw shared.
   const meSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
   assert.ok(meSrc.includes('mergeDerivedAutoPins('), 'derived pins merged, not replaced')
-  assert.ok(meSrc.includes('derived-auto-pins:v1'), 'frozen pins persisted')
-  assert.ok(meSrc.includes('frozenCloses'), 'late marker cannot rewrite closed candle')
+  assert.ok(meSrc.includes('derived-auto-pins:v2'), 'frozen pins persisted')
+  assert.ok(meSrc.includes('sharedValidCloses'), 'shared marker supersedes frozen derived pin')
   assert.ok(meSrc.includes('getSharedMarketEvents'), 'raw shared reader for scheduler')
   const schedSrc2 = readFileSync('src/services/nkbScheduler.ts', 'utf8')
   assert.ok(schedSrc2.includes('getSharedMarketEvents(marketId)'),
@@ -498,3 +499,58 @@ console.log('height candle screenshot tests pass')
   assert.ok(tradeSrc3.includes('CHART_TIMEFRAMES'), 'chart timeframe selector kept')
 }
 console.log('local-time-only trade UI tests pass')
+
+// Cross-user divergence (owner, 2026-12-27 late): admin desktop
+// 15 UP trades red candle loss correct; another real user 4 DOWN
+// saw an UP candle and lost. Two clients must converge: derived
+// pin + settlement from SHARED contributions only (own trades
+// never decide), shared marker beats any local/derived overlay.
+{
+  const up15 = Array.from({length: 15}, (_, i) => ({...mk('up'+i, 'UP', 1, 122.5), localTimeTrade: true}))
+  const down4 = Array.from({length: 4}, (_, i) => ({...mk('dn'+i, 'DOWN', 1, 122.5), localTimeTrade: true}))
+  const shared = [...up15, ...down4]
+  // Admin client (liveTrades complete) vs user client (own 4 DOWN):
+  // decision sets differ only by admin completeness, direction same.
+  const adminDecision = convergentAutoDecisionTrades({sharedContributions: shared, adminLiveTrades: shared, isAdminClient: true})
+  const userDecision = convergentAutoDecisionTrades({sharedContributions: shared, adminLiveTrades: down4, isAdminClient: false})
+  assert.equal(userDecision.length, 19, 'user decision = shared set, own not added')
+  const setting = autoModeSettingFor(EMPTY_MARKET_SETTINGS, 'usd-bdt')
+  const pinAdmin = localAutoPinEvents({trades: convergentAutoDecisionTrades({sharedContributions: shared, isAdminClient: false}), events: [], market, marketId: 'usd-bdt', setting, nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000})
+  const pinUser = localAutoPinEvents({trades: userDecision, events: [], market, marketId: 'usd-bdt', setting, nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000})
+  assert.deepEqual(pinUser, pinAdmin, 'both clients derive identical pin')
+  assert.equal(majorityLosingDirectionForClose(pinUser, close), 'UP', 'majority UP loses, minority DOWN profit')
+  const candle = adjustedClosedCandle('USD/BDT', 122.5, pinUser, (close - 60000) / 1000, 60)
+  assert.ok(candle.close < candle.open, 'red candle for everyone')
+  // Contributions partially landed (only 15 UP shared, 4 DOWN not
+  // yet): user still derives UP-majority red — never own-only green.
+  const partial = convergentAutoDecisionTrades({sharedContributions: up15, isAdminClient: false})
+  const pinPartial = localAutoPinEvents({trades: partial, events: [], market, marketId: 'usd-bdt', setting, nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000})
+  assert.equal(majorityLosingDirectionForClose(pinPartial, close), 'UP')
+  // Wrong frozen derived overlay (own-only DOWN majority) vs shared
+  // marker (UP majority): shared wins settlement + pin selection.
+  const wrongPin = localAutoPinEvents({trades: down4, events: [], market, marketId: 'usd-bdt', setting, nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000})
+  assert.equal(majorityLosingDirectionForClose(wrongPin, close), 'DOWN')
+  const sharedMarker: MarketEvent = {
+    id: buildAutoMajorityEventId(60, close, 3, 'UP', 122.3),
+    direction: 'UP', magnitudePct: 0.01, executeAtMs: close - 5000,
+    source: 'auto', actorUid: 'admin-uid', status: 'executed',
+    createdAtMs: close - 5000, marketId: 'usd-bdt', candleCloseMs: close,
+  }
+  assert.equal(majorityLosingDirectionForClose([...wrongPin, sharedMarker], close), 'UP', 'shared marker beats derived overlay')
+  assert.deepEqual(autoSettlementDirectiveForClose([...wrongPin, sharedMarker], close), {kind: 'majority', losingDirection: 'UP'})
+  // Settlement fallback from shared totals: minority DOWN wins.
+  assert.deepEqual(
+    autoSettlementDirectiveFallback({trades: userDecision, events: [], marketId: 'usd-bdt', expiryMs: close, localTimeTrade: true}),
+    {kind: 'majority', losingDirection: 'UP'})
+  // Source guards: scheduler decision/derived sources convergent,
+  // publish never filters shared marker for frozen derived pin.
+  const schedSrc4 = readFileSync('src/services/nkbScheduler.ts', 'utf8')
+  assert.ok(schedSrc4.includes('function decisionTrades()'), 'convergent decision trades')
+  assert.ok(schedSrc4.includes('trades: decisionTrades()'), 'marker write from convergent totals')
+  const meSrc4 = readFileSync('src/services/marketEvents.ts', 'utf8')
+  assert.ok(meSrc4.includes('sharedValidCloses'), 'shared pin supersedes frozen derived')
+  assert.ok(meSrc4.includes('derived-auto-pins:v2'), 'wrong v1 pins purged')
+  const atSrc = readFileSync('src/services/autoTotals.ts', 'utf8')
+  assert.ok(atSrc.includes('sharedForClose.length > 0'), 'own joins fallback only when shared empty')
+}
+console.log('cross-user convergence 15 UP vs 4 DOWN tests pass')
