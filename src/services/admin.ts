@@ -41,6 +41,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   orderBy,
   query,
@@ -240,27 +241,61 @@ async function readLiveBalance(uid: string): Promise<number | null> {
  * is read first so guests cannot crowd registered users out.
  * Caller must be an admin.
  */
+/** Read user docs from the SERVER (cache fallback), merging an
+ * unordered scan with a newest-first scan. A plain limit(500)
+ * unordered read can silently omit a brand-new account once many
+ * guest/old docs exist; orderBy alone omits docs missing
+ * createdAt. Merging both means new creators always appear. */
+async function readAllUserDocs() {
+  const { db } = getFirebase()
+  const queries = [
+    query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
+    query(collection(db, 'users'), limit(2000)),
+  ]
+  const byId = new Map<string, { id: string; data: () => Record<string, unknown> }>()
+  for (const q of queries) {
+    try {
+      const snap = await getDocsFromServer(q).catch(() => getDocs(q))
+      snap.docs.forEach((d) => byId.set(d.id, d as never))
+    } catch {
+      // One scan failing must not hide users from the other.
+    }
+  }
+  return [...byId.values()]
+}
+
 async function readDuplicateAttempts(): Promise<
   Array<{ email: string; attemptedAtMs: number; deviceLabel: string }>
 > {
-  try {
-    const { db } = getFirebase()
-    const snap = await getDocs(
-      query(collection(db, 'duplicateEmailAttempts'), limit(200)),
-    )
-    return snap.docs.map((d) => {
-      const data = d.data()
-      return {
-        email: typeof data.email === 'string' ? data.email : '',
-        attemptedAtMs:
-          typeof data.attemptedAtMs === 'number' ? data.attemptedAtMs : 0,
-        deviceLabel:
-          typeof data.deviceLabel === 'string' ? data.deviceLabel : '',
-      }
-    })
-  } catch {
-    return []
+  const { db } = getFirebase()
+  const out: Array<{ email: string; attemptedAtMs: number; deviceLabel: string }> = []
+  // Creator-visibility records (profile doc did not land at signup)
+  // plus duplicate-email attempts (older creators). Newest first so
+  // a new account is never crowded out by old attempts.
+  const sources: Array<[string, string]> = [
+    ['accountCreators', 'createdAtMs'],
+    ['duplicateEmailAttempts', 'attemptedAtMs'],
+  ]
+  for (const [name, timeField] of sources) {
+    try {
+      const snap = await getDocsFromServer(
+        query(collection(db, name), orderBy(timeField, 'desc'), limit(200)),
+      ).catch(() => getDocs(query(collection(db, name), limit(200))))
+      snap.docs.forEach((d) => {
+        const data = d.data()
+        out.push({
+          email: typeof data.email === 'string' ? data.email : '',
+          attemptedAtMs:
+            typeof data[timeField] === 'number' ? (data[timeField] as number) : 0,
+          deviceLabel:
+            typeof data.deviceLabel === 'string' ? data.deviceLabel : '',
+        })
+      })
+    } catch {
+      // Collection/rules not present yet — other source still counts.
+    }
   }
+  return out
 }
 
 function activeCreatorRow(email: string, attemptedAtMs: number, deviceLabel: string): AdminUserRow {
@@ -290,9 +325,8 @@ function activeCreatorRow(email: string, attemptedAtMs: number, deviceLabel: str
 
 export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
   await requireAdmin(adminUid)
-  const { db } = getFirebase()
-  const snap = await getDocs(query(collection(db, 'users'), limit(500)))
-  const registered = snap.docs
+  const docs = await readAllUserDocs()
+  const registered = docs
     .filter((d) => isRegisteredProfileData(d.data()))
     .sort(
       (a, b) =>
@@ -332,9 +366,8 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
  */
 export async function listGuests(adminUid: string): Promise<AdminGuestRow[]> {
   await requireAdmin(adminUid)
-  const { db } = getFirebase()
-  const snap = await getDocs(query(collection(db, 'users'), limit(500)))
-  return snap.docs
+  const docs = await readAllUserDocs()
+  return docs
     .filter((d) => isGuestProfileData(d.data()))
     .sort(
       (a, b) =>
@@ -364,14 +397,12 @@ export async function listGuests(adminUid: string): Promise<AdminGuestRow[]> {
  */
 export async function getUserStats(adminUid: string): Promise<UserStats> {
   await requireAdmin(adminUid)
-  const { db } = getFirebase()
-  const usersRef = collection(db, 'users')
-  const snap = await getDocs(query(usersRef, limit(500)))
+  const docs = await readAllUserDocs()
   const now = serverNowMs()
   let totalRegistered = 0
   let onlineNow = 0
   const profileEmails: string[] = []
-  snap.forEach((d) => {
+  docs.forEach((d) => {
     const data = d.data()
     if (!isRegisteredProfileData(data)) {
       return

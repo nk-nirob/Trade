@@ -437,14 +437,17 @@ export default function Admin({
     setLoading(true)
     setError(null)
     try {
-      const [nextStats, nextUsers, nextAudit] = await Promise.all([
+      // allSettled: one failing read (e.g. audit log) must never
+      // freeze the Registered Users list and hide new accounts.
+      const [statsRes, usersRes, auditRes] = await Promise.allSettled([
         getUserStats(user.uid),
         listUsers(user.uid),
         listAuditLog(user.uid, 50),
       ])
-      setStats(nextStats)
-      setUsers(nextUsers)
-      setAudit(nextAudit)
+      if (statsRes.status === 'fulfilled') setStats(statsRes.value)
+      if (usersRes.status === 'fulfilled') setUsers(usersRes.value)
+      if (auditRes.status === 'fulfilled') setAudit(auditRes.value)
+      if (usersRes.status === 'rejected') throw usersRes.reason
       setLastRefreshedAt(serverNowMs())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin data.')

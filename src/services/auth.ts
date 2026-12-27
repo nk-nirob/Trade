@@ -60,7 +60,10 @@ import {
   REGISTERED_STARTING_BALANCE_USD,
 } from './WalletService'
 import { resetTradingAccount } from './firestoreAccount'
-import { recordDuplicateEmailAttempt } from './duplicateEmailAttempts'
+import {
+  recordAccountCreatorVisibility,
+  recordDuplicateEmailAttempt,
+} from './duplicateEmailAttempts'
 import {
   displayPublicUid,
   isValidPublicUid,
@@ -113,6 +116,13 @@ export async function changePassword(input: {
 
 /** Firestore document id for a user's profile. */
 export const PROFILE_COLLECTION = 'users'
+
+/** Rules cap displayName at 80 chars; a longer signup name must
+ * never make the whole profile write fail (account created but
+ * invisible in Admin). */
+function safeDisplayName(name: string): string {
+  return name.trim().slice(0, 80)
+}
 
 function toUserProfile(uid: string, data: DocumentData): UserProfile {
   const createdAt = data.createdAt
@@ -278,7 +288,7 @@ async function ensureProfile(user: User, anonymous: boolean, displayNameOverride
           const referralSnap = applyReferral ? await tx.get(referralRef) : null
           const updates: Record<string, unknown> = {}
           if (isUpgrade) {
-            updates.displayName = displayNameOverride || user.displayName || data.displayName || ''
+            updates.displayName = safeDisplayName(displayNameOverride || user.displayName || data.displayName || '')
             updates.email = user.email ?? data.email ?? ''
             updates.demoBalanceUsd = REGISTERED_STARTING_BALANCE_USD
             updates.isAnonymous = false
@@ -289,7 +299,7 @@ async function ensureProfile(user: User, anonymous: boolean, displayNameOverride
             // landed is invisible to that list, so backfill both
             // from the Auth account on signup AND every login.
             if (user.email && data.email !== user.email) updates.email = user.email
-            const wantedName = displayNameOverride || user.displayName || user.email?.split('@')[0] || ''
+            const wantedName = safeDisplayName(displayNameOverride || user.displayName || user.email?.split('@')[0] || '')
             if (wantedName && (!data.displayName || data.displayName === 'Guest')) {
               updates.displayName = wantedName
             }
@@ -331,7 +341,7 @@ async function ensureProfile(user: User, anonymous: boolean, displayNameOverride
         const referralSnap = applyReferral ? await tx.get(referralRef) : null
         const data: Record<string, unknown> = {
           uid: user.uid,
-          displayName: anonymous ? 'Guest' : (displayNameOverride || user.displayName || user.email?.split('@')[0] || ''),
+          displayName: anonymous ? 'Guest' : safeDisplayName(displayNameOverride || user.displayName || user.email?.split('@')[0] || ''),
           email: anonymous ? '' : (user.email ?? ''),
           createdAt: serverTimestamp(),
           demoBalanceUsd: anonymous
@@ -368,14 +378,14 @@ async function ensureProfile(user: User, anonymous: boolean, displayNameOverride
         // Updated rules not published yet — legacy shape, never block
         // sign-up. The referral stays stored for the recovery path in
         // shouldApplyReferral once the rules land.
-        return anonymous ? legacyEnsureAnonymousProfile(user) : legacyEnsureUserProfile(user)
+        return anonymous ? legacyEnsureAnonymousProfile(user) : legacyEnsureUserProfile(user, displayNameOverride)
       }
       throw err
     }
   }
   // Every candidate claimed by someone else (astronomically unlikely):
   // fall back to the legacy shape; display still derives a UID.
-  return anonymous ? legacyEnsureAnonymousProfile(user) : legacyEnsureUserProfile(user)
+  return anonymous ? legacyEnsureAnonymousProfile(user) : legacyEnsureUserProfile(user, displayNameOverride)
 }
 
 /**
@@ -401,53 +411,71 @@ export async function ensureUserProfile(
   return ensureProfile(user, false, displayNameOverride)
 }
 
-/** Legacy registered-profile ensure (pre-UID shape) — rules fallback. */
-async function legacyEnsureUserProfile(user: User): Promise<UserProfile> {
+/** Legacy registered-profile ensure (pre-UID shape) — rules fallback.
+ * Tries progressively smaller exact shapes: whichever published
+ * rules version is live, one shape must land so a newly created
+ * account ALWAYS has a profile doc and shows in Admin immediately,
+ * without waiting for first login. */
+async function legacyEnsureUserProfile(
+  user: User,
+  displayNameOverride?: string,
+): Promise<UserProfile> {
   const { db } = getFirebase()
   const ref = doc(db, PROFILE_COLLECTION, user.uid)
-  const profile = await runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref)
-    if (snap.exists()) {
-      const data = snap.data()
-      if (!user.isAnonymous && data.isAnonymous === true) {
-        const upgraded = {
-          displayName: user.displayName || data.displayName || user.email?.split('@')[0] || '',
-          email: user.email ?? data.email ?? '',
-          demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
-          isAnonymous: false,
-        }
-        tx.update(ref, upgraded)
-        return toUserProfile(user.uid, { ...data, ...upgraded })
-      }
-      if (!user.isAnonymous) {
-        // Repair incomplete registered profiles on every login so
-        // the account is complete/active in Admin immediately.
-        const updates: Record<string, unknown> = {}
-        if (user.email && data.email !== user.email) updates.email = user.email
-        const wantedName = user.displayName || user.email?.split('@')[0] || ''
-        if (wantedName && (!data.displayName || data.displayName === 'Guest')) {
-          updates.displayName = wantedName
-        }
-        if (data.isAnonymous !== false) updates.isAnonymous = false
-        if (Object.keys(updates).length > 0) tx.update(ref, updates)
-        return toUserProfile(user.uid, { ...data, ...updates })
-      }
-      return toUserProfile(user.uid, data)
-    }
-    const data = {
-      uid: user.uid,
-      displayName: user.displayName || user.email?.split('@')[0] || '',
-      email: user.email ?? '',
-      createdAt: serverTimestamp(),
-      demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
-      realBalanceUsd: 0,
-      role: 'user' as const,
+  const displayName = safeDisplayName(
+    displayNameOverride || user.displayName || user.email?.split('@')[0] || '',
+  )
+  const email = user.email ?? ''
+  const createShapes: Array<Record<string, unknown>> = [
+    {
+      uid: user.uid, displayName, email, createdAt: serverTimestamp(),
+      demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD, realBalanceUsd: 0,
+      role: 'user', isAnonymous: false,
+    },
+    {
+      uid: user.uid, displayName, email, createdAt: serverTimestamp(),
+      demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD, role: 'user',
       isAnonymous: false,
+    },
+    {
+      uid: user.uid, displayName, email, createdAt: serverTimestamp(),
+      demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD, realBalanceUsd: 0,
+      role: 'user',
+    },
+    {
+      uid: user.uid, displayName, email, createdAt: serverTimestamp(),
+      demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD, role: 'user',
+    },
+  ]
+  let lastError: unknown = null
+  for (const shape of createShapes) {
+    try {
+      return await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref)
+        if (snap.exists()) {
+          const data = snap.data()
+          if (!user.isAnonymous) {
+            const updates: Record<string, unknown> = {}
+            if (email && data.email !== email) updates.email = email
+            if (displayName && (!data.displayName || data.displayName === 'Guest')) {
+              updates.displayName = displayName
+            }
+            if (data.isAnonymous !== false) updates.isAnonymous = false
+            if (Object.keys(updates).length > 0) tx.update(ref, updates)
+            return toUserProfile(user.uid, { ...data, ...updates })
+          }
+          return toUserProfile(user.uid, data)
+        }
+        tx.set(ref, shape)
+        return toUserProfile(user.uid, { ...shape, createdAt: Date.now() })
+      })
+    } catch (err) {
+      lastError = err
+      if (!isPermissionDenied(err)) throw err
+      // Try the next smaller shape against the published rules.
     }
-    tx.set(ref, data)
-    return toUserProfile(user.uid, { ...data, createdAt: Date.now() })
-  })
-  return profile
+  }
+  throw lastError instanceof Error ? lastError : new Error('Profile write denied.')
 }
 
 /** Legacy anonymous-profile ensure (pre-UID shape) — rules fallback. */
@@ -538,7 +566,7 @@ async function finishCreatedAccount(
   resetTrading: boolean,
 ): Promise<UserProfile> {
   let profile: UserProfile = fallbackProfile(user)
-  const name = displayName.trim()
+  const name = safeDisplayName(displayName)
   if (name) {
     try { await updateProfile(user, { displayName: name }) } catch { /* name also stored on profile below */ }
   }
@@ -547,15 +575,26 @@ async function finishCreatedAccount(
   // never appeared in the Admin Users list and their retry was
   // recorded as a duplicate-email attempt. Retry + verify the
   // stored profile (email present) before signing out.
+  let storedOk = false
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       profile = await ensureUserProfile(user, name || undefined)
-      const stored = await getUserProfile(user.uid)
-      if (stored && stored.email) { profile = stored; break }
+      // Verify from the SERVER, never cache: a cached read can
+      // claim success while Admin (another device) sees nothing.
+      const stored = await getUserProfileFromServer(user.uid).catch(() =>
+        getUserProfile(user.uid),
+      )
+      if (stored && stored.email) { profile = stored; storedOk = true; break }
     } catch (err) {
       console.error('[cryptonixx] profile write attempt failed:', err)
     }
     if (attempt < 3) await new Promise((r) => setTimeout(r, 600 * (attempt + 1)))
+  }
+  if (!storedOk && user.email) {
+    // Account exists but profile doc did not land: leave an
+    // Admin-visible creator record so the new account still
+    // shows in Registered Users immediately, before any login.
+    await recordAccountCreatorVisibility(user.email, user.uid)
   }
   if (resetTrading) {
     try {

@@ -783,6 +783,35 @@ service cloud.firestore {
         && request.resource.data.seen is bool;
     }
 
+    // ---- Account creator visibility (2026-12-27) ------------------
+    // If a new account's profile doc cannot land at sign-up (rules
+    // publish lag / network), the creating client leaves this record
+    // so Admin Registered Users shows the account immediately,
+    // before first login. Owner-created, exact shape, admin-read.
+    function validAccountCreatorCreate() {
+      let d = request.resource.data;
+      return isSignedIn()
+        && d.uid == request.auth.uid
+        && d.email is string
+        && d.email.size() >= 3
+        && d.email.size() <= 254
+        && d.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && d.createdAtMs is number
+        && d.deviceLabel is string
+        && d.deviceLabel.size() <= 60
+        && (d.deviceType == 'phone' || d.deviceType == 'tablet'
+          || d.deviceType == 'desktop')
+        && d.createdAt == request.time
+        && d.keys().hasOnly(['email', 'uid', 'createdAtMs',
+            'deviceLabel', 'deviceType', 'createdAt']);
+    }
+
+    match /accountCreators/{creatorId} {
+      allow read, delete: if isAdmin();
+      allow create: if validAccountCreatorCreate();
+      allow update: if false;
+    }
+
     // ---- Admin push tokens (offline notifications) ----------------
     // FCM registration tokens for admins who allowed browser
     // notifications (the owner, 2026-12-26). Registered by the admin's

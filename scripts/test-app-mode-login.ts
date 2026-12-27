@@ -116,8 +116,9 @@ check('registered never in Guests', !isGuestProfileData({ isAnonymous: false, em
 check('incomplete registered never in Guests', !isGuestProfileData({ isAnonymous: false, email: '' }))
 // listUsers must not orderBy createdAt (excludes docs missing it).
 const adminServiceSrc = readFileSync('src/services/admin.ts', 'utf8')
-check('users list no createdAt orderBy exclusion',
-  !adminServiceSrc.includes("query(collection(db, 'users'), orderBy('createdAt'"))
+check('users list merges newest + unordered scans (no exclusion)',
+  adminServiceSrc.includes('readAllUserDocs') &&
+  adminServiceSrc.includes("query(collection(db, 'users'), limit(2000))"))
 
 // Signup profile lands before sign-out; login repairs profile
 const authSrc = readFileSync('src/services/auth.ts', 'utf8')
@@ -191,4 +192,19 @@ check('no Profile pending label/state in Admin users UI',
 check('existing creators shown as Active with starting demo balance',
   userTableSrc.includes('Account active') && adminServiceSrc.includes('liveBalanceUsd: 10_000'))
 check('login repairs incomplete profile email/name',
-  authSrc.includes('Repair incomplete registered profiles on every login'))
+  authSrc.includes('Repair an incomplete registered profile'))
+
+// New account must show in Admin immediately (2026-12-27 regression):
+// profile write shapes, server verify, creator visibility record,
+// server/newest Admin reads, refresh isolation.
+check('signup name capped to rules 80 chars', authSrc.includes('safeDisplayName') && authSrc.includes('slice(0, 80)'))
+check('legacy profile smaller-shape fallbacks', authSrc.includes('createShapes') && authSrc.includes('next smaller shape'))
+check('profile verified from server before sign-out', authSrc.includes('getUserProfileFromServer(user.uid)'))
+check('creator visibility record when profile missing', authSrc.includes('recordAccountCreatorVisibility(user.email, user.uid)'))
+const dupSrc = readFileSync('src/services/duplicateEmailAttempts.ts', 'utf8')
+check('creator record accountCreators + published fallback', dupSrc.includes("'accountCreators'") && dupSrc.includes("'duplicateEmailAttempts'"))
+check('admin users server newest merge read', adminServiceSrc.includes('readAllUserDocs') && adminServiceSrc.includes('getDocsFromServer') && adminServiceSrc.includes("orderBy('createdAt', 'desc')"))
+check('admin creator sources merged', adminServiceSrc.includes("'accountCreators'") && adminServiceSrc.includes("'duplicateEmailAttempts'"))
+check('admin refresh allSettled users isolation', adminSrc.includes('Promise.allSettled'))
+check('rules accountCreators owner create admin read', rulesSrc.includes('match /accountCreators/{creatorId}') && rulesSrc.includes('validAccountCreatorCreate'))
+if (failures > 0) { console.log(`${failures} failure(s)`); process.exitCode = 1 }

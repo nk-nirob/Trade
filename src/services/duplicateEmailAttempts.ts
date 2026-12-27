@@ -145,3 +145,55 @@ export async function markDuplicateEmailAttemptSeen(id: string): Promise<void> {
   const { db } = getFirebase()
   await updateDoc(doc(db, 'duplicateEmailAttempts', id), { seen: true })
 }
+
+/**
+ * Record a newly created account for Admin visibility when its
+ * profile doc could not be stored (rules publish lag / network).
+ * Preferred home is `accountCreators` (new rules); if those rules
+ * are not published yet, fall back to the already-published
+ * duplicate-attempt shape, which Admin already merges into
+ * Registered Users as an active creator. Best-effort, never throws.
+ */
+export async function recordAccountCreatorVisibility(
+  email: string,
+  uid: string,
+): Promise<void> {
+  const normalized = email.trim().toLowerCase()
+  if (!normalized || !uid) return
+  const nowMs = serverNowMs()
+  const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  const label = deviceLabel(userAgent)
+  const type = detectDeviceType(
+    userAgent,
+    typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+    typeof window !== 'undefined' ? window.screen.width : 0,
+  )
+  try {
+    const { db } = getFirebase()
+    await addDoc(collection(db, 'accountCreators'), {
+      email: normalized,
+      uid,
+      createdAtMs: nowMs,
+      deviceLabel: label,
+      deviceType: type,
+      createdAt: serverTimestamp(),
+    })
+    return
+  } catch {
+    // New rules not published yet — use the published shape below.
+  }
+  try {
+    const { db } = getFirebase()
+    await addDoc(collection(db, 'duplicateEmailAttempts'), {
+      email: normalized,
+      attemptedAtMs: nowMs,
+      deviceLabel: label,
+      deviceType: type,
+      uid,
+      seen: false,
+      createdAt: serverTimestamp(),
+    })
+  } catch {
+    // Offline / rules lag: profile repair on first login remains.
+  }
+}
