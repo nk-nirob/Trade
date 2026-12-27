@@ -170,6 +170,10 @@ import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
 import {
+  TRADE_PILL_STACK_GAP_PX,
+  TRADE_PILL_STACK_LEFT_PX,
+  TRADE_PILL_STACK_TOP_DESKTOP_PX,
+  TRADE_PILL_STACK_TOP_MOBILE_PX,
   estimateTradeLabelWidthPx,
   tradeLabelPlacement,
 } from '../services/tradeLabelPosition'
@@ -4376,6 +4380,54 @@ export default function Trade({
             ? `REFUND ${formatUsd(0)} · ${formatUsd(lastSettled.amountUsd)}`
             : `TIE ${formatUsd(0)} · ${formatUsd(lastSettled.amountUsd)}`
 
+  /**
+   * Left-side trade pill stack (owner, 2026-12-27): every open trade's
+   * amount + remaining-time pill stacks vertically on the chart's LEFT
+   * side, one per trade in placement order (UP green / DOWN red), below
+   * the briefcase/3-dot (phone) or Indicators (desktop) buttons. The
+   * settled WIN/LOSS pill joins the top of the same stack. The right
+   * side carries only the candle-closing countdown chip. Entry price
+   * lines and expiry lines stay on the chart.
+   */
+  const renderTradePillStack = (marks: TradeMark[], isMobile: boolean, showSettled: boolean) => {
+    if (marks.length === 0 && !showSettled) return null
+    return (
+      <div
+        className="pointer-events-none absolute z-10 flex flex-col items-start"
+        style={{
+          left: TRADE_PILL_STACK_LEFT_PX,
+          top: isMobile ? TRADE_PILL_STACK_TOP_MOBILE_PX : TRADE_PILL_STACK_TOP_DESKTOP_PX,
+          gap: TRADE_PILL_STACK_GAP_PX,
+        }}
+        aria-label="Open trades"
+      >
+        {showSettled && lastSettled !== null && (
+          <span
+            className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
+              lastSettled.outcome === 'WIN'
+                ? 'bg-up'
+                : lastSettled.outcome === 'LOSS'
+                  ? 'bg-down'
+                  : 'bg-slate-500'
+            }`}
+          >
+            {settledPillText}
+          </span>
+        )}
+        {marks.map((mark) => (
+          <span
+            key={mark.id}
+            className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
+              mark.direction === 'UP' ? 'bg-up' : 'bg-down'
+            }`}
+          >
+            {formatUsd(mark.amountUsd)} · {formatCountdown(mark.countdownMs)}
+          </span>
+        ))}
+      </div>
+    )
+  }
+
   // Mobile chart overlays: a dashed current-price line. Trade marks
   // (entry pill + expiry line) come from `mobileMarks` above, and the
   // "Beginning of trade" / "End of trade" labels use the first mark.
@@ -4614,9 +4666,9 @@ export default function Trade({
               <RotateCcw className="h-3.5 w-3.5" /> Go to live
             </button>
           )}
-          {/* Open-trade marks: one entry pill (amount + live countdown)
-              at the entry candle/price and a dashed vertical line at the
-              exact expiry time, per open trade on this pair. */}
+          {/* Open-trade expiry lines; amount + time pills stack on
+              the LEFT side (renderTradePillStack), right side keeps
+              only the candle-closing countdown. */}
           {mobileMarks.map((mark) => (
             <Fragment key={mark.id}>
               {mark.expiryX !== null && mark.expiryX >= 0 && (
@@ -4627,51 +4679,9 @@ export default function Trade({
                   <div className="h-full border-l border-dashed border-white/60" />
                 </div>
               )}
-              {mark.labelLeft !== null && mark.y !== null && (
-                <div
-                  className="pointer-events-none absolute z-10"
-                  style={{ left: mark.labelLeft, top: mark.y, transform: mark.labelTransform }}
-                >
-                  <span
-                    className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
-                      mark.direction === 'UP' ? 'bg-up' : 'bg-down'
-                    }`}
-                  >
-                    {formatUsd(mark.amountUsd)} · {formatCountdown(mark.countdownMs)}
-                  </span>
-                </div>
-              )}
             </Fragment>
           ))}
-          {/* Settled-trade result pill on the chart (replaces the old
-              result banner): green WIN / red LOSS with P&L + amount,
-              at the settled trade's entry candle/price. Stays until
-              the next trade is placed. */}
-          {lastSettled !== null &&
-            mobileSettledMark !== null &&
-            mobileSettledMark.labelLeft !== null &&
-            mobileSettledMark.y !== null && (
-              <div
-                className="pointer-events-none absolute z-10"
-                style={{
-                  left: mobileSettledMark.labelLeft,
-                  top: mobileSettledMark.y,
-                  transform: mobileSettledMark.labelTransform,
-                }}
-              >
-                <span
-                  className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
-                    lastSettled.outcome === 'WIN'
-                      ? 'bg-up'
-                      : lastSettled.outcome === 'LOSS'
-                        ? 'bg-down'
-                        : 'bg-slate-500'
-                  }`}
-                >
-                  {settledPillText}
-                </span>
-              </div>
-            )}
+          {renderTradePillStack(mobileMarks, true, mobileSettledMark !== null)}
           {/* Dashed "Beginning of trade" / "End of trade" labels for the
               earliest open position */}
           {mobileFirstMark !== null && mobileFirstMark.x !== null && mobileFirstMark.x >= 0 && (
@@ -4704,9 +4714,9 @@ export default function Trade({
               style={{ top: mobilePriceY }}
             >
               <div className="border-t border-dashed border-white/60" />
-              <span className="absolute top-0 right-1 -translate-y-1/2 rounded-md bg-[#2f80ed] px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
-                {currentPrice.toFixed(pair?.decimals ?? 2)}
-              </span>
+              {/* No price pill on the right (owner 2026-12-27): the
+                  right side shows only the candle-closing countdown;
+                  the price axis itself still labels the price. */}
             </div>
           )}
           {/* Floating quick buttons over the chart (left edge):
@@ -5337,9 +5347,9 @@ export default function Trade({
                     <RotateCcw className="h-3.5 w-3.5" /> Go to live
                   </button>
                 )}
-                {/* Open-trade marks: entry pill (amount + live countdown)
-                    at the entry candle/price and a dashed vertical line
-                    at the exact expiry time, per open trade. */}
+                {/* Open-trade expiry lines; amount + time pills stack
+                    on the LEFT side (renderTradePillStack), right side
+                    keeps only the candle-closing countdown. */}
                 {desktopMarks.map((mark) => (
                   <Fragment key={mark.id}>
                     {mark.expiryX !== null && mark.expiryX >= 0 && (
@@ -5350,51 +5360,9 @@ export default function Trade({
                         <div className="h-full border-l border-dashed border-white/60" />
                       </div>
                     )}
-                    {mark.labelLeft !== null && mark.y !== null && (
-                      <div
-                        className="pointer-events-none absolute z-10"
-                        style={{ left: mark.labelLeft, top: mark.y, transform: mark.labelTransform }}
-                      >
-                        <span
-                          className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
-                            mark.direction === 'UP' ? 'bg-up' : 'bg-down'
-                          }`}
-                        >
-                          {formatUsd(mark.amountUsd)} · {formatCountdown(mark.countdownMs)}
-                        </span>
-                      </div>
-                    )}
                   </Fragment>
                 ))}
-                {/* Settled-trade result pill on the chart (replaces the
-                    old result banner): green WIN / red LOSS with P&L +
-                    amount, at the settled trade's entry candle/price.
-                    Stays until the next trade is placed. */}
-                {lastSettled !== null &&
-                  desktopSettledMark !== null &&
-                  desktopSettledMark.labelLeft !== null &&
-                  desktopSettledMark.y !== null && (
-                    <div
-                      className="pointer-events-none absolute z-10"
-                      style={{
-                        left: desktopSettledMark.labelLeft,
-                        top: desktopSettledMark.y,
-                        transform: desktopSettledMark.labelTransform,
-                      }}
-                    >
-                      <span
-                        className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
-                          lastSettled.outcome === 'WIN'
-                            ? 'bg-up'
-                            : lastSettled.outcome === 'LOSS'
-                              ? 'bg-down'
-                              : 'bg-slate-500'
-                        }`}
-                      >
-                        {settledPillText}
-                      </span>
-                    </div>
-                  )}
+                {renderTradePillStack(desktopMarks, false, desktopSettledMark !== null)}
               </div>
               <p className="mt-2 shrink-0 text-xs text-slate-500">
                 Candles: {timeframeLabel} each · Chart: {chartType} · Green = price up, red = price

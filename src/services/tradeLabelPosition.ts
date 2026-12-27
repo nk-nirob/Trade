@@ -52,6 +52,25 @@ export function tradeLabelPlacement(
   return { left: clamped, side: 'left', transform: 'translate(-100%, -50%)' }
 }
 
+/**
+ * Left-side trade pill stack (owner, 2026-12-27): open-trade amount +
+ * time pills stack vertically on the chart's LEFT side, one per open
+ * trade in placement order, like the reference screenshot. The right
+ * side carries only the candle-closing countdown. Base tops clear the
+ * phone briefcase + 3-dot buttons (8 + 32 + 8 + 32 + 8) and the
+ * desktop Indicators button (8 + 32 + 8).
+ */
+export const TRADE_PILL_STACK_LEFT_PX = 8
+export const TRADE_PILL_STACK_TOP_MOBILE_PX = 88
+export const TRADE_PILL_STACK_TOP_DESKTOP_PX = 48
+export const TRADE_PILL_STACK_GAP_PX = 6
+export const TRADE_PILL_HEIGHT_PX = 22
+
+/** Top offset (px) of the nth pill (0-based) in the left stack. */
+export function tradePillStackTopPx(index: number, baseTopPx: number): number {
+  return baseTopPx + Math.max(0, index) * (TRADE_PILL_HEIGHT_PX + TRADE_PILL_STACK_GAP_PX)
+}
+
 /** Rough pill width from its text (11px mono ≈ 6.6px/char + padding). */
 export function estimateTradeLabelWidthPx(text: string): number {
   return Math.ceil(text.length * 6.6) + 18

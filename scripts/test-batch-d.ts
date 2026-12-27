@@ -10,8 +10,12 @@
  */
 import { readFileSync } from 'fs'
 import {
+  TRADE_PILL_STACK_LEFT_PX,
+  TRADE_PILL_STACK_TOP_DESKTOP_PX,
+  TRADE_PILL_STACK_TOP_MOBILE_PX,
   estimateTradeLabelWidthPx,
   tradeLabelPlacement,
+  tradePillStackTopPx,
 } from '../src/services/tradeLabelPosition.ts'
 import {
   friendlyAdminError,
@@ -47,7 +51,16 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
   assert(phone.side === 'right' && phone.left + pill <= 360 - 64, 'phone: label fits left of price axis')
   const trade = read('src/pages/Trade.tsx')
   assert(!trade.includes("left: mark.x"), 'open-trade pill no longer centered on candle (phone+desktop)')
-  assert(trade.includes('mark.labelLeft') && trade.includes('tradeLabelPlacement'), 'both charts use side placement')
+  // 2026-12-27: pills stack on the LEFT, right side only candle-close.
+  assert(trade.includes('renderTradePillStack(mobileMarks, true'), 'phone pills in left stack')
+  assert(trade.includes('renderTradePillStack(desktopMarks, false'), 'desktop pills in left stack')
+  assert(TRADE_PILL_STACK_LEFT_PX === 8, 'stack pinned to left edge')
+  assert(TRADE_PILL_STACK_TOP_MOBILE_PX >= 88, 'phone stack clears briefcase + 3-dot buttons')
+  assert(TRADE_PILL_STACK_TOP_DESKTOP_PX >= 48, 'desktop stack clears Indicators button')
+  assert(tradePillStackTopPx(0, 88) === 88, 'first trade pill at stack top')
+  assert(tradePillStackTopPx(1, 88) > tradePillStackTopPx(0, 88), 'second trade stacks below first')
+  assert(tradePillStackTopPx(2, 88) - tradePillStackTopPx(1, 88) === tradePillStackTopPx(1, 88) - tradePillStackTopPx(0, 88), 'stack spacing uniform, one by one')
+  assert(!trade.includes('bg-[#2f80ed] px-1.5'), 'no price pill on right side, only candle-closing countdown')
 }
 
 // 12: saved method validation/normalize + Success label + 48h text.
