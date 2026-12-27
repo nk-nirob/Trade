@@ -710,6 +710,74 @@ function rawLogPriceAtSecond(symbol: string, secondEpoch: number): number {
 }
 
 /**
+ * Natural candle size (the owner, 2026-12-28): without Candle
+ * Control a normal 1m candle must NOT reach the full height size —
+ * even its biggest natural body stays a little smaller than the
+ * height candle. Natural minute deviation is therefore capped at
+ * 0.08% from the minute open, while an Admin press can still push
+ * to the full 0.10% height limit (marketControl). Bodies stay
+ * varied below the cap; only the rare oversized minute is trimmed.
+ *
+ * Continuity: each minute's capped open is the previous minute's
+ * capped close (chained from the Asia/Dhaka day anchor, cached),
+ * so capping never detaches the next candle, and the capped close
+ * is a pure function of (symbol, minute) — identical on every
+ * device and immutable once closed.
+ */
+export const NATURAL_CANDLE_BODY_CAP = 0.0008
+
+const cappedMinuteOpenCache = new Map<string, Map<number, number>>()
+
+function cappedMinuteOpenLog(symbol: string, minuteStartSec: number): number {
+  let byMinute = cappedMinuteOpenCache.get(symbol)
+  if (!byMinute) {
+    byMinute = new Map()
+    cappedMinuteOpenCache.set(symbol, byMinute)
+  }
+  const cached = byMinute.get(minuteStartSec)
+  if (cached !== undefined) return cached
+  const prevCached = byMinute.get(minuteStartSec - 60)
+  if (prevCached !== undefined) {
+    const rawOpen = rawLogPriceAtSecond(symbol, minuteStartSec - 60)
+    const rawDev =
+      rawLogPriceAtSecond(symbol, minuteStartSec - 1) - rawOpen +
+      0.02 * (rawOpen - prevCached)
+    const openLog =
+      prevCached +
+      Math.min(NATURAL_CANDLE_BODY_CAP, Math.max(-NATURAL_CANDLE_BODY_CAP, rawDev))
+    byMinute.set(minuteStartSec, openLog)
+    return openLog
+  }
+  const dayStartSec =
+    Math.floor((minuteStartSec + DHAKA_OFFSET_SECONDS) / 86400) * 86400 -
+    DHAKA_OFFSET_SECONDS
+  // Start from the latest cached minute at/before the target (or the
+  // day anchor) and chain capped closes forward.
+  let startSec = dayStartSec
+  let openLog = rawLogPriceAtSecond(symbol, dayStartSec)
+  for (const [sec, log] of byMinute) {
+    if (sec <= minuteStartSec && sec > startSec) {
+      startSec = sec
+      openLog = log
+    }
+  }
+  if (byMinute.size > 20000) byMinute.clear()
+  byMinute.set(startSec, openLog)
+  for (let sec = startSec; sec < minuteStartSec; sec += 60) {
+    const rawOpen = rawLogPriceAtSecond(symbol, sec)
+    const rawDev =
+      rawLogPriceAtSecond(symbol, sec + 59) - rawOpen +
+      0.02 * (rawOpen - openLog)
+    openLog += Math.min(
+      NATURAL_CANDLE_BODY_CAP,
+      Math.max(-NATURAL_CANDLE_BODY_CAP, rawDev),
+    )
+    byMinute.set(sec + 60, openLog)
+  }
+  return openLog
+}
+
+/**
  * Simulated price at an exact second (epoch seconds, UTC) — the same
  * deterministic series the candles are built from. Live ticks must use
  * this (via `DemoPriceProvider`), never a separate random walk, or the
@@ -717,10 +785,17 @@ function rawLogPriceAtSecond(symbol: string, secondEpoch: number): number {
  */
 export function priceAtSecond(symbol: string, basePrice: number, secondEpoch: number): number {
   const minuteStart = Math.floor(secondEpoch / 60) * 60
-  const openLog = rawLogPriceAtSecond(symbol, minuteStart)
+  const rawOpenLog = rawLogPriceAtSecond(symbol, minuteStart)
   const rawLog = rawLogPriceAtSecond(symbol, secondEpoch)
-  const log = openLog + (rawLog - openLog) * candleGrowthFactor(secondEpoch)
-  return basePrice * Math.exp(log)
+  const cappedOpenLog = cappedMinuteOpenLog(symbol, minuteStart)
+  const dev =
+    (rawLog - rawOpenLog + 0.02 * (rawOpenLog - cappedOpenLog)) *
+    candleGrowthFactor(secondEpoch)
+  const cappedDev = Math.min(
+    NATURAL_CANDLE_BODY_CAP,
+    Math.max(-NATURAL_CANDLE_BODY_CAP, dev),
+  )
+  return basePrice * Math.exp(cappedOpenLog + cappedDev)
 }
 
 

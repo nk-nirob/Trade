@@ -618,6 +618,24 @@ export function isDriftEvent(e: MarketEvent): boolean {
   return parseDriftEventId(e.id) !== null
 }
 
+/**
+ * Press height-target glide (owner, 2026-12-28 screenshot): one
+ * Press UP/DOWN, no opposite press, yet the candle did NOT become
+ * height size. Two reasons: the fixed 0.03%/10s rate cannot reach
+ * 0.10% when pressed late in the minute, and the natural series
+ * moving opposite eats the push, so the BODY stays small even when
+ * the push reaches 0.10%. Press segments from this instant on are
+ * therefore height-target segments: the shared segment itself
+ * glides the displayed price from the press instant to exactly
+ * displayed-open +/- 0.10% (reached ~33s after the press, or 1s
+ * before the close when pressed late) and holds there to the
+ * close. It is a pure function of the one shared press event, so
+ * the Admin Panel being backgrounded or closed changes nothing —
+ * no timer anywhere drives it. Earlier segments keep the exact
+ * price path they always had (closed candles never move).
+ */
+export const PRESS_HEIGHT_TARGET_FROM_MS = 1_798_396_500_000
+
 export interface DriftSegment {
   direction: Direction
   /** Fixed drift rate (% per 10 seconds) — DRIFT_RATE_PCT_PER_10S. */
@@ -626,6 +644,10 @@ export interface DriftSegment {
   /** Stop/reverse instant; null while the drift is still running. */
   endMs: number | null
   startEventId: string
+  /** One press glides to the full height candle by the close. */
+  heightTarget: boolean
+  /** Minute close this press belongs to (height-target segments). */
+  closeMs: number | null
 }
 
 /**
@@ -664,11 +686,20 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
     const parsed = parseDriftEventId(event.id)
     if (parsed === null) continue
     if (open !== null) {
-      open.endMs = event.executeAtMs
+      // A stop/reverse in a LATER candle must not stretch this
+      // segment past its own candle close: the press ended at the
+      // close and the next candle ran naturally.
+      open.endMs =
+        open.endMs !== null
+          ? Math.min(open.endMs, event.executeAtMs)
+          : event.executeAtMs
       segments.push(open)
       open = null
     }
     if (parsed.action === 'start') {
+      const minuteCloseMs =
+        Math.floor(event.executeAtMs / 60_000) * 60_000 + 60_000
+      const heightTarget = event.executeAtMs >= PRESS_HEIGHT_TARGET_FROM_MS
       open = {
         direction: event.direction,
         ratePct: driftRateForEvent(event),
@@ -678,16 +709,29 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
         // reached, never beyond), then the next candle runs
         // naturally unless pressed again. Dhaka minute boundaries
         // are UTC minute boundaries (UTC+6 whole hours).
-        endMs:
-          event.executeAtMs >= 1798395000000
-            ? Math.floor(event.executeAtMs / 60_000) * 60_000 + 60_000
-            : null,
+        endMs: event.executeAtMs >= 1798395000000 ? minuteCloseMs : null,
         startEventId: event.id,
+        heightTarget,
+        closeMs: heightTarget ? minuteCloseMs : null,
       }
     }
   }
   if (open !== null) segments.push(open)
   return segments
+}
+
+/**
+ * Instant a height-target press glide reaches the full height
+ * candle: ~33s after the press at the fixed rate, but never later
+ * than 1s before the close — a late press still becomes the
+ * height candle and holds it into the close.
+ */
+export function pressGlideEndMs(segment: DriftSegment): number {
+  const byRate =
+    segment.startMs +
+    Math.ceil((MAX_DRIFT_TOTAL_PCT / segment.ratePct) * DRIFT_RATE_WINDOW_MS)
+  if (segment.closeMs === null) return byRate
+  return Math.max(segment.startMs + 1, Math.min(byRate, segment.closeMs - 1_000))
 }
 
 /** Drift % accumulated by one segment up to `atMs` (capped). */
@@ -738,12 +782,18 @@ export function activeDrift(
     if (segment.startMs > nowMs) continue
     if (segment.endMs !== null && segment.endMs <= nowMs) continue
     const driftedPct = driftSegmentPctAt(segment, nowMs)
+    // Height-target press: "capped" means the glide has reached
+    // the full height candle and is holding (see pressClosePins).
+    const glideDone =
+      segment.heightTarget &&
+      segment.closeMs !== null &&
+      nowMs >= pressGlideEndMs(segment)
     return {
       direction: segment.direction,
       ratePct: segment.ratePct,
       startMs: segment.startMs,
-      driftedPct,
-      capped: driftedPct >= MAX_DRIFT_TOTAL_PCT,
+      driftedPct: glideDone ? MAX_DRIFT_TOTAL_PCT : driftedPct,
+      capped: glideDone || driftedPct >= MAX_DRIFT_TOTAL_PCT,
     }
   }
   return null
@@ -2010,15 +2060,17 @@ export function basePriceAtMs(symbol: string, basePrice: number, atMs: number): 
  * building calls adjustedPriceAtMs thousands of times per build.
  */
 interface ClosePin {
-  kind: 'equal' | 'majority' | 'confirm'
+  kind: 'equal' | 'majority' | 'confirm' | 'press'
   level: number
   losingDirection: Direction | null
-  /** Deciding direction for majority/confirm pins. */
+  /** Deciding direction for majority/confirm/press pins. */
   direction: Direction | null
   timeframeSeconds: number
   candleCloseMs: number
   startMs: number
   endMs: number
+  /** Press pins: stop/reverse instant (close when never opposed). */
+  terminateMs: number
 }
 
 interface ClosePinDetail {
@@ -2027,6 +2079,13 @@ interface ClosePinDetail {
   level: number
   /** Price at the pin window start, without this pin. */
   startPrice: number
+  /**
+   * Multiplier the pin leaves behind after it ends: the full
+   * factor when it ran to the close, or the exact continuity
+   * offset at the stop/reverse instant for a press pin cut short
+   * (price never jumps when the owner stops or reverses).
+   */
+  frozenFactor: number
 }
 
 const closePinFactorsCache = new WeakMap<
@@ -2045,6 +2104,7 @@ function closePins(events: readonly MarketEvent[]): ClosePin[] {
       candleCloseMs: pin.candleCloseMs,
       startMs: pin.startMs,
       endMs: pin.endMs,
+      terminateMs: pin.candleCloseMs,
     })),
     ...majorityClosePins(events).map((pin) => ({
       kind: 'majority' as const,
@@ -2055,6 +2115,7 @@ function closePins(events: readonly MarketEvent[]): ClosePin[] {
       candleCloseMs: pin.candleCloseMs,
       startMs: pin.startMs,
       endMs: pin.endMs,
+      terminateMs: pin.candleCloseMs,
     })),
     ...confirmGapPins(events).map((pin) => ({
       kind: 'confirm' as const,
@@ -2065,9 +2126,30 @@ function closePins(events: readonly MarketEvent[]): ClosePin[] {
       candleCloseMs: pin.candleCloseMs,
       startMs: pin.startMs,
       endMs: pin.endMs,
+      terminateMs: pin.candleCloseMs,
     })),
+    // One-press height candle (owner, 2026-12-28): every
+    // height-target press segment glides to displayed-open
+    // +/- 0.10% and holds to the close unless stopped/reversed.
+    // Pure function of the shared press event — Admin Panel
+    // background/closed makes no difference.
+    ...driftSegments(events)
+      .filter((seg) => seg.heightTarget && seg.closeMs !== null)
+      .map((seg) => ({
+        kind: 'press' as const,
+        level: 0,
+        losingDirection: null,
+        direction: seg.direction,
+        timeframeSeconds: 60,
+        candleCloseMs: seg.closeMs as number,
+        startMs: seg.startMs,
+        endMs: pressGlideEndMs(seg),
+        terminateMs: Math.min(seg.endMs ?? (seg.closeMs as number), seg.closeMs as number),
+      })),
   ]
-  pins.sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+  pins.sort(
+    (a, b) => a.candleCloseMs - b.candleCloseMs || a.startMs - b.startMs,
+  )
   return pins
 }
 
@@ -2086,15 +2168,33 @@ function closePinFactors(
   const cached = byKey.get(key)
   if (cached !== undefined && cached.length === events.length) return cached.factors
   const factors: ClosePinDetail[] = []
-  let earlierPinFactor = 1
-  for (const pin of pins) {
+  for (let pinIndex = 0; pinIndex < pins.length; pinIndex++) {
+    const pin = pins[pinIndex]
+    // Earlier-pin multiplier for each reference instant. A press
+    // pin cut short by stop/reverse leaves its frozen continuity
+    // offset; a later press in the SAME candle supersedes it, so
+    // the superseded offset is excluded from this pin's open/close
+    // references (it still applies between stop and re-press).
+    let earlierPinFactor = 1
+    let startPinFactor = 1
+    for (let j = 0; j < pinIndex; j++) {
+      startPinFactor *= factors[j].frozenFactor
+      const superseded =
+        pins[j].kind === 'press' &&
+        pins[j].candleCloseMs === pin.candleCloseMs
+      if (!superseded) earlierPinFactor *= factors[j].frozenFactor
+    }
     const refMs = pin.candleCloseMs - 1
     const refPrice =
       basePriceAtMs(symbol, basePrice, refMs) *
       computeEventMultiplier(events, refMs) *
       earlierPinFactor
     let level = pin.level
-    if (pin.kind === 'majority' || pin.kind === 'confirm') {
+    if (
+      pin.kind === 'majority' ||
+      pin.kind === 'confirm' ||
+      pin.kind === 'press'
+    ) {
       // Height guarantee from the DISPLAYED candle open (owner
       // screenshot 2026-12-27 late: $1 DOWN pill, small green
       // candle at 00:01 — "candle er height size hoy nai"). The
@@ -2121,9 +2221,13 @@ function closePinFactors(
       const deciding: Direction = pin.direction ?? 'UP'
       const height = CANDLE_HEIGHT_LIMIT_PCT / 100
       level =
-        deciding === 'UP'
-          ? Math.max(level, displayedOpenPrice * (1 + height))
-          : Math.min(level, displayedOpenPrice * (1 - height))
+        pin.kind === 'press'
+          ? // One press = exactly the height candle from the
+            // displayed open, whichever way the natural series ran.
+            displayedOpenPrice * (deciding === 'UP' ? 1 + height : 1 - height)
+          : deciding === 'UP'
+            ? Math.max(level, displayedOpenPrice * (1 + height))
+            : Math.min(level, displayedOpenPrice * (1 - height))
       level = capSafetyGapTarget(deciding, level, displayedOpenPrice)
     }
     let factor = refPrice > 0 ? level / refPrice : 1
@@ -2155,9 +2259,30 @@ function closePinFactors(
     const startPrice =
       basePriceAtMs(symbol, basePrice, pin.startMs) *
       computeEventMultiplier(events, pin.startMs) *
-      earlierPinFactor
-    factors.push({ factor, level: effectiveLevel, startPrice })
-    earlierPinFactor *= factor
+      startPinFactor
+    // Frozen leftover: full factor when the pin ran to its close.
+    // A press pin stopped/reversed early freezes at the exact
+    // continuity offset of the glide at that instant, so price
+    // carries on naturally from where the glide left it — no jump.
+    let frozenFactor = factor
+    if (pin.kind === 'press' && pin.terminateMs < pin.candleCloseMs) {
+      const progress = equalPinProgressAt(pin, pin.terminateMs)
+      const glideAtTerminate =
+        startPrice > 0 && effectiveLevel > 0
+          ? Math.exp(
+              Math.log(startPrice) +
+                (Math.log(effectiveLevel) - Math.log(startPrice)) * progress,
+            )
+          : 0
+      const nonPinAtTerminate =
+        basePriceAtMs(symbol, basePrice, pin.terminateMs) *
+        computeEventMultiplier(events, pin.terminateMs) *
+        earlierPinFactor
+      if (glideAtTerminate > 0 && nonPinAtTerminate > 0) {
+        frozenFactor = glideAtTerminate / nonPinAtTerminate
+      }
+    }
+    factors.push({ factor, level: effectiveLevel, startPrice, frozenFactor })
   }
   byKey.set(key, { length: events.length, factors })
   return factors
@@ -2184,7 +2309,9 @@ export function adjustedPriceAtMs(
   // the open at most once, and it closes exactly on target.
   for (let i = pins.length - 1; i >= 0; i--) {
     const pin = pins[i]
-    if (atMs >= pin.startMs && atMs < pin.candleCloseMs) {
+    const glideUntilMs =
+      pin.kind === 'press' ? pin.terminateMs : pin.candleCloseMs
+    if (atMs >= pin.startMs && atMs < glideUntilMs) {
       const detail = factors[i]
       if (detail.startPrice > 0 && detail.level > 0) {
         const progress = equalPinProgressAt(pin, atMs)
@@ -2194,6 +2321,10 @@ export function adjustedPriceAtMs(
         )
         // Later pins (overlapping short closes) still apply.
         for (let j = i + 1; j < pins.length; j++) {
+          if (pins[j].kind === 'press' && atMs >= pins[j].terminateMs) {
+            glide *= factors[j].frozenFactor
+            continue
+          }
           const p = equalPinProgressAt(pins[j], atMs)
           if (p > 0) glide *= Math.pow(factors[j].factor, p)
         }
@@ -2203,7 +2334,22 @@ export function adjustedPriceAtMs(
     }
   }
   for (let i = 0; i < pins.length; i++) {
-    const progress = equalPinProgressAt(pins[i], atMs)
+    const pin = pins[i]
+    if (pin.kind === 'press') {
+      if (atMs < pin.terminateMs) continue
+      // A later press in the same candle supersedes this pin's
+      // frozen offset from its start instant onward.
+      const superseded = pins.some(
+        (other, j) =>
+          j > i &&
+          other.kind === 'press' &&
+          other.candleCloseMs === pin.candleCloseMs &&
+          other.startMs <= atMs,
+      )
+      if (!superseded) price *= factors[i].frozenFactor
+      continue
+    }
+    const progress = equalPinProgressAt(pin, atMs)
     if (progress > 0) price *= Math.pow(factors[i].factor, progress)
   }
   return price

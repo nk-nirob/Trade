@@ -2384,6 +2384,88 @@ console.log('one command one candle + gradual movement (2026-12-27)')
     approx(driftFactorAt(pressAtOpen, T + 34_000), 0.999, 1e-9) &&
     approx(driftFactorAt(pressAtOpen, T + 59_999), 0.999, 1e-9) &&
     activeDrift(pressAtOpen, T + 40_000)?.capped === true)
+  // One press = height candle, background-proof (owner screenshot
+  // 2026-12-28: pressed one way, no opposite press, candle never
+  // became height size). The shared press segment glides to
+  // displayed-open +/- 0.10% by the close — late press and natural
+  // opposite movement included — with no timer driving it, so the
+  // Admin Panel background/closed changes nothing.
+  const P = 1_798_396_800_000 // minute-aligned, after press-glide cutoff
+  for (const pressOffsetSec of [0, 20, 40, 50]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const press = [ev({
+        id: buildDriftEventId('start', P + pressOffsetSec * 1000, 200 + pressOffsetSec),
+        direction: dir, magnitudePct: DRIFT_RATE_PCT_PER_10S,
+        executeAtMs: P + pressOffsetSec * 1000,
+        createdAtMs: P + pressOffsetSec * 1000, marketId: 'nkb',
+      })]
+      const candle = adjustedClosedCandle('NKB', 100, press, P / 1000, 60)
+      const bodyPct = Math.abs(candle.close / candle.open - 1) * 100
+      check(
+        `one press ${dir} at :${String(pressOffsetSec).padStart(2, '0')} closes height candle, no opposite press`,
+        bodyPct >= 0.099 && bodyPct <= 0.101 &&
+          (dir === 'UP' ? candle.close > candle.open : candle.close < candle.open),
+        `body=${bodyPct} ${JSON.stringify(candle)}`,
+      )
+      // Background/closed panel: price is a pure function of the
+      // shared event — a fresh client with only the event computes
+      // the identical height close.
+      check(
+        `one press ${dir} at :${String(pressOffsetSec).padStart(2, '0')} identical for fresh client (background-proof)`,
+        adjustedPriceAtMs('NKB', 100, [...press], P + 59_999) ===
+          adjustedPriceAtMs('NKB', 100, press, P + 59_999),
+      )
+    }
+  }
+  // Early press reaches height and HOLDS it to the close.
+  const earlyPress = [ev({
+    id: buildDriftEventId('start', P, 260), direction: 'UP',
+    magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: P, createdAtMs: P,
+    marketId: 'nkb',
+  })]
+  const earlyCandle = adjustedClosedCandle('NKB', 100, earlyPress, P / 1000, 60)
+  check('early press holds height size from ~34s to close',
+    approx(adjustedPriceAtMs('NKB', 100, earlyPress, P + 40_000), earlyCandle.close, 1e-9) &&
+    approx(adjustedPriceAtMs('NKB', 100, earlyPress, P + 59_999), earlyCandle.close, 1e-9) &&
+    activeDrift(earlyPress, P + 40_000)?.capped === true)
+  // Next candle natural: no press, body below height size again.
+  const nextCandle = adjustedClosedCandle('NKB', 100, earlyPress, P / 1000 + 60, 60)
+  check('next candle after press runs naturally (below height size)',
+    Math.abs(nextCandle.close / nextCandle.open - 1) * 100 < 0.099,
+    JSON.stringify(nextCandle))
+  // Opposite press reverses to the opposite height candle, no jump.
+  const reversed = [
+    ev({ id: buildDriftEventId('start', P + 5_000, 261), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: P + 5_000,
+      createdAtMs: P + 5_000, marketId: 'nkb' }),
+    ev({ id: buildDriftEventId('start', P + 35_000, 262), direction: 'DOWN',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: P + 35_000,
+      createdAtMs: P + 35_000, marketId: 'nkb' }),
+  ]
+  const reversedCandle = adjustedClosedCandle('NKB', 100, reversed, P / 1000, 60)
+  check('opposite press closes opposite height candle',
+    reversedCandle.close < reversedCandle.open &&
+    Math.abs(reversedCandle.close / reversedCandle.open - 1) * 100 >= 0.099,
+    JSON.stringify(reversedCandle))
+  check('opposite press has no price jump at the press instant',
+    Math.abs(
+      adjustedPriceAtMs('NKB', 100, reversed, P + 35_000) /
+        adjustedPriceAtMs('NKB', 100, reversed, P + 34_999) - 1,
+    ) < 0.0005)
+  // STOP cut short: no jump, then natural movement from there.
+  const stopped = [
+    ev({ id: buildDriftEventId('start', P + 5_000, 263), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: P + 5_000,
+      createdAtMs: P + 5_000, marketId: 'nkb' }),
+    ev({ id: buildDriftEventId('stop', P + 25_000, 264), direction: 'UP',
+      magnitudePct: 0.01, executeAtMs: P + 25_000,
+      createdAtMs: P + 25_000, marketId: 'nkb' }),
+  ]
+  check('STOP has no price jump at the stop instant',
+    Math.abs(
+      adjustedPriceAtMs('NKB', 100, stopped, P + 25_000) /
+        adjustedPriceAtMs('NKB', 100, stopped, P + 24_999) - 1,
+    ) < 0.0005)
   const controlsSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   check('panel: press feedback is instant (optimistic + pointerdown)',
     controlsSrc2.includes('optimisticDrift') &&

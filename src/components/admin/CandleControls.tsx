@@ -500,8 +500,14 @@ export default function CandleControls() {
               CANDLE_HEIGHT_LIMIT_PCT,
             ),
             capped:
-              (DRIFT_RATE_PCT_PER_10S * Math.max(0, nowMs - optimisticDrift.tapMs)) / 10_000 >=
-              CANDLE_HEIGHT_LIMIT_PCT,
+              nowMs >=
+              Math.min(
+                optimisticCloseMs - 1_000,
+                optimisticDrift.tapMs +
+                  Math.ceil(
+                    (CANDLE_HEIGHT_LIMIT_PCT / DRIFT_RATE_PCT_PER_10S) * 10_000,
+                  ),
+              ),
           }
       : snapshotDrift
   // Shared snapshot caught up with the tap: drop the optimistic
@@ -695,8 +701,10 @@ export default function CandleControls() {
     setSuccess(
       action === 'stop'
         ? `${market.symbol} drift stopped — the price now moves naturally again.`
-        : `${market.symbol} is now drifting slowly ${driftDirection}. ` +
-            'Press the same direction again to stop, or the opposite to reverse.',
+        : `${market.symbol} is now moving ${driftDirection} to the full ` +
+            'height candle. It keeps moving even if this panel goes to ' +
+            'the background. Press the same direction again to stop, or ' +
+            'the opposite to reverse.',
     )
     try {
       await driftEvent({
@@ -921,10 +929,12 @@ export default function CandleControls() {
           Press UP or DOWN once and the price moves that way from exactly
           where it is now — {DRIFT_RATE_PCT_PER_10S}% every 10 seconds, a
           little faster than normal movement, not much, and no instant
-          jump. It keeps moving that way until you press again: same
-          direction stops it, opposite direction reverses it from the
-          current position at the same gentle speed. One candle can be
-          pushed at most 0.10% tall, so it never becomes giant.
+          jump. One press keeps moving that way until the candle reaches
+          the full 0.10% height size, then holds there and closes at that
+          size — even if this panel goes to the background or is closed.
+          Same direction stops it, opposite direction reverses it from the
+          current position. The next candle runs naturally unless you
+          press again.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time
