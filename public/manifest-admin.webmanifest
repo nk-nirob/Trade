@@ -28,5 +28,10 @@
   "scope": "/",
   "short_name": "CRYPTONIXX Admin",
   "start_url": "/",
-  "theme_color": "#050812"
+  "theme_color": "#050812",
+  "prefer_related_applications": false,
+  "categories": [
+    "finance",
+    "productivity"
+  ]
 }

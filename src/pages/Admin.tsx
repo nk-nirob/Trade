@@ -87,6 +87,7 @@ import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
 import {
+  installGuidanceText,
   isInstalledAppDisplay,
   isIosDevice,
   promptInstall,
@@ -1101,7 +1102,7 @@ export default function Admin({
                 {isIosDevice()
                   ? ' On iPhone: tap Share, then Add to Home Screen, open the app, sign in to the Admin Panel and allow notifications.'
                   : installGuidance && !installPrompt
-                    ? ' If Chrome does not start the install, use the browser menu: Install app / Add to Home screen.'
+                    ? ` ${installGuidanceText('CRYPTONIXX Admin')}`
                     : ''}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">

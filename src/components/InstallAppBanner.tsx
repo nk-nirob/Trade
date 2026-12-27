@@ -2,21 +2,21 @@ import { useEffect, useState } from 'react'
 import { Download, X } from 'lucide-react'
 import {
   INSTALL_BANNER_DISMISS_KEY,
+  installGuidanceText,
   isInstalledAppDisplay,
-  isIosDevice,
   promptInstall,
   shouldShowInstallBanner,
   subscribeInstallPrompt,
 } from '../services/installApp'
 
 /**
- * User-panel Install app banner (the owner, 2026-12-26): like the Admin
- * Panel banner, but for website users — people who logged in through
- * the website can download/install the CRYPTONIXX app for faster
- * access and notifications. Shows every login/entry on the web
- * until installed; "Not now" hides it only for that session.
- * Hidden inside the installed app; iOS gets Add to Home Screen
- * guidance.
+ * User-panel Install app banner: compact slim bar so it never
+ * covers the chart controls or Buy/Sell on phone (it sits under
+ * the top bar on small screens, bottom-right on desktop).
+ * Shows every login/entry on the web until installed; "Not now"
+ * hides it only for that session. Pressing Install starts
+ * Chrome's install dialog immediately when offered; otherwise
+ * clear step-by-step guidance is shown.
  */
 export default function InstallAppBanner({
   isRegistered,
@@ -55,8 +55,6 @@ export default function InstallAppBanner({
   }
 
   const dismiss = () => {
-    // Session only: next login/entry on the web it shows again,
-    // until the app is installed (the owner, 2026-12-26).
     setSessionDismissed(true)
     try {
       window.sessionStorage.setItem(INSTALL_BANNER_DISMISS_KEY, '1')
@@ -66,45 +64,27 @@ export default function InstallAppBanner({
   }
 
   return (
-    <div className="fixed right-3 bottom-20 left-3 z-[90] mx-auto max-w-md rounded-2xl border border-ink-600 bg-ink-900/95 px-4 py-3 shadow-2xl backdrop-blur sm:right-4 sm:bottom-4 sm:left-auto sm:mx-0 sm:w-96">
-      <div className="flex items-start gap-3">
-        <Download className="mt-0.5 h-5 w-5 shrink-0 text-accent" />
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-bold text-white">
-            Install the CRYPTONIXX app
-          </p>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Download the app for faster access to your account and
-            notifications, right from your home screen.
-            {isIosDevice()
-              ? ' On iPhone: tap Share, then Add to Home Screen.'
-              : showGuidance && !installPrompt
-                ? ' If Chrome does not start the install, use the browser menu: Install app / Add to Home screen.'
-                : ''}
-          </p>
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                // Pressing download starts Chrome's install dialog
-                // immediately when Chrome has offered it.
-                void promptInstall().then((outcome) => {
-                  if (outcome === 'unavailable') setShowGuidance(true)
-                })
-              }}
-              className="rounded-xl bg-accent px-4 py-2 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
-            >
-              Install app
-            </button>
-            <button
-              type="button"
-              onClick={dismiss}
-              className="rounded-xl border border-ink-600 px-4 py-2 text-sm font-bold text-slate-200 hover:bg-ink-800"
-            >
-              Not now
-            </button>
-          </div>
-        </div>
+    <div className="fixed top-[4.25rem] right-3 left-3 z-[90] mx-auto max-w-md rounded-2xl border border-ink-600 bg-ink-900/95 px-3 py-2.5 shadow-2xl backdrop-blur sm:top-auto sm:right-4 sm:bottom-4 sm:left-auto sm:mx-0 sm:w-96 sm:px-4 sm:py-3">
+      <div className="flex items-center gap-2.5">
+        <Download className="h-5 w-5 shrink-0 text-accent" />
+        <p className="min-w-0 flex-1 text-sm font-bold text-white">
+          Install the CRYPTONIXX app
+          <span className="mt-0.5 hidden text-xs font-normal text-slate-400 sm:block">
+            Faster access and notifications from your home screen.
+          </span>
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            void promptInstall().then((outcome) => {
+              if (outcome === 'unavailable') setShowGuidance(true)
+              if (outcome === 'accepted') dismiss()
+            })
+          }}
+          className="shrink-0 rounded-xl bg-accent px-3.5 py-2 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+        >
+          Install app
+        </button>
         <button
           type="button"
           aria-label="Dismiss install banner"
@@ -114,6 +94,18 @@ export default function InstallAppBanner({
           <X className="h-4 w-4" />
         </button>
       </div>
+      {showGuidance && !installPrompt && (
+        <p className="mt-2 rounded-xl bg-ink-800 px-3 py-2 text-xs leading-relaxed text-slate-200">
+          {installGuidanceText('CRYPTONIXX')}
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={dismiss}
+        className="mt-1.5 hidden text-xs font-semibold text-slate-400 hover:text-white sm:block"
+      >
+        Not now
+      </button>
     </div>
   )
 }

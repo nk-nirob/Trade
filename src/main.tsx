@@ -29,13 +29,13 @@ startServerClockSync()
 // only admins who allow get notifications. Network-only fetch
 // handler, no caching, so it can never serve a stale shell.
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    void navigator.serviceWorker
-      .register('/firebase-messaging-sw.js', { scope: '/' })
-      .catch(() => {
-        // Unsupported/blocked: app works exactly as before.
-      })
-  })
+  // Register immediately (not on window load): Chrome checks
+  // installability early, and a late SW can mean no install offer.
+  void navigator.serviceWorker
+    .register('/firebase-messaging-sw.js', { scope: '/' })
+    .catch(() => {
+      // Unsupported/blocked: app works exactly as before.
+    })
 }
 
 createRoot(document.getElementById('root')!).render(

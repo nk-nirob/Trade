@@ -183,3 +183,14 @@ export async function promptInstall(): Promise<
     return 'unavailable'
   }
 }
+
+/** Clear steps when Chrome has not offered an install prompt. */
+export function installGuidanceText(appName = 'CRYPTONIXX'): string {
+  if (isIosDevice()) {
+    return `On iPhone/iPad: tap the Share button, then "Add to Home Screen", then Add. The ${appName} app icon will appear on your home screen.`
+  }
+  if (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)) {
+    return `In Chrome on Android: tap the ⋮ menu (top right), then "Install app" or "Add to Home screen", then Install. If you do not see it, refresh once and wait a few seconds, then tap Install again.`
+  }
+  return `In Chrome on desktop: click the install icon in the address bar, or open the ⋮ menu and choose "Install ${appName}". If you do not see it, refresh once and wait a few seconds, then click Install again.`
+}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Download, X } from 'lucide-react'
 import {
   isInstalledAppDisplay,
-  isIosDevice,
+  installGuidanceText,
   promptInstall,
   shouldShowInstallButton,
   subscribeInstallPrompt,
@@ -71,7 +71,7 @@ export default function InstallAppButton({
         <Download className="h-5 w-5" />
       </button>
       {showGuidance && (
-        <span className="absolute top-full right-0 z-[95] mt-2 block w-64 rounded-2xl border border-ink-600 bg-ink-900 p-3 shadow-2xl">
+        <span className="absolute top-full right-0 z-[95] mt-2 block w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-ink-600 bg-ink-900 p-3 shadow-2xl">
           <span className="flex items-start justify-between gap-2">
             <span className="text-sm font-bold text-white">
               Install the {appName} app
@@ -86,9 +86,7 @@ export default function InstallAppButton({
             </button>
           </span>
           <span className="mt-1 block text-xs text-slate-400">
-            {isIosDevice()
-              ? 'On iPhone: tap Share, then Add to Home Screen.'
-              : 'Use the browser menu: Install app / Add to Home screen.'}
+            {installGuidanceText(appName)}
           </span>
         </span>
       )}

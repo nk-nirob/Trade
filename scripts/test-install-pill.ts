@@ -142,3 +142,15 @@ if (failures > 0) {
 } else {
   console.log('all install-pill checks passed')
 }
+
+// --- Compact banner + clear guidance (2026-12-27 phone screenshot) ---
+check('banner compact top bar on phone (does not cover Buy/Sell)',
+  banner.includes('top-[4.25rem]') && !banner.includes('bottom-20'))
+check('banner shows clear guidance when prompt unavailable',
+  banner.includes('installGuidanceText') && banner.includes('showGuidance && !installPrompt'))
+check('SW registered immediately, not on window load',
+  main.includes("navigator.serviceWorker") && !main.includes("addEventListener('load'"))
+check('guidance covers Android/desktop/iOS steps',
+  installApp.includes('installGuidanceText') &&
+    installApp.includes('Add to Home Screen') &&
+    installApp.includes('address bar'))
