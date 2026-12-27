@@ -24,7 +24,8 @@ import {
   type DocumentData,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
-import { mergeAutoTradesPure, parseAutoContributionData, type LiveTradeDoc } from './marketControl'
+import { equalSettlementDirectiveFallback, mergeAutoTradesPure, parseAutoContributionData, type AutoSettlementDirective, type LiveTradeDoc } from './marketControl'
+import type { MarketEvent } from '../types'
 import { serverNowMs } from './serverClock'
 
 export const AUTO_TOTALS_COLLECTION = 'autoTradeTotals'
@@ -117,4 +118,42 @@ export function subscribeAutoContributions(
     if (retryTimer !== null) clearTimeout(retryTimer)
     if (unsub !== null) unsub()
   }
+}
+
+/* Settlement fallback context, registered by the scheduler sweep:
+ * latest merged Auto trades (admin liveTrades + contributions +
+ * own) and explicit Auto OFF markets. Auto is ON by default, so a
+ * market only blocks the fallback when the scheduler registered an
+ * explicit saved OFF for it. */
+let autoTradesSnapshot: LiveTradeDoc[] = []
+let autoDisabledMarkets = new Set<string>()
+export function setAutoSettlementContext(
+  trades: LiveTradeDoc[],
+  disabledMarketIds: readonly string[],
+): void {
+  autoTradesSnapshot = trades
+  autoDisabledMarkets = new Set(disabledMarketIds)
+}
+
+/**
+ * Equal-totals settlement fallback for one expiring LIVE position:
+ * refund side REFUND, other side LOSS, even when no marker landed
+ * on this client. Null = not equal / Auto OFF / manual close.
+ */
+export function equalSettlementFallback(input: {
+  marketId: string
+  expiryMs: number
+  createdAtMs?: number
+  events: readonly MarketEvent[]
+  projectedClosePrice?: number
+}): AutoSettlementDirective | null {
+  if (autoDisabledMarkets.has(input.marketId)) return null
+  return equalSettlementDirectiveFallback({
+    trades: mergeAutoTrades(autoTradesSnapshot, ownAutoTrades),
+    events: input.events,
+    marketId: input.marketId,
+    expiryMs: input.expiryMs,
+    createdAtMs: input.createdAtMs,
+    projectedClosePrice: input.projectedClosePrice,
+  })
 }

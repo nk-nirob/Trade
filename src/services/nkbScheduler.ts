@@ -128,7 +128,7 @@ import {
 import { subscribeMarketSettings } from './marketSettings'
 import { serverNowMs, subscribeServerClock } from './serverClock'
 import { subscribeAllLiveTrades } from './liveTrades'
-import { getOwnAutoTrades, mergeAutoTrades, subscribeAutoContributions } from './autoTotals'
+import { getOwnAutoTrades, mergeAutoTrades, setAutoSettlementContext, subscribeAutoContributions } from './autoTotals'
 import { CHART_TIMEFRAMES } from './otcPairs'
 import { publishSignals } from './signals'
 import { subscribeChartUploads } from './chartUploads'
@@ -479,6 +479,14 @@ function sweepAutoMode(): void {
   // racing write exactly one decision; admin/server are fallback.
   if (latestSettings === null) return
   const now = serverNowMs()
+  // Settlement fallback context: equal totals must refund/lose at
+  // settlement even if this sweep's marker never landed.
+  setAutoSettlementContext(
+    autoTrades(),
+    latestMarkets
+      .map((m) => marketIdOf(m))
+      .filter((id) => !autoModeSettingFor(latestSettings!, id).enabled),
+  )
   // the owner's corrected rule (2026-12-21): Auto is the default even
   // while he sits in the Admin Panel / Candle Control. Only a
   // candle he actively controls (manual directive for that close,

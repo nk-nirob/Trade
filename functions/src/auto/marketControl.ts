@@ -1133,6 +1133,8 @@ interface LatestEqualMarker {
   candleCloseMs: number
   refund: Direction | null
   refundEntryLevel: number | null
+  /** Local pin overlay (never shared): shared markers outrank it. */
+  isLocal: boolean
 }
 
 /** Latest equal marker for one close, or null (cleared/manual-void). */
@@ -1158,6 +1160,7 @@ function latestEqualMarkerForClose(
           candleCloseMs: marker.candleCloseMs,
           refund: marker.refundDirection,
           refundEntryLevel: marker.refundEntryLevel,
+          isLocal: event.actorUid === 'local-auto',
         }
       }
       continue
@@ -1267,6 +1270,8 @@ interface LatestMajorityMarker {
   candleCloseMs: number
   losing: Direction | null
   targetLevel: number | null
+  /** Local pin overlay (never shared): shared markers outrank it. */
+  isLocal: boolean
 }
 
 function latestMajorityMarkerForClose(
@@ -1291,6 +1296,7 @@ function latestMajorityMarkerForClose(
           candleCloseMs: marker.candleCloseMs,
           losing: marker.losingDirection,
           targetLevel: marker.targetLevel,
+          isLocal: event.actorUid === 'local-auto',
         }
       }
       continue
@@ -1593,9 +1599,16 @@ export function autoSettlementDirectiveForClose(
   const equal = latestEqualMarkerForClose(events, candleCloseMs)
   const majority = latestMajorityMarkerForClose(events, candleCloseMs)
   if (equal !== null && majority !== null) {
+    // A shared marker always outranks a local pin overlay: local
+    // pin indexes are inflated (+1000) so they never collide with
+    // shared writes, which made a stale local majority pin beat a
+    // shared equal refund marker — one side refunded by price and
+    // the other profited (the owner, 2026-12-27 screenshot $1/$1).
     const equalWins =
-      equal.index > majority.index ||
-      (equal.index === majority.index && equal.executeAtMs >= majority.executeAtMs)
+      equal.isLocal !== majority.isLocal
+        ? !equal.isLocal
+        : equal.index > majority.index ||
+          (equal.index === majority.index && equal.executeAtMs >= majority.executeAtMs)
     if (equalWins) {
       return equal.refund === null
         ? null
@@ -2811,6 +2824,33 @@ export function totalsExpiringAtClose(
   for (const trade of trades) {
     if (trade.marketId !== marketId) continue
     if (!tradeCountsForAutoClose(trade, candleCloseMs)) continue
+    addToTotals(totals, trade)
+  }
+  return roundTotals(totals)
+}
+
+/**
+ * Admin Live-totals DISPLAY totals: every currently-open LIVE trade
+ * on the market, local-time + duration-only together, whatever its
+ * expiry — a 1m duration trade placed at :10 expires at :10 next
+ * minute, so exact-close filtering showed UP/DOWN $0.00 right after
+ * trading (the owner, 2026-12-27 screenshot). Retained short trades
+ * assigned to this candle close still count after they expire.
+ * The Auto DECISION keeps using totalsExpiringAtClose per close.
+ */
+export function openLiveTotalsForMarket(
+  trades: readonly LiveTradeDoc[],
+  marketId: string,
+  candleCloseMs: number,
+  nowMs: number,
+): DirectionTotals {
+  const totals = { ...EMPTY_TOTALS }
+  for (const trade of trades) {
+    if (trade.marketId !== marketId) continue
+    const open = trade.expiryMs > nowMs
+    const retainedForClose =
+      candleCloseMs >= nowMs && tradeCountsForAutoClose(trade, candleCloseMs)
+    if (!open && !retainedForClose) continue
     addToTotals(totals, trade)
   }
   return roundTotals(totals)
@@ -4237,16 +4277,26 @@ export function localAutoPinEvents(input: {
     } else if (!isAutoSweepWindow(input.nowMs, candleCloseMs, timeframeSeconds)) {
       continue
     }
+    // Only a SHARED marker suppresses the local pin. The previous
+    // local pin is merged into input.events by the channel, so
+    // counting it here froze the first decision for the close:
+    // $1 UP alone pinned majority-UP, then $1 DOWN made totals
+    // equal but no equal pin ever formed and the other side
+    // profited instead of losing (the owner, 2026-12-27).
+    // Regenerating every sweep + stabilizeLocalAutoPins keeps the
+    // decision lock against flicker while genuine totals changes
+    // (majority -> equal, equal -> majority) replace the pin.
+    const sharedEvents = input.events.filter((e) => e.actorUid !== 'local-auto')
     if (
-      majorityLosingDirectionForClose(input.events, candleCloseMs) !== null ||
-      equalRefundDirectionForClose(input.events, candleCloseMs) !== null
+      majorityLosingDirectionForClose(sharedEvents, candleCloseMs) !== null ||
+      equalRefundDirectionForClose(sharedEvents, candleCloseMs) !== null
     ) continue
     const projectedClosePrice = adjustedPriceAtMs(
-      input.market.symbol, input.market.basePrice, input.events, candleCloseMs - 1,
+      input.market.symbol, input.market.basePrice, sharedEvents, candleCloseMs - 1,
     )
     const result = decideAutoForClose({
       trades: input.trades,
-      events: input.events,
+      events: sharedEvents,
       marketId: input.marketId,
       candleCloseMs,
       nowMs: Math.min(input.nowMs, candleCloseMs - 1),
@@ -4255,7 +4305,7 @@ export function localAutoPinEvents(input: {
     })
     if (!result) continue
     const candleOpenPrice = adjustedPriceAtMs(
-      input.market.symbol, input.market.basePrice, input.events,
+      input.market.symbol, input.market.basePrice, sharedEvents,
       candleCloseMs - Math.min(timeframeSeconds, 60) * 1000,
     )
     const index = nextAutoEventIndex(input.events, candleCloseMs) + 1000
@@ -4292,6 +4342,54 @@ export function localAutoPinEvents(input: {
     }
   }
   return out
+}
+
+/**
+ * Settlement-time equal fallback (the owner, 2026-12-27 screenshot:
+ * $1 UP + $1 DOWN, one side refunded and the other PROFITED).
+ * When no marker reached this client — sweep missed the last
+ * seconds, shared write denied, local pin suppressed/stale — the
+ * equal decision is re-derived at settlement from the totals this
+ * client can see (own open LIVE trades + contributions + admin
+ * liveTrades), so the refund side is REFUND and the other side is
+ * LOSS by marker, never profit by price. The refund side is the
+ * decideAutoForClose choice: the side whose entry level, closed
+ * at, also loses the other side by price when such a side exists
+ * (refund UP at its highest entry above every DOWN entry, or
+ * refund DOWN at its lowest entry below every UP entry). When
+ * entries overlap (UP entry below DOWN entry) NO close price can
+ * refund one side and lose the other by price, so the marker
+ * outcome is the guarantee. Manual Confirm at the close and
+ * unequal totals return null (ordinary/manual settlement).
+ */
+export function equalSettlementDirectiveFallback(input: {
+  trades: readonly LiveTradeDoc[]
+  events: readonly MarketEvent[]
+  marketId: string
+  expiryMs: number
+  createdAtMs?: number
+  projectedClosePrice?: number
+}): AutoSettlementDirective | null {
+  const candleCloseMs = autoDecisionCloseMs({
+    expiryMs: input.expiryMs,
+    createdAtMs: input.createdAtMs ?? Number.NaN,
+  })
+  if (!Number.isFinite(candleCloseMs)) return null
+  const sharedEvents = input.events.filter((e) => e.actorUid !== 'local-auto')
+  const result = decideAutoForClose({
+    trades: input.trades,
+    events: sharedEvents,
+    marketId: input.marketId,
+    candleCloseMs,
+    // Final-instant totals even when settling after the close.
+    nowMs: candleCloseMs - 1,
+    thresholdUsd: 0,
+    projectedClosePrice: input.projectedClosePrice,
+  })
+  if (result === null || result.kind !== 'equal' || result.refundDirection === null) {
+    return null
+  }
+  return { kind: 'equal', refundDirection: result.refundDirection }
 }
 
 /**

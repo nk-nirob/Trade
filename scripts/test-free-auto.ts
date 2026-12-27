@@ -1,6 +1,7 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import type { MarketEvent } from '../src/types/index.ts'
 
 const close = 1767000060000
 const mk = (id: string, direction: 'UP' | 'DOWN', amountUsd: number, entryPrice: number): LiveTradeDoc => ({
@@ -43,8 +44,12 @@ const open = adjustedPriceAtMs('USD/BDT', 122.5, [], close - 60000)
 const pinnedClose = adjustedPriceAtMs('USD/BDT', 122.5, pins, close - 1)
 assert.ok(pinnedClose <= open * (1 - 0.001) + 1e-9, `height close ${pinnedClose} vs open ${open}`)
 assert.ok(pinnedClose < 122.88, 'majority UP entries crossed, minority DOWN wins by price')
-// Shared marker wins: no local pin when shared exists
-assert.equal(localAutoPinEvents({ trades: shot, events: pins, market, marketId: 'usd-bdt', setting: autoModeSettingFor(EMPTY_MARKET_SETTINGS,'usd-bdt'), nowMs: close - 3000 }).length, 0)
+// Shared marker wins: no local pin when a SHARED marker exists.
+// A previous LOCAL pin must not suppress regeneration (stale-pin
+// bug: $1 UP alone, then $1 DOWN equal, other side profited).
+const sharedPin = pins.map((e) => ({ ...e, actorUid: 'admin-uid' }))
+assert.equal(localAutoPinEvents({ trades: shot, events: sharedPin, market, marketId: 'usd-bdt', setting: autoModeSettingFor(EMPTY_MARKET_SETTINGS,'usd-bdt'), nowMs: close - 3000 }).length, 0)
+assert.equal(localAutoPinEvents({ trades: shot, events: pins, market, marketId: 'usd-bdt', setting: autoModeSettingFor(EMPTY_MARKET_SETTINGS,'usd-bdt'), nowMs: close - 3000 }).length, 1)
 // Last-19s oscillation regression: tick-by-tick monotonic glide,
 // colour crosses the open at most once, majority loses.
 {
@@ -201,3 +206,53 @@ console.log('test-free-auto: all checks pass')
   assert.ok(candleSrc.includes('openLiveTotalsForMarket('))
 }
 console.log('free-auto live totals display ok')
+
+// Equal $1 UP + $1 DOWN (owner screenshot): refund one side, other
+// LOSS never profit — same entry, overlapping entries (UP below
+// DOWN: no price refunds+loses, marker guarantees), and entries
+// where one refund side also loses the other by price.
+{
+  const setting = autoModeSettingFor(EMPTY_MARKET_SETTINGS, 'usd-bdt')
+  const outcome = (dir: string, fb: ReturnType<typeof equalSettlementDirectiveFallback>) =>
+    fb && fb.kind === 'equal' ? (dir === fb.refundDirection ? 'REFUND' : 'LOSS') : 'PRICE'
+  // Same entry both sides.
+  const same = [mk('s1','UP',1,122.5), mk('s2','DOWN',1,122.5)]
+  const fbSame = equalSettlementDirectiveFallback({ trades: same, events: [], marketId: 'usd-bdt', expiryMs: close, createdAtMs: close - 30000, projectedClosePrice: 122.5 })
+  assert.ok(fbSame && fbSame.kind === 'equal')
+  assert.deepEqual([outcome('UP', fbSame), outcome('DOWN', fbSame)].sort(), ['LOSS','REFUND'])
+  // Overlapping entries: UP 122.40 below DOWN 122.60.
+  const overlap = [mk('o1','UP',1,122.40), mk('o2','DOWN',1,122.60)]
+  const fbOverlap = equalSettlementDirectiveFallback({ trades: overlap, events: [], marketId: 'usd-bdt', expiryMs: close, createdAtMs: close - 30000, projectedClosePrice: 122.55 })
+  assert.ok(fbOverlap && fbOverlap.kind === 'equal')
+  assert.deepEqual([outcome('UP', fbOverlap), outcome('DOWN', fbOverlap)].sort(), ['LOSS','REFUND'])
+  // Refund side that loses other by price preferred: UP entries
+  // 122.40+122.80 ($0.50+$0.50) vs DOWN $1 at 122.60 -> refund UP
+  // at 122.80 closes above DOWN entry, DOWN loses by price too.
+  const pref = [mk('p1','UP',0.5,122.40), mk('p2','UP',0.5,122.80), mk('p3','DOWN',1,122.60)]
+  const decPref = decideAutoForClose({ trades: pref, events: [], marketId: 'usd-bdt', candleCloseMs: close, nowMs: close - 1000, thresholdUsd: 100, projectedClosePrice: 122.62 })
+  assert.equal(decPref?.refundDirection, 'UP')
+  assert.equal(decPref?.refundEntryLevel, 122.80)
+  // Unequal totals: no equal fallback.
+  assert.equal(equalSettlementDirectiveFallback({ trades: [mk('u1','UP',2,122.5), mk('u2','DOWN',1,122.5)], events: [], marketId: 'usd-bdt', expiryMs: close, createdAtMs: close - 30000 }), null)
+  // Stale local majority pin regenerates to equal pin when $1 DOWN
+  // joins $1 UP; stabilize replaces it (totals changed).
+  const oneSided = [mk('a1','UP',1,122.40)]
+  const pin1 = localAutoPinEvents({ trades: oneSided, events: [], market, marketId: 'usd-bdt', setting, nowMs: close - 3000 })
+  assert.equal(majorityLosingDirectionForClose(pin1, close), 'UP')
+  const pin2 = localAutoPinEvents({ trades: overlap, events: pin1, market, marketId: 'usd-bdt', setting, nowMs: close - 2000 })
+  assert.equal(pin2.length, 1)
+  assert.ok(equalRefundDirectionForClose(pin2, close) !== null)
+  const stabilized = stabilizeLocalAutoPins(pin1, pin2, close - 2000)
+  assert.ok(equalRefundDirectionForClose(stabilized, close) !== null)
+  assert.equal(majorityLosingDirectionForClose(stabilized, close), null)
+  // Shared equal marker outranks stale local majority pin (inflated
+  // local index must not beat shared refund marker).
+  const sharedEqual: MarketEvent = {
+    id: buildAutoEqualEventId(60, close, 0, 'DOWN', 122.60), direction: 'DOWN',
+    magnitudePct: 0.01, executeAtMs: close - 5000, source: 'auto', actorUid: 'admin-uid',
+    status: 'executed', createdAtMs: close - 5000, marketId: 'usd-bdt', candleCloseMs: close,
+  }
+  assert.deepEqual(autoSettlementDirectiveForClose([...pin1, sharedEqual], close),
+    { kind: 'equal', refundDirection: 'DOWN' })
+}
+console.log('equal refund/loss guarantee tests pass')

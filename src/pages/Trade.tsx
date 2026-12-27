@@ -169,7 +169,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
-import { setOwnAutoTrades } from '../services/autoTotals'
+import { equalSettlementFallback, setOwnAutoTrades } from '../services/autoTotals'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
 import {
@@ -296,7 +296,23 @@ function settlementDirectiveForPosition(position: Position) {
   if (!market) return null
   const events = getMarketEventsForSettlement(marketIdOf(market), serverNowMs())
   if (events === null) return null
-  return autoSettlementDirectiveForExpiry(events, position.expiresAt, position.createdAt)
+  const marker = autoSettlementDirectiveForExpiry(events, position.expiresAt, position.createdAt)
+  if (marker !== null) return marker
+  // Equal fallback (the owner, 2026-12-27: $1 UP + $1 DOWN, one
+  // refunded, the other profited): no marker landed, so re-derive
+  // the equal decision from visible LIVE totals at settlement —
+  // refund side REFUND, other side LOSS, never profit. LIVE only;
+  // Demo trades never count in Auto and settle by price.
+  if ((position.accountMode ?? 'demo') !== 'real') return null
+  return equalSettlementFallback({
+    marketId: marketIdOf(market),
+    expiryMs: position.expiresAt,
+    createdAtMs: position.createdAt,
+    events,
+    projectedClosePrice: settlementPriceAtExpiryMs(
+      position.symbol, market.basePrice, events, position.expiresAt,
+    ),
+  })
 }
 
 /**
