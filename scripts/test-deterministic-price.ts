@@ -201,6 +201,19 @@ const BASE_EURUSD = 1.085
     'live candle close equals the deterministic price at the current second',
   )
   assert(mid.time === T0 && mid.open === closed.open, 'live candle shares the closed candle open/time')
+
+  // Wick never moves: 5m live candle sampled every 5s across minute
+  // rollovers — high only rises, low only falls (owner, 2026-12-27).
+  let mono = true
+  let prevHigh = -Infinity
+  let prevLow = Infinity
+  for (let t = 0; t < 300; t += 5) {
+    const c = liveCandle(USD_BDT, BASE_BDT, T0, 300, (T0 + t) * 1000)
+    if (c.high < prevHigh - 1e-12 || c.low > prevLow + 1e-12) mono = false
+    prevHigh = Math.max(prevHigh, c.high)
+    prevLow = Math.min(prevLow, c.low)
+  }
+  assert(mono, 'live wick monotonic across minute rollovers (never moves up/down)')
 }
 
 // ---------------------------------------------------------------- OHLC sanity
@@ -269,7 +282,7 @@ const BASE_EURUSD = 1.085
 // ---------------------------------------------------------------- wick shaping
 // the owner (2026-12-27 latest): wick starts at the furthest point
 // reached and NEVER moves/disappears on reversal. Extremes anchored
-// to the open, capped at open +/- 0.12% (height limit).
+// to the open, capped at open +/- 0.10% (height limit).
 {
   for (const tf of [15, 30, 60, 300, 900]) {
     const candles = closedCandles(USD_BDT, BASE_BDT, tf, T0, 3000)
@@ -294,19 +307,19 @@ const BASE_EURUSD = 1.085
     // exceed on long timeframes, then high/low sit on the body).
     let capped = true
     for (const c of candles) {
-      if (c.high > Math.max(c.open, c.close) * Math.exp(0.0012) + 1e-9) capped = false
-      if (c.low < Math.min(c.open, c.close) * Math.exp(-0.0012) - 1e-9) capped = false
-      if (Math.log(c.high / c.open) > 0.0012 + Math.abs(Math.log(c.close / c.open)) + 1e-9) capped = false
+      if (c.high > Math.max(c.open, c.close) * Math.exp(0.0010) + 1e-9) capped = false
+      if (c.low < Math.min(c.open, c.close) * Math.exp(-0.0010) - 1e-9) capped = false
+      if (Math.log(c.high / c.open) > 0.0010 + Math.abs(Math.log(c.close / c.open)) + 1e-9) capped = false
     }
     assert(capped, `wick extremes capped from open ${tf}s`)
   }
   // Reversal: up excursion then down past open — upper wick stays
   // at the furthest point, lower wick forms, neither shrinks.
   const seq = [
-    shapeWicks({ time: 0, open: 100, high: 100.1, low: 99.99, close: 100.08 }),
-    shapeWicks({ time: 0, open: 100, high: 100.1, low: 99.95, close: 99.96 }),
-    shapeWicks({ time: 0, open: 100, high: 100.1, low: 99.9, close: 99.92 }),
-    shapeWicks({ time: 0, open: 100, high: 100.1, low: 99.9, close: 100.02 }),
+    shapeWicks({ time: 0, open: 100, high: 100.09, low: 99.99, close: 100.08 }),
+    shapeWicks({ time: 0, open: 100, high: 100.09, low: 99.95, close: 99.96 }),
+    shapeWicks({ time: 0, open: 100, high: 100.09, low: 99.91, close: 99.92 }),
+    shapeWicks({ time: 0, open: 100, high: 100.09, low: 99.91, close: 100.02 }),
   ]
   let monotonic = true
   for (let i = 1; i < seq.length; i++) {
@@ -315,14 +328,14 @@ const BASE_EURUSD = 1.085
   }
   assert(monotonic, 'wick never shrinks on reversal (high monotonic, low monotonic)')
   assert(
-    Math.abs(seq[3].high - 100.1) < 1e-9 && Math.abs(seq[3].low - 99.9) < 1e-9,
+    Math.abs(seq[3].high - 100.09) < 1e-9 && Math.abs(seq[3].low - 99.91) < 1e-9,
     'furthest extremes kept exactly after reversal',
   )
   const excursion = shapeWicks({ time: 0, open: 100, high: 101, low: 99, close: 100.05 })
   assert(
-    Math.abs(Math.log(excursion.high / 100) - 0.0012) < 1e-9 &&
-      Math.abs(Math.log(100 / excursion.low) - 0.0012) < 1e-9,
-    'giant excursions capped at open +/- 0.12%',
+    Math.abs(Math.log(excursion.high / 100) - 0.0010) < 1e-9 &&
+      Math.abs(Math.log(100 / excursion.low) - 0.0010) < 1e-9,
+    'giant excursions capped at open +/- 0.10%',
   )
 }
 

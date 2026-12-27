@@ -424,7 +424,7 @@ async function fireAutoRampEvents(input: {
         ...base,
         // Marker only: direction names the losing (majority) side;
         // settlement guarantees majority LOSS / minority WIN even
-        // when the 0.12% cap stops the ramp short of the entries.
+        // when the 0.10% cap stops the ramp short of the entries.
         direction: input.markerLosingDirection ?? input.direction,
         magnitudePct: 0.01,
       })
@@ -550,7 +550,7 @@ function sweepAutoMode(): void {
               projectedClosePrice,
               gapPct: setting.gapPct,
               // Height-limit candle in the last 19s even for one
-              // real trader: target is open +/- 0.12% (minute open;
+              // real trader: target is open +/- 0.10% (minute open;
               // shorter candles use their own bucket open).
               candleOpenPrice: adjustedPriceAtMs(
                 market.symbol,
@@ -578,7 +578,7 @@ function sweepAutoMode(): void {
         result.kind !== 'equal' &&
         majorityNow !== result.decision.majorityDirection
       // Height limit: if this candle's auto move already applied
-      // the full 0.12%, more segments cannot enlarge it (engine caps
+      // the full 0.10%, more segments cannot enlarge it (engine caps
       // per close) — do not spam corrections trying to cross
       // entries farther than the limit allows.
       const autoFactor = autoRampFactorAt(events, candleCloseMs - 1)
@@ -623,7 +623,7 @@ function sweepAutoMode(): void {
 
 /**
  * Write one running-candle hold correction (deterministic id).
- * The correction total is capped at the 0.12% Admin
+ * The correction total is capped at the 0.10% Admin
  * candle-size limit (see decideCandleHold), so it can never
  * create a giant candle.
  */

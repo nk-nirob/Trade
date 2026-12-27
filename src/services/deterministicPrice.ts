@@ -97,8 +97,8 @@ export const KNOT_SECONDS = 5
  *
  * So extremes are anchored to the candle OPEN (fixed for the whole
  * candle), not to the moving body: high = raw high capped at
- * open + 0.12% (the height limit), low = raw low capped at
- * open - 0.12%. The raw path extremes only grow as the candle
+ * open + 0.10% (the height limit), low = raw low capped at
+ * open - 0.10%. The raw path extremes only grow as the candle
  * progresses, so the shaped high can only rise and the shaped low
  * can only fall — reversal, body growth, dominant-side flips,
  * glide and refresh can never shrink or erase a wick. This
@@ -113,7 +113,7 @@ export const DOMINANT_WICK_MAX = 0.0007
 export const OPPOSITE_WICK_MAX_RATIO = 0.08
 export const OPPOSITE_WICK_MAX = 0.00006
 /** Height limit from the open: furthest a wick extreme may sit. */
-export const WICK_TOTAL_HEIGHT_CAP = 0.0012
+export const WICK_TOTAL_HEIGHT_CAP = 0.0010
 
 /** Permanent wicks: extremes anchored to the open, never shrink. */
 export function shapeWicks(candle: DeterministicCandle): DeterministicCandle {
@@ -164,6 +164,7 @@ const NOISE_SCALES: ReadonlyArray<{ readonly blockKnots: number; readonly amp: n
 
 const CANDLE_CACHE_MAX = 10000
 const candleCache = new Map<string, DeterministicCandle>()
+const liveWickMemory = new Map<string, { high: number; low: number }>()
 
 const seedCache = new Map<string, number>()
 
@@ -278,7 +279,7 @@ function baseKnotLogPrice(symbol: string, knotIndex: number): number {
   // Small-candle scale (the owner, 2026-12-27 second screenshot):
   // natural bodies scaled to 75% so the marked small candle is the
   // maximum height and Admin/Auto pushes can still flip colour
-  // inside the 0.12% cap.
+  // inside the 0.10% cap.
   return w * 0.75
 }
 
@@ -721,6 +722,43 @@ export function priceAtSecond(symbol: string, basePrice: number, secondEpoch: nu
   return basePrice * Math.exp(log)
 }
 
+
+/**
+ * High/low of the DISPLAYED price path inside [fromSec, toSec]
+ * (the owner, 2026-12-27: "wick upore niche shore jay kn" — why does
+ * the wick move up/down). The old range took the RAW knot extremes
+ * and rescaled them by the CURRENT growth factor: as the factor
+ * rose in the last 19s the wick crept up, and at the next minute
+ * (longer timeframes) it dropped back to 0.7 and the wick shrank.
+ * Sampling the actual displayed prices (priceAtSecond at knot
+ * boundaries, step capped for long buckets) makes the extremes
+ * monotonic by construction: high only rises, low only falls, and
+ * a formed wick never moves again.
+ */
+export function displayedPathRange(
+  symbol: string,
+  basePrice: number,
+  fromSec: number,
+  toSec: number,
+): { high: number; low: number } {
+  const span = Math.max(0, toSec - fromSec)
+  const step = Math.max(
+    KNOT_SECONDS,
+    Math.ceil(span / 240 / KNOT_SECONDS) * KNOT_SECONDS,
+  )
+  let high = -Infinity
+  let low = Infinity
+  for (let t = fromSec; t <= toSec; t += step) {
+    const price = priceAtSecond(symbol, basePrice, t)
+    if (price > high) high = price
+    if (price < low) low = price
+  }
+  const endPrice = priceAtSecond(symbol, basePrice, toSec)
+  if (endPrice > high) high = endPrice
+  if (endPrice < low) low = endPrice
+  return { high, low }
+}
+
 /**
  * The 5-second candle for knot `knotIndex` (seconds [5n, 5n+5)).
  * The price is linear between the two surrounding knots, so the candle
@@ -814,25 +852,23 @@ export function closedCandle(
     }
     candle = shapeWicks({ time: bucketStartSec, open, high, low, close })
   } else {
-    const a = Math.floor(bucketStartSec / KNOT_SECONDS)
-    const b = a + Math.floor(bucketSeconds / KNOT_SECONDS)
-    // Range over the knots sampled inside the bucket (a..b-1) plus the
-    // close (last sampled second). See the doc comment above.
-    const { wMax, wMin } = correctedKnotRange(symbol, a, b)
     // Open is the exact bucket-start price — the same value Admin
     // candle control targets (adjustedPriceAtMs at bucket start).
     const open = priceAtSecond(symbol, basePrice, bucketStartSec)
     const close = priceAtSecond(symbol, basePrice, bucketStartSec + bucketSeconds - 1)
-    // Growth profile: scale the raw range around the open by the
-    // factor at the close, matching the scaled body/wicks.
-    const g = candleGrowthFactor(bucketStartSec + bucketSeconds - 1)
-    const rawHigh = Math.max(basePrice * Math.exp(wMax), open, close)
-    const rawLow = Math.min(basePrice * Math.exp(wMin), open, close)
+    // Wick extremes from the displayed path itself — never rescaled
+    // by the growth factor, so a formed wick never moves.
+    const range = displayedPathRange(
+      symbol,
+      basePrice,
+      bucketStartSec,
+      bucketStartSec + bucketSeconds - 1,
+    )
     candle = shapeWicks({
       time: bucketStartSec,
       open,
-      high: Math.max(open * Math.exp(Math.log(rawHigh / open) * g), open, close),
-      low: Math.min(open * Math.exp(Math.log(rawLow / open) * g), open, close),
+      high: Math.max(range.high, open, close),
+      low: Math.min(range.low, open, close),
       close,
     })
   }
@@ -864,23 +900,31 @@ export function liveCandle(
   if (nowSec >= bucketEndSec) {
     return closedCandle(symbol, basePrice, bucketStartSec, bucketSeconds)
   }
-  const a = Math.floor(bucketStartSec / KNOT_SECONDS)
-  const m = Math.floor(nowSec / KNOT_SECONDS)
-  const { wMax, wMin } = correctedKnotRange(symbol, a, m + 1)
   const open = priceAtSecond(symbol, basePrice, bucketStartSec)
   const close = priceAtSecond(symbol, basePrice, nowSec)
-  // Scale the raw range around the open by the growth factor so the
-  // live candle is smaller before the last 19s (profile above).
-  const g = candleGrowthFactor(nowSec)
-  const rawHigh = Math.max(basePrice * Math.exp(wMax), open, close)
-  const rawLow = Math.min(basePrice * Math.exp(wMin), open, close)
-  return shapeWicks({
+  // Extremes of the displayed path up to now: monotonic, so the
+  // wick only ever extends — it never moves up/down afterwards.
+  const range = displayedPathRange(symbol, basePrice, bucketStartSec, nowSec)
+  const shaped = shapeWicks({
     time: bucketStartSec,
     open,
-    high: Math.max(open * Math.exp(Math.log(rawHigh / open) * g), open, close),
-    low: Math.min(open * Math.exp(Math.log(rawLow / open) * g), open, close),
+    high: Math.max(range.high, open, close),
+    low: Math.min(range.low, open, close),
     close,
   })
+  // Session wick memory: on longer timeframes the body can pass
+  // the height cap and come back — the shown extreme must still
+  // never shrink (owner: wick never moves).
+  const key = `${symbol}|${basePrice}|${bucketSeconds}|${bucketStartSec}`
+  const prev = liveWickMemory.get(key)
+  const high = prev ? Math.max(prev.high, shaped.high) : shaped.high
+  const low = prev ? Math.min(prev.low, shaped.low) : shaped.low
+  if (!prev && liveWickMemory.size >= CANDLE_CACHE_MAX) {
+    const oldest = liveWickMemory.keys().next()
+    if (!oldest.done) liveWickMemory.delete(oldest.value)
+  }
+  liveWickMemory.set(key, { high, low })
+  return { ...shaped, high, low }
 }
 
 /**

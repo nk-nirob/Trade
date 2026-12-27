@@ -1334,6 +1334,9 @@ export default function Trade({
     exact: Candle
     haExact: Candle | undefined
     displayed: number
+    /** Furthest displayed extremes this bucket — wick never moves. */
+    shownHigh?: number
+    shownLow?: number
   } | null>(null)
 
   pairRef.current = pair
@@ -1704,11 +1707,15 @@ export default function Trade({
       if (displayed === smooth.displayed) return
       smooth.displayed = displayed
       const exact = smooth.exact
+      // Wick extremes are monotonic: once shown, they never move
+      // back (the owner: wick must not shift up/down).
+      smooth.shownHigh = Math.max(smooth.shownHigh ?? exact.high, exact.high, displayed)
+      smooth.shownLow = Math.min(smooth.shownLow ?? exact.low, exact.low, displayed)
       const displayCandle: Candle = {
         ...exact,
         close: displayed,
-        high: Math.max(exact.high, displayed),
-        low: Math.min(exact.low, displayed),
+        high: smooth.shownHigh,
+        low: smooth.shownLow,
       }
       let displayHa: Candle | undefined
       if (smooth.haExact) {
@@ -2362,8 +2369,14 @@ export default function Trade({
           }
         }
         // Settle expired trades against the latest simulated prices.
-        void engine.settleDue(serverNowMs(), settlementPriceForPosition, (symbol) =>
-          priceMapRef.current.get(symbol),
+        // Directive included here too: without it this tick loop
+        // could settle first (same 3s grace) by price alone and
+        // the majority side profited despite the Auto marker.
+        void engine.settleDue(
+          serverNowMs(),
+          settlementPriceForPosition,
+          (symbol) => priceMapRef.current.get(symbol),
+          settlementDirectiveForPosition,
         ).then((settled) => {
           recordSettled(settled)
           if (settled.length > 0) void refresh()
