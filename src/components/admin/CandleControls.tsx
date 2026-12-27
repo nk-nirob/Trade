@@ -11,7 +11,7 @@
  * are never stranded silently.
  *
  * GAP UP / GAP DOWN force the selected gap % (0.1–3 chips, capped
- * at the 1% candle-height limit)
+ * at the 0.2% candle-height limit)
  * immediately — the price jumps now and shows as
  * a gap on every user's chart. If the owner does not tap GAP, the
  * market never gaps on its own: the only other gap is an Auto Mode
@@ -383,7 +383,7 @@ export default function CandleControls() {
   // Default GAP is the smallest chip: one press must never jump the
   // candle several normal bodies unless the admin explicitly picks
   // a larger size (2026-12-27 abnormal-movement fix).
-  const [gapPct, setGapPct] = useState<number>(0.1)
+  const [gapPct, setGapPct] = useState<number>(0.05)
   const [events, setEvents] = useState<MarketEvent[]>([])
   const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [success, setSuccess] = useState<string | null>(null)
@@ -513,7 +513,7 @@ export default function CandleControls() {
   // Last-20-seconds confirm prompt (the owner, 2026-12-20): in the final
   // 20s of the selected candle the panel asks him to confirm UP or
   // DOWN; the confirmed colour closes in normal conditions, with
-  // the total move capped at the 1% height limit so the candle never
+  // the total move capped at the 0.2% height limit so the candle never
   // becomes giant (latest confirm wins). No confirm -> Auto fallback
   // exactly as saved for
   // this market (toggle + threshold respected, never overridden).
@@ -590,7 +590,7 @@ export default function CandleControls() {
   }
 
   // Candle-height limit (the owner, 2026-12-26): however much he keeps
-  // pushing one candle, it can be at most 1% tall from pushing.
+  // pushing one candle, it can be at most 0.2% tall from pushing.
   // Further push in that direction is blocked and the panel shows
   // "Candle height limit crossed".
   function heightLimitBlock(
@@ -609,7 +609,7 @@ export default function CandleControls() {
     if (!state.limitCrossed) return null
     setHeightLimitMessage(
       `Candle height limit crossed — this candle is already pushed ` +
-        `${Math.abs(state.pushedPct).toFixed(2)}% ${direction} (maximum 1%). ` +
+        `${Math.abs(state.pushedPct).toFixed(2)}% ${direction} (maximum 0.2%). ` +
         `Further ${direction} push will not make it bigger.`,
     )
     return state
@@ -636,7 +636,7 @@ export default function CandleControls() {
     const gapSizingEvents = gapEvents.length > 0 ? gapEvents : events
     if (heightLimitBlock(gapDirection, gapSizingEvents, gapTapMs) !== null) return
     // Clamp this tap to the height remaining in this candle, so
-    // repeated GAP taps can never stack past 1% in one candle.
+    // repeated GAP taps can never stack past 0.2% in one candle.
     const gapBucket = runningCandleBucket(gapTapMs, candleTimeframe)
     const gapState = candleHeightLimitState(
       gapSizingEvents,
@@ -654,7 +654,7 @@ export default function CandleControls() {
     if (effectiveGapPct < 0.01) {
       heightLimitBlock(gapDirection, gapSizingEvents, gapTapMs)
       setHeightLimitMessage(
-        'Candle height limit crossed — this candle is already at the 1% ' +
+        'Candle height limit crossed — this candle is already at the 0.2% ' +
           `height limit, so further ${gapDirection} push will not make it bigger.`,
       )
       return
@@ -667,7 +667,7 @@ export default function CandleControls() {
     if (effectiveGapPct < gapPct) {
       setHeightLimitMessage(
         'Candle height limit crossed — the gap was shortened so this ' +
-          'candle stays within the 1% height limit.',
+          'candle stays within the 0.2% height limit.',
       )
     }
     try {
@@ -702,8 +702,8 @@ export default function CandleControls() {
       setError('Auto Mode threshold must be above $0.')
       return
     }
-    if (!Number.isFinite(gapPct) || gapPct <= 0 || gapPct > 1) {
-      setError('Auto Mode gap must be between 0.01% and 1% (candle height limit).')
+    if (!Number.isFinite(gapPct) || gapPct <= 0 || gapPct > CANDLE_HEIGHT_LIMIT_PCT) {
+      setError('Auto Mode gap must be between 0.01% and 0.2% (candle height limit).')
       return
     }
     setAutoSaving(true)
@@ -793,7 +793,7 @@ export default function CandleControls() {
           : `${market.symbol} is now drifting slowly ${driftDirection} ` +
               `(${DRIFT_RATE_PCT_PER_10S}% per 10 seconds). It keeps drifting until you ` +
               `press ${driftDirection} again to stop, or the opposite ` +
-              'direction to reverse. Total drift is capped at 1% so the candle never becomes giant.',
+              'direction to reverse. Total drift is capped at 0.2% so the candle never becomes giant.',
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
@@ -876,7 +876,7 @@ export default function CandleControls() {
     // disabled — no 2/3 clicks, whichever he presses registers.
     setSuccess(
       move.capped
-        ? `Confirmed ${candleDirection} — moving the maximum 1% that way — Candle height limit crossed (price is extremely far from the open, so the colour may not flip this candle).`
+        ? `Confirmed ${candleDirection} — moving the maximum 0.2% that way — Candle height limit crossed (price is extremely far from the open, so the colour may not flip this candle).`
         : `Confirmed ${candleDirection} — ${market.symbol} candle will close ` +
             `${candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'}.`,
     )
@@ -916,7 +916,7 @@ export default function CandleControls() {
         `${market.symbol} ${candleName} is now moving slowly ${candleDirection} ` +
           `(${totalMovePct}% total, no instant jump) ` +
           (move.capped
-            ? '— the 1% candle-height limit shortened this move — Candle height limit crossed because price is extremely far from the open, so the colour may not flip this candle. '
+            ? '— the 0.2% candle-height limit shortened this move — Candle height limit crossed because price is extremely far from the open, so the colour may not flip this candle. '
             : `and will close ${colour} at ${formatTime(tapBucket.closeMs)}. `) +
           'Keep an admin signed in online near the close.',
       )
@@ -1155,7 +1155,7 @@ export default function CandleControls() {
           side, otherwise the closer entry level) — that side is
           refunded, stake back, and the other side loses. The
           deciding gap % is the margin beyond those entries; one
-          candle can be pushed at most 1% tall.
+          candle can be pushed at most 0.2% tall.
           Unless you confirm UP or DOWN in the last 20 seconds, which
           always wins. Set the threshold to any dollar amount (for example
           100 or 1000). An admin must be signed in online during the last
@@ -1189,7 +1189,7 @@ export default function CandleControls() {
               id="candle-auto-gap"
               className="w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none"
               inputMode="decimal"
-              placeholder="0.2"
+              placeholder="0.05"
               value={autoGap}
               onChange={(e) => { autoDirtyRef.current = true; setAutoGap(e.target.value) }}
             />
@@ -1218,7 +1218,7 @@ export default function CandleControls() {
           stops it, opposite direction reverses it. In the last 20
           seconds the panel asks you to confirm UP or DOWN; whichever
           you press, the price moves slowly that way and that colour
-          candle closes. One candle can be at most 1% tall from pushing, so
+          candle closes. One candle can be at most 0.2% tall from pushing, so
           the candle never becomes giant; only if price is extremely
           far from the open can that limit prevent the colour flip.
           If you do not confirm,
@@ -1343,7 +1343,7 @@ export default function CandleControls() {
             ? `Drifting slowly ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
               `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
               (drift.capped
-                ? ' (Candle height limit crossed — drift is resting at the 1% limit).'
+                ? ' (Candle height limit crossed — drift is resting at the 0.2% limit).'
                 : `. Press ${drift.direction} again to stop, or the opposite direction to reverse.`)
             : 'No drift running. Press Drift UP or Drift DOWN and the price ' +
               'moves slowly that way until you press again.'}
@@ -1367,7 +1367,7 @@ export default function CandleControls() {
             </div>
             <p className="mt-1 text-sm text-slate-300">
               One press confirms — Confirm UP or DOWN now, whichever you press, the price
-              moves slowly that way (at most 1% tall, so the candle never
+              moves slowly that way (at most 0.2% tall, so the candle never
               becomes giant) and that colour candle will close at{' '}
               {formatTime(candleCloseMs)}.
             </p>
@@ -1438,7 +1438,7 @@ export default function CandleControls() {
           Gap up / Gap down{market ? ` — ${market.symbol}` : ''}
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Pick a gap % (maximum 1%, so the candle never becomes giant)
+          Pick a gap % (maximum 0.2%, so the candle never becomes giant)
           and tap GAP UP or GAP DOWN — the price jumps that
           much instantly for every user. If you do not tap GAP, the market
           will not gap up or down on its own; only an Auto Mode decision

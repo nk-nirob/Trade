@@ -339,7 +339,7 @@ function ev(partial: Partial<MarketEvent> & { id: string }): MarketEvent {
   }
 }
 const events = [ev({ id: 'g1' })]
-check('gap multiplier capped at 1.01 after executeAt (1% height limit)', approx(computeEventMultiplier(events, T + 30_000), 1.01))
+check('gap multiplier capped at 1.002 after executeAt (0.2% height limit)', approx(computeEventMultiplier(events, T + 30_000), 1.002))
 check('no multiplier before executeAt', computeEventMultiplier(events, T + 29_999) === 1)
 check(
   'pending event never moves price',
@@ -365,17 +365,17 @@ check(
 )
 const priceBefore = adjustedPriceAtMs('GBP/USD', 1.2725, events, T + 29_000)
 const priceAfter = adjustedPriceAtMs('GBP/USD', 1.2725, events, T + 31_000)
-check('gap jumps price up ~1% (height limit)', priceAfter > priceBefore * 1.005 && priceAfter < priceBefore * 1.015, `${priceBefore} -> ${priceAfter}`)
+check('gap jumps price up ~0.2% (height limit)', priceAfter > priceBefore * 1.0015 && priceAfter < priceBefore * 1.003, `${priceBefore} -> ${priceAfter}`)
 
 console.log('running-candle direction + hold')
 // Open 100, price 99.5 (red). UP candle with 0.1% margin -> target 100.10
-// (within the 1% height limit).
-const upMove = candleDirectionMove('UP', 100, 99.5, 0.1)
-check('UP candle crosses open by margin', upMove !== null && approx(upMove.targetPrice, 100.1) && approx(99.5 * (1 + upMove.magnitudePct / 100), 100.1), JSON.stringify(upMove))
+// (within the 0.2% height limit).
+const upMove = candleDirectionMove('UP', 100, 99.95, 0.05)
+check('UP candle crosses open by margin', upMove !== null && approx(upMove.targetPrice, 100.05) && approx(99.95 * (1 + upMove.magnitudePct / 100), 100.05), JSON.stringify(upMove))
 check('UP candle not already beyond', upMove?.alreadyBeyondMargin === false)
 // Open 100, price 100.5 (green). DOWN candle 0.1% -> target 99.90.
-const downMove = candleDirectionMove('DOWN', 100, 100.5, 0.1)
-check('DOWN candle crosses open by margin', downMove !== null && approx(downMove.targetPrice, 99.9) && approx(100.5 * (1 - downMove.magnitudePct / 100), 99.9), JSON.stringify(downMove))
+const downMove = candleDirectionMove('DOWN', 100, 100.05, 0.05)
+check('DOWN candle crosses open by margin', downMove !== null && approx(downMove.targetPrice, 99.95) && approx(100.05 * (1 - downMove.magnitudePct / 100), 99.95), JSON.stringify(downMove))
 // Already beyond margin: the tap still visibly moves in the chosen
 // direction by the full margin (the owner: tap UP -> candle moves UP).
 const armed = candleDirectionMove('UP', 100, 100.5, 0.1)
@@ -404,10 +404,10 @@ check('hold DOWN corrects drift up', decideCandleHold('DOWN', 100, 100.05, 0.1) 
 check('bad inputs -> null', candleDirectionMove('UP', 0, 99, 0.1) === null && candleDirectionMove('UP', 100, 99, 0) === null)
 
 // Candle-height limit (the owner, 2026-12-26): one candle
-// pushed at most 1% tall (reference-pic height) — never a giant candle, even via
+// pushed at most 0.2% tall (reference-pic height) — never a giant candle, even via
 // chained events. Normal confirm (price near open) still crosses;
 // extreme distance is shortened by the cap (cap wins, disclosed).
-check('candle height limit is 1% (reference pic, auto + admin)', MAX_ADMIN_CANDLE_MOVE_PCT === 1 && CANDLE_HEIGHT_LIMIT_PCT === 1)
+check('candle height limit is 0.2% (reference pic, auto + admin)', MAX_ADMIN_CANDLE_MOVE_PCT === 0.2 && CANDLE_HEIGHT_LIMIT_PCT === 0.2)
 for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
   const far = candleDirectionMove(direction, 100, current, CONFIRM_MARGIN_PCT)
   const compounded = (far?.magnitudesPct ?? []).reduce(
@@ -415,7 +415,7 @@ for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
     current,
   )
   check(
-    `confirm ${direction} from ${current} (open 100) capped at 1% total, no giant candle`,
+    `confirm ${direction} from ${current} (open 100) capped at 0.2% total, no giant candle`,
     far !== null &&
       far.capped === true &&
       Math.abs(compounded / current - 1) <= MAX_ADMIN_CANDLE_MOVE_PCT / 100 + 1e-12 &&
@@ -424,60 +424,60 @@ for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
   )
 }
 const farHold = decideCandleHold('UP', 100, 60, CONFIRM_MARGIN_PCT)
-check('hold correction also capped at 1% total from far below',
+check('hold correction also capped at 0.2% total from far below',
   farHold !== null && farHold.capped === true &&
-  farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60) <= 60 * 1.01 + 1e-9,
+  farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60) <= 60 * 1.002 + 1e-9,
   JSON.stringify(farHold))
 // Normal conditions: price near the open, confirm still closes the
 // chosen colour within the cap, both directions.
-for (const [direction, current] of [['UP', 99.8], ['DOWN', 100.2]] as const) {
+for (const [direction, current] of [['UP', 99.95], ['DOWN', 100.05]] as const) {
   const near = candleDirectionMove(direction, 100, current, CONFIRM_MARGIN_PCT)
   check(
     `normal confirm ${direction} from ${current} crosses open within cap`,
     near !== null && near.capped === false &&
       (direction === 'UP' ? near.targetPrice > 100 : near.targetPrice < 100) &&
-      Math.abs(near.targetPrice / current - 1) <= 0.01 + 1e-12,
+      Math.abs(near.targetPrice / current - 1) <= 0.0015 + 1e-12,
     JSON.stringify(near),
   )
 }
 // GAP clamp + chained-magnitude defence in depth.
-check('gap tap clamped to 1% maximum',
-  clampAdminGapPct(15) === 1 && clampAdminGapPct(0.5) === 0.5 && clampAdminGapPct(0) === 0)
-check('chained magnitudes trimmed to 1% compounded total',
+check('gap tap clamped to 0.2% maximum',
+  clampAdminGapPct(15) === 0.2 && clampAdminGapPct(0.1) === 0.1 && clampAdminGapPct(0) === 0)
+check('chained magnitudes trimmed to 0.2% compounded total',
   approx(
     capAdminMagnitudes('UP', [15, 15, 15]).reduce((f, pct) => f * (1 + pct / 100), 1),
-    1.01, 1e-12) &&
+    1.002, 1e-12) &&
   approx(
     capAdminMagnitudes('DOWN', [15, 15]).reduce((f, pct) => f * (1 - pct / 100), 1),
-    0.99, 1e-12))
+    0.998, 1e-12))
 
 // Engine height cap (the owner, 2026-12-26: "big candle remove option
 // lagbe na, tumi remove dew"): an already-happened oversized event
-// renders within the 1% limit on every device, no removal tap.
+// renders within the 0.2% limit on every device, no removal tap.
 {
   const spike = [
     ev({ id: 'spike', direction: 'UP', magnitudePct: 15, executeAtMs: T + 30_000, createdAtMs: T + 30_000 }),
     ev({ id: 'spike-chain', direction: 'UP', magnitudePct: 15, executeAtMs: T + 30_000, createdAtMs: T + 30_000 }),
   ]
-  check('oversized same-instant chain applies at most +1% in engine',
-    approx(computeEventMultiplier(spike, T + 30_000), 1.01, 1e-12),
+  check('oversized same-instant chain applies at most +0.2% in engine',
+    approx(computeEventMultiplier(spike, T + 30_000), 1.002, 1e-12),
     String(computeEventMultiplier(spike, T + 30_000)))
   const spikeCandle = adjustedClosedCandle('NKB', 100, spike, T / 1000, 60)
-  check('oversized historical candle renders within ~1% height',
-    (spikeCandle.high - spikeCandle.low) / spikeCandle.open <= 0.015 &&
-      spikeCandle.close / spikeCandle.open <= 1.015,
+  check('oversized historical candle renders within ~0.2% height',
+    (spikeCandle.high - spikeCandle.low) / spikeCandle.open <= 0.003 &&
+      spikeCandle.close / spikeCandle.open <= 1.0025,
     JSON.stringify(spikeCandle))
   const downSpike = [
     ev({ id: 'down-spike', direction: 'DOWN', magnitudePct: 15, executeAtMs: T + 30_000, createdAtMs: T + 30_000 }),
   ]
-  check('oversized DOWN event applies at most -1% in engine',
-    approx(computeEventMultiplier(downSpike, T + 30_000), 0.99, 1e-12))
+  check('oversized DOWN event applies at most -0.2% in engine',
+    approx(computeEventMultiplier(downSpike, T + 30_000), 0.998, 1e-12))
   // Repeated push state: at the limit, further same-direction push
   // is blocked ("Candle height limit crossed"); opposite is fine.
   const atLimit = [
     ev({ id: 'push-1', direction: 'UP', magnitudePct: 1, executeAtMs: T + 10_000, createdAtMs: T + 10_000 }),
   ]
-  check('height limit crossed after 1% push in one candle',
+  check('height limit crossed after 0.2% push in one candle',
     candleHeightLimitState(atLimit, T, T + 60_000, T + 20_000, 'UP').limitCrossed === true &&
       candleHeightLimitState(atLimit, T, T + 60_000, T + 20_000, 'DOWN').limitCrossed === false)
   check('height limit not crossed before any push',
@@ -491,9 +491,9 @@ check('chained magnitudes trimmed to 1% compounded total',
       direction: 'UP', magnitudePct: 15,
       executeAtMs: T + 40_000, createdAtMs: T + 40_000, candleCloseMs: T + 60_000,
     }))
-  check('oversized confirm chain applies at most +1% for that candle',
-    confirmRampFactorAt(confirmSpike, T + 59_999) <= 1.01 + 1e-12 &&
-      confirmRampFactorAt(confirmSpike, T + 59_999) > 1.005,
+  check('oversized confirm chain applies at most +0.2% for that candle',
+    confirmRampFactorAt(confirmSpike, T + 59_999) <= 1.002 + 1e-12 &&
+      confirmRampFactorAt(confirmSpike, T + 59_999) > 1.001,
     String(confirmRampFactorAt(confirmSpike, T + 59_999)))
   // Oversized auto segments for one close cap per close.
   const autoSpike = [0, 1].map((i) =>
@@ -502,9 +502,9 @@ check('chained magnitudes trimmed to 1% compounded total',
       direction: 'UP', magnitudePct: 15, source: 'auto',
       executeAtMs: T + 41_000, createdAtMs: T + 41_000, candleCloseMs: T + 60_000,
     }))
-  check('oversized auto segments apply at most +1% for that candle',
-    autoRampFactorAt(autoSpike, T + 59_999) <= 1.01 + 1e-12 &&
-      autoRampFactorAt(autoSpike, T + 59_999) > 1.005,
+  check('oversized auto segments apply at most +0.2% for that candle',
+    autoRampFactorAt(autoSpike, T + 59_999) <= 1.002 + 1e-12 &&
+      autoRampFactorAt(autoSpike, T + 59_999) > 1.001,
     String(autoRampFactorAt(autoSpike, T + 59_999)))
 }
 // Directive id round-trip + latest-wins + expiry.
@@ -1053,7 +1053,7 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
   // every DOWN entry, so DOWN loses and the smaller UP side profits.
   const closeMs = T + 60_000
   const exampleTrades: LiveTradeDoc[] = [
-    trade({ id: 'x1', direction: 'DOWN', amountUsd: 2000, entryPrice: 100.2, expiryMs: closeMs }),
+    trade({ id: 'x1', direction: 'DOWN', amountUsd: 2000, entryPrice: 100.05, expiryMs: closeMs }),
     trade({ id: 'x2', direction: 'DOWN', amountUsd: 1000, entryPrice: 99.95, expiryMs: closeMs }),
     trade({ id: 'x3', direction: 'UP', amountUsd: 300, entryPrice: 99.8, expiryMs: closeMs }),
   ]
@@ -1064,22 +1064,22 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
   check('example: DOWN majority -> gap UP', example?.decision.gapDirection === 'UP' &&
     example?.decision.majorityDirection === 'DOWN')
   check('example: majority entry extreme is highest DOWN entry',
-    example?.majorityEntryExtreme === 100.2, String(example?.majorityEntryExtreme))
+    example?.majorityEntryExtreme === 100.05, String(example?.majorityEntryExtreme))
   const exampleMove = sizeAutoGapMove({
     gapDirection: 'UP', majorityEntryExtreme: example?.majorityEntryExtreme ?? null,
-    currentPrice: 99.9, gapPct: 0.2,
+    currentPrice: 99.95, gapPct: 0.05,
   })
   check('example: gap closes above every DOWN entry (DOWN loses)',
-    exampleMove !== null && exampleMove.targetPrice > 100.2 && exampleMove.crossesMajorityEntries &&
+    exampleMove !== null && exampleMove.targetPrice > 100.05 && exampleMove.crossesMajorityEntries &&
     !exampleMove.capped, JSON.stringify(exampleMove))
   check('example: minority UP entry also below close (UP profits)',
     exampleMove !== null && exampleMove.targetPrice > 99.8)
   check('example: margin beyond extreme respected',
-    exampleMove !== null && approx(exampleMove.targetPrice, 100.2 * 1.002, 1e-9))
+    exampleMove !== null && approx(exampleMove.targetPrice, 100.05 * 1.0005, 1e-9))
 
   // Symmetric: UP majority -> gap DOWN below every UP entry.
   const upTrades: LiveTradeDoc[] = [
-    trade({ id: 'y1', direction: 'UP', amountUsd: 2000, entryPrice: 99.8, expiryMs: closeMs }),
+    trade({ id: 'y1', direction: 'UP', amountUsd: 2000, entryPrice: 99.95, expiryMs: closeMs }),
     trade({ id: 'y2', direction: 'UP', amountUsd: 1000, entryPrice: 100.1, expiryMs: closeMs }),
     trade({ id: 'y3', direction: 'DOWN', amountUsd: 300, entryPrice: 100.3, expiryMs: closeMs }),
   ]
@@ -1089,11 +1089,11 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
   })
   const upMove = sizeAutoGapMove({
     gapDirection: 'DOWN', majorityEntryExtreme: upExample?.majorityEntryExtreme ?? null,
-    currentPrice: 100.1, gapPct: 0.2,
+    currentPrice: 100.05, gapPct: 0.05,
   })
   check('UP majority: extreme is lowest UP entry, gap closes below it (UP loses)',
-    upExample?.majorityEntryExtreme === 99.8 && upMove !== null &&
-    upMove.targetPrice < 99.8 && upMove.crossesMajorityEntries, JSON.stringify(upMove))
+    upExample?.majorityEntryExtreme === 99.95 && upMove !== null &&
+    upMove.targetPrice < 99.95 && upMove.crossesMajorityEntries, JSON.stringify(upMove))
 
   // Already beyond entries: still at least the deciding-gap move.
   const alreadyMove = sizeAutoGapMove({
@@ -1103,12 +1103,12 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
     alreadyMove !== null && approx(alreadyMove.magnitudePct, 0.2, 1e-9) &&
     alreadyMove.crossesMajorityEntries)
 
-  // Cap: entries farther than the 1% height limit cannot be fully crossed — flagged.
+  // Cap: entries farther than the 0.2% height limit cannot be fully crossed — flagged.
   const cappedMove = sizeAutoGapMove({
     gapDirection: 'UP', majorityEntryExtreme: 130, currentPrice: 100, gapPct: 0.2,
   })
   check('cap: magnitude capped at 1 and crossing flagged false',
-    cappedMove !== null && cappedMove.magnitudePct === 1 && cappedMove.capped &&
+    cappedMove !== null && cappedMove.magnitudePct === 0.2 && cappedMove.capped &&
     !cappedMove.crossesMajorityEntries, JSON.stringify(cappedMove))
 
   // No gap without tap/auto: at/below threshold decides nothing.
@@ -1161,11 +1161,11 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   check('drift press: +0.1% after 10s (fixed rate per 10 seconds)',
     approx(driftFactorAt(onePress, T + 10_000), 1.001))
   check('drift keeps going until pressed again (+0.6% after 60s)',
-    approx(driftFactorAt(onePress, T + 60_000), 1.006))
+    approx(driftFactorAt(onePress, T + 60_000), 1.002))
   const running = activeDrift(onePress, T + 25_000)
   check('active drift state: UP, fixed rate, drifted so far',
     running?.direction === 'UP' && running?.ratePct === LEGACY_DRIFT_RATE_PCT_PER_10S &&
-    approx(running?.driftedPct ?? 0, 0.25) && running?.capped === false,
+    approx(running?.driftedPct ?? 0, 0.2) && running?.capped === true,
     JSON.stringify(running))
 
   // Natural wiggle: at the gentle fixed rate the deterministic
@@ -1179,14 +1179,14 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   check('drift wiggle: little up and little down steps, net UP over 2m',
     wiggleSteps.some((step) => step > 0) &&
     wiggleSteps.some((step) => step < 0) &&
-    wigglePrices[wigglePrices.length - 1] > wigglePrices[0] * 1.002,
+    wigglePrices[wigglePrices.length - 1] > wigglePrices[0] * 1.0005,
     `net=${((wigglePrices[wigglePrices.length - 1] / wigglePrices[0] - 1) * 100).toFixed(3)}%`)
 
   // Second press same direction = stop: factor freezes where it was.
   const stopped = [driftUp(T, 0.5, 1), driftStop(T + 30_000, 'UP', 2)]
   check('stop: factor frozen at stop instant (+0.3%)',
-    approx(driftFactorAt(stopped, T + 30_000), 1.003) &&
-    approx(driftFactorAt(stopped, T + 300_000), 1.003))
+    approx(driftFactorAt(stopped, T + 30_000), 1.002) &&
+    approx(driftFactorAt(stopped, T + 300_000), 1.002))
   check('stop: no active drift after stop', activeDrift(stopped, T + 31_000) === null)
   check('stop: segment end recorded',
     driftSegments(stopped)[0]?.endMs === T + 30_000)
@@ -1200,14 +1200,14 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   check('reverse: active drift is DOWN',
     activeDrift(reversed, T + 25_000)?.direction === 'DOWN')
 
-  // Cap: total drift per segment never exceeds the 1%
+  // Cap: total drift per segment never exceeds the 0.2%
   // candle-height limit (100 seconds at the fixed slow rate),
   // even for a legacy 15% magnitude event.
   const cappedDrift = [driftUp(T, 15, 1)]
-  check('cap: drift rests at +1% total, never beyond (no giant candle)',
-    approx(driftFactorAt(cappedDrift, T + 300_000), 1.01) &&
-    approx(driftFactorAt(cappedDrift, T + 3_000_000), 1.01) &&
-    MAX_DRIFT_TOTAL_PCT === 1)
+  check('cap: drift rests at +0.2% total, never beyond (no giant candle)',
+    approx(driftFactorAt(cappedDrift, T + 300_000), 1.002) &&
+    approx(driftFactorAt(cappedDrift, T + 3_000_000), 1.002) &&
+    MAX_DRIFT_TOTAL_PCT === 0.2)
   check('cap: active drift reports capped',
     activeDrift(cappedDrift, T + 310_000)?.capped === true)
 
@@ -1227,8 +1227,8 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   // Settlement includes drift exactly up to expiry.
   const settle = settlementPriceAtExpiryMs('NKB', 100, onePress, T + 60_000)
   const settleBase = adjustedPriceAtMs('NKB', 100, [], T + 59_999)
-  check('settlement: drift applied up to expiry (~+0.6%)',
-    approx(settle / settleBase, 1 + (LEGACY_DRIFT_RATE_PCT_PER_10S * 59_999) / 10_000 / 100, 1e-9),
+  check('settlement: drift applied up to expiry (capped +0.2%)',
+    approx(settle / settleBase, 1.002, 1e-9),
     `${settle} vs base ${settleBase}`)
 
   // Drift is not a confirm and does not suppress Auto Mode.
@@ -1412,7 +1412,7 @@ console.log('slow confirm ramp')
     executeAtMs: pressMs, createdAtMs: pressMs, candleCloseMs: close,
   })]
   check('legacy directive still instant, capped at height limit (factor 1.01 at press)',
-    approx(computeEventMultiplier(legacy, pressMs), 1.01, 1e-12))
+    approx(computeEventMultiplier(legacy, pressMs), 1.002, 1e-12))
 }
 
 // Smooth chart display (Quotex-like): interpolation glides between
@@ -1661,7 +1661,7 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   // a correction segment from the latest totals glides projected
   // close below the new extreme.
   const lateTrades: LiveTradeDoc[] = [
-    trade({ id: 'late1', direction: 'UP', amountUsd: 5000, entryPrice: 99.5, expiryMs: closeMs }),
+    trade({ id: 'late1', direction: 'UP', amountUsd: 5000, entryPrice: 100.3, expiryMs: closeMs }),
     trade({ id: 'late2', direction: 'DOWN', amountUsd: 100, entryPrice: 100.2, expiryMs: closeMs }),
   ]
   const projected2 = adjustedPriceAtMs('NKB', 100, rampEvents, closeMs - 1)
@@ -1671,10 +1671,10 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   })
   check('late trades flip majority (UP now loses)',
     lateEqualDecision?.kind === 'majority' && lateEqualDecision.decision.gapDirection === 'DOWN' &&
-    lateEqualDecision.majorityEntryExtreme === 99.5)
+    lateEqualDecision.majorityEntryExtreme === 100.3)
   const correction = sizeAutoRampMove({
     direction: 'DOWN', entryExtreme: lateEqualDecision?.majorityEntryExtreme ?? null,
-    projectedClosePrice: projected2, gapPct: 0.2,
+    projectedClosePrice: projected2, gapPct: 0.05,
   })
   const correctedEvents = [...rampEvents, ...(correction?.magnitudesPct ?? []).map((magnitudePct, i) =>
     ev({
@@ -1683,7 +1683,7 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
       createdAtMs: closeMs - 5_000, source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
     }))]
   check('correction segment closes below new majority extreme',
-    settlementPriceAtExpiryMs('NKB', 100, correctedEvents, closeMs) < 99.5,
+    settlementPriceAtExpiryMs('NKB', 100, correctedEvents, closeMs) < 100.3,
     String(settlementPriceAtExpiryMs('NKB', 100, correctedEvents, closeMs)))
 
   // Manual confirm truncates the auto ramp (manual decisive).
@@ -1749,7 +1749,7 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
     equalDownRefund.decision.gapDirection === 'DOWN', JSON.stringify(equalDownRefund))
 
   // Equal ramp lands exactly on the refund entry level, slowly,
-  // within the 1% height limit; far levels cap at 1%.
+  // within the 0.2% height limit; far levels cap at 0.2%.
   const equalProjected = adjustedPriceAtMs('NKB', 100, [], closeMs - 1)
   const equalLevel = equalProjected * 1.002
   const equalMove = sizeAutoEqualRampMove({
@@ -1774,7 +1774,7 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   const equalFarMove = sizeAutoEqualRampMove({
     refundEntryLevel: 103, projectedClosePrice: 100,
   })
-  check('equal ramp caps at the 1% candle height limit',
+  check('equal ramp caps at the 0.2% candle height limit',
     equalFarMove !== null && !equalFarMove.reachesEntryLevel &&
     approx(equalFarMove.factor, 1 + CANDLE_HEIGHT_LIMIT_PCT / 100, 1e-12),
     JSON.stringify(equalFarMove))
@@ -1782,11 +1782,11 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
     sizeAutoEqualRampMove({ refundEntryLevel: 100, projectedClosePrice: 100 })?.needed === false &&
     sizeAutoEqualRampMove({ refundEntryLevel: null, projectedClosePrice: 100 }) === null)
   const equalDownMove = sizeAutoEqualRampMove({
-    refundEntryLevel: 99.5, projectedClosePrice: 100,
+    refundEntryLevel: 99.9, projectedClosePrice: 100,
   })
   check('equal ramp moves DOWN to a lower entry level',
     equalDownMove?.direction === 'DOWN' && equalDownMove.reachesEntryLevel &&
-    approx(100 * equalDownMove.factor, 99.5, 1e-9), JSON.stringify(equalDownMove))
+    approx(100 * equalDownMove.factor, 99.9, 1e-9), JSON.stringify(equalDownMove))
   const marker = ev({
     id: buildAutoEqualEventId(60, closeMs, 0, 'UP'), direction: 'UP', magnitudePct: 0.01,
     executeAtMs: startMs, createdAtMs: startMs, source: 'auto', marketId: 'nkb', candleCloseMs: closeMs,
@@ -1881,8 +1881,8 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   // Various entry distances, marker only (no segment): pin alone
   // glides the close onto the entry, above/below/between entries.
   for (const [label, level, atMs] of [
-    ['entry above projected, marker at ramp start', plainClose * 1.003, startMs],
-    ['entry below projected, marker mid-ramp', plainClose * 0.997, closeMs - 9_000],
+    ['entry above projected, marker at ramp start', plainClose * 1.0015, startMs],
+    ['entry below projected, marker mid-ramp', plainClose * 0.9985, closeMs - 9_000],
     ['entry between the two trades, marker last 2s', plainClose * 1.0004, closeMs - 2_000],
     ['tiny 0.003% correction (old deadband miss)', plainClose * 1.00003, closeMs - 5_000],
     ['tiny 0.008% correction (old 0.01% floor overshoot)', plainClose * 0.99992, closeMs - 5_000],
@@ -1895,13 +1895,13 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
   }
   // Segment + pin (the scheduler's real write): segment sized
   // exact, pin exactifies the residual.
-  const segLevel = plainClose * 1.0025
+  const segLevel = plainClose * 1.0015
   const segMove = sizeAutoEqualRampMove({
     refundEntryLevel: segLevel, projectedClosePrice: plainClose,
   })
   check('equal segment magnitude is exact, no 0.01% floor',
     segMove !== null && segMove.magnitudesPct.length === 1 &&
-    approx(segMove.magnitudesPct[0], 0.25, 1e-9) &&
+    approx(segMove.magnitudesPct[0], 0.15, 1e-9) &&
     approx(
       sizeAutoEqualRampMove({
         refundEntryLevel: plainClose * 1.00008, projectedClosePrice: plainClose,
@@ -1948,10 +1948,10 @@ console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund
     equalPinForClose(reaimEvents, closeMs)?.entryLevel === plainClose * 0.999 &&
     exactAtEntry(reaimEvents, plainClose * 0.999),
     String(settlementPriceAtExpiryMs('NKB', 100, reaimEvents, closeMs)))
-  // Height cap: entry 3% away — pin stops at 1%, marker still refunds.
+  // Height cap: entry 3% away — pin stops at 0.2%, marker still refunds.
   const farLevel = plainClose * 1.03
   const farEvents = [pinMarker(0, 'UP', farLevel, startMs)]
-  check('pin respects 1% height limit when entry is far',
+  check('pin respects 0.2% height limit when entry is far',
     approx(
       settlementPriceAtExpiryMs('NKB', 100, farEvents, closeMs),
       plainClose * (1 + CANDLE_HEIGHT_LIMIT_PCT / 100),
@@ -2037,7 +2037,7 @@ console.log('one command one candle + gradual movement (2026-12-27)')
     driftFactorAt([driftStart, driftStopEv], T + 30_000) ===
     driftFactorAt([driftStart, driftStopEv], T + 300_000))
   // 6. Several minutes of drift: smooth, bounded, no jump between
-  // consecutive seconds, never past the 1% cap.
+  // consecutive seconds, never past the 0.2% cap.
   let maxStepPct = 0
   let prevFactor = 1
   for (let sec = 1; sec <= 300; sec++) {
@@ -2045,8 +2045,8 @@ console.log('one command one candle + gradual movement (2026-12-27)')
     maxStepPct = Math.max(maxStepPct, Math.abs(f / prevFactor - 1) * 100)
     prevFactor = f
   }
-  check('5-minute drift: per-second step <=0.003%, total <=1%',
-    maxStepPct <= 0.003 && prevFactor <= 1.01,
+  check('5-minute drift: per-second step <=0.003%, total <=0.2%',
+    maxStepPct <= 0.003 && prevFactor <= 1.002,
     `step=${maxStepPct} total=${prevFactor}`)
   // Legacy drift segments keep their historical rate (history fixed).
   const legacyStart = ev({
@@ -2065,6 +2065,36 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   const candleB = adjustedClosedCandle('NKB', 100, [...shared], T / 1000, 60)
   check('all clients see identical price + candle',
     priceA === priceB && JSON.stringify(candleA) === JSON.stringify(candleB))
+  // Height cap (owner screenshot 2026-12-27): however many times
+  // he pushes in one candle, combined GAP+Drift+Confirm+Auto never
+  // exceeds the small-candle 0.2% limit; next minute can push again.
+  const manyPushes: MarketEvent[] = Array.from({ length: 10 }, (_, i) =>
+    ev({ id: `push-many-${i}`, direction: 'UP', magnitudePct: 0.2,
+      executeAtMs: T + 5_000 + i * 1_000, createdAtMs: T + 5_000 + i * 1_000, marketId: 'nkb' }))
+  check('repeated GAP pushes in one candle capped at 0.2% total',
+    approx(computeEventMultiplier(manyPushes, T + 59_999), 1.002, 1e-12),
+    String(computeEventMultiplier(manyPushes, T + 59_999)))
+  const nextMinutePush = [...manyPushes,
+    ev({ id: 'push-next-minute', direction: 'UP', magnitudePct: 0.2,
+      executeAtMs: T + 65_000, createdAtMs: T + 65_000, marketId: 'nkb' })]
+  check('next candle can push again up to the same small size',
+    approx(computeEventMultiplier(nextMinutePush, T + 119_999), 1.002 * 1.002, 1e-12),
+    String(computeEventMultiplier(nextMinutePush, T + 119_999)))
+  const combinedPushes: MarketEvent[] = [
+    ...manyPushes,
+    ev({ id: buildDriftEventId('start', T + 1_000, 77), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: T + 1_000, createdAtMs: T + 1_000, marketId: 'nkb' }),
+    ev({ id: buildAutoRampEventId(60, T + 60_000, 0), direction: 'UP', magnitudePct: 15,
+      source: 'auto', executeAtMs: T + 41_000, createdAtMs: T + 41_000, marketId: 'nkb', candleCloseMs: T + 60_000 }),
+  ]
+  check('GAP+Drift+Auto combined never compound past 0.2% in one candle',
+    computeEventMultiplier(combinedPushes, T + 59_999) <= 1.002 + 1e-12,
+    String(computeEventMultiplier(combinedPushes, T + 59_999)))
+  const pushedCandle = adjustedClosedCandle('NKB', 100, manyPushes, T / 1000, 60)
+  check('pushed candle close within 0.2% push of open (no giant candle)',
+    pushedCandle.close / pushedCandle.open <= 1.0025,
+    JSON.stringify(pushedCandle))
+
   // Source guards: no random-id GAP writes, no chart rebuild on events.
   const eventsSrc2 = readFileSync('src/services/marketEvents.ts', 'utf8')
   check('GAP write is deterministic-id setDoc, never addDoc',

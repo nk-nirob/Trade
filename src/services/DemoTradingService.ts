@@ -257,7 +257,7 @@ export class DemoTradingService implements TradingService {
     // side gets its stake back (REFUND, P&L $0) and the other
     // side loses — exactly, for every trade expiring at that
     // close. The marker guarantees both outcomes even when the
-    // refund side's entries differ from each other or the 1%
+    // refund side's entries differ from each other or the 0.2%
     // candle-height cap kept the close short of the entry level,
     // so the other side is LOSS by marker, not left to a close
     // price that might tie or favour it. No marker = ordinary
