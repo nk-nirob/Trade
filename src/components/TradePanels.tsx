@@ -1062,7 +1062,7 @@ export function LeaderboardModal({
   // the user sees their own profit/loss even before the rules deploy.
   const own: LeaderboardEntry | null =
     ownDoc ??
-    (ownStats && ownStats.realTradeCount > 0
+    (ownStats
       ? {
           uid: uid ?? '',
           displayName: 'You',
@@ -1084,8 +1084,9 @@ export function LeaderboardModal({
   return (
     <Modal title="Leaderboard" onClose={onClose} wide>
       <p className="mb-4 text-sm text-slate-400">
-        Top 20 live traders by profit. Only Live account results count, and a live
-        loss is visible only to the trader who made it.
+        Top 20 live traders by today&apos;s profit. Only Live account results count,
+        a live loss is visible only to the trader who made it, and the board
+        resets daily at 1:00 AM.
       </p>
       {loading ? (
         <p className="py-6 text-center text-sm text-slate-400">Loading leaderboard…</p>
@@ -1174,7 +1175,7 @@ export function LeaderboardModal({
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            {tradesText(own.realTradeCount)}
+            {tradesText(own.realTradeCount)} today
             {own.realProfitUsd > 0 ? ' · Not in the top 20 yet' : ' · Only you can see this'}
           </p>
         </div>

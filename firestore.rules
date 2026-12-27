@@ -458,8 +458,8 @@ service cloud.firestore {
     // is visible ONLY to the trader who made it; demo results never
     // count; no fake people. Each client maintains only its own
     // `leaderboard/{uid}` doc (see `src/services/leaderboard.ts`).
-    // Shape: exactly {uid, displayName, realProfitUsd,
-    // realTradeCount, updatedAt} with sane bounds. The read rule
+    // Shape: {uid, displayName, realProfitUsd, realTradeCount,
+    // dayKey (daily 1 AM Dhaka window), updatedAt} with sane bounds. The read rule
     // below is what enforces loser privacy server-side: another user
     // may read a doc only when its profit is positive (the top-20
     // query's `where('realProfitUsd', '>', 0)` filter is what makes
@@ -468,7 +468,8 @@ service cloud.firestore {
     function validLeaderboardDoc(uid) {
       let d = request.resource.data;
       return d.uid == uid
-        && d.keys().hasOnly(['uid', 'displayName', 'realProfitUsd', 'realTradeCount', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'displayName', 'realProfitUsd', 'realTradeCount', 'dayKey', 'updatedAt'])
+        && (!d.keys().hasAny(['dayKey']) || (d.dayKey is string && d.dayKey.size() == 10))
         && d.displayName is string
         && d.displayName.size() > 0
         && d.displayName.size() <= 60

@@ -12,13 +12,20 @@
  * - Demo profit/loss NEVER counts, whatever it is.
  * - No fake/simulated people: every row is a real user's own doc.
  *
+ * DAILY window (the owner, 2026-12-27): the board updates daily at
+ * 1:00 AM Asia/Dhaka. Daily profit/loss stays until 1 AM, then
+ * resets to 0; trading again in the new window shows again. So the
+ * stats are net live profit for the current window [01:00 Dhaka,
+ * next 01:00), by trade expiry/settlement time, and every entry
+ * carries its `dayKey` (window-start date in Dhaka). Entries from
+ * an earlier window are filtered out — after 1 AM the board is
+ * empty/0 until new live trades settle.
+ *
  * Storage: `leaderboard/{uid}` = {uid, displayName, realProfitUsd,
- * realTradeCount, updatedAt}. Each client maintains ONLY its own doc:
- * net real profit is recomputed from the settled real trades in the
- * account history (`users/{uid}/demoAccount/state`, mirrored locally)
- * and written after a real trade settles and once on load (see the
- * sync effect in src/pages/Trade.tsx). A user who never traded live
- * gets no doc and never appears.
+ * realTradeCount, dayKey, updatedAt}. Each client maintains ONLY
+ * its own doc: daily net real profit is recomputed from settled
+ * real trades in the account history and written after a real
+ * trade settles, on load, and at the 1 AM reset (see Trade.tsx).
  *
  * Everything here is best-effort and never throws: until the owner
  * deploys the updated firestore.rules, reads/writes are denied by
@@ -39,19 +46,35 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { TradeRecord } from '../types'
+import {
+  leaderboardDayKey,
+  leaderboardWindowStartMs,
+} from './leaderboardDaily'
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+export {
+  leaderboardDayKey,
+  leaderboardNextResetMs,
+  leaderboardWindowStartMs,
+} from './leaderboardDaily'
 
 export interface LeaderboardEntry {
   uid: string
   displayName: string
   realProfitUsd: number
   realTradeCount: number
+  /** Daily window key (01:00 Asia/Dhaka start date), when present. */
+  dayKey?: string
 }
 
 export interface RealTradeStats {
-  /** Net profit from settled LIVE trades only (win +, loss −, tie 0). */
+  /** Net profit from settled LIVE trades in the daily window. */
   realProfitUsd: number
-  /** Number of settled LIVE trades. */
+  /** Number of settled LIVE trades in the daily window. */
   realTradeCount: number
+  /** Daily window key these stats belong to. */
+  dayKey: string
 }
 
 /**
@@ -78,23 +101,37 @@ export function leaderboardDisplayName(
  * −amount, tie = 0 — see `calculateBinaryPnl`). Demo trades and
  * still-open trades never count.
  */
-export function computeRealTradeStats(history: TradeRecord[]): RealTradeStats {
+export function computeRealTradeStats(
+  history: TradeRecord[],
+  nowMs: number = Date.now(),
+): RealTradeStats {
+  const windowStart = leaderboardWindowStartMs(nowMs)
+  const windowEnd = windowStart + DAY_MS
   let profit = 0
   let count = 0
   for (const record of history) {
     if (record.accountMode !== 'real') continue
     if (record.status !== 'CLOSED') continue
+    // Daily window by expiry/settlement time: a trade expiring
+    // before 1 AM belongs to yesterday's board, after to today's.
+    const settledMs =
+      record.expiresAt ?? record.createdAt + (record.durationSeconds ?? 0) * 1000
+    if (settledMs < windowStart || settledMs >= windowEnd) continue
     count += 1
     profit += record.pnlUsd ?? 0
   }
   // Round to cents so float dust never reaches the board.
-  return { realProfitUsd: Math.round(profit * 100) / 100, realTradeCount: count }
+  return {
+    realProfitUsd: Math.round(profit * 100) / 100,
+    realTradeCount: count,
+    dayKey: leaderboardDayKey(nowMs),
+  }
 }
 
 /**
  * Write (create or replace) the signed-in user's OWN leaderboard doc
- * from their locally computed live stats. No-op when the user never
- * traded live. Never throws — denied writes (rules not deployed yet,
+ * from their locally computed daily live stats (0 after the 1 AM
+ * reset until they trade again). Never throws — denied writes (rules not deployed yet,
  * offline, local guest with no Firebase session) are silently dropped.
  */
 export async function syncOwnLeaderboardEntry(
@@ -102,7 +139,7 @@ export async function syncOwnLeaderboardEntry(
   displayName: string,
   stats: RealTradeStats,
 ): Promise<void> {
-  if (!uid || stats.realTradeCount <= 0) return
+  if (!uid) return
   try {
     const { db } = getFirebase()
     await setDoc(doc(db, 'leaderboard', uid), {
@@ -110,6 +147,7 @@ export async function syncOwnLeaderboardEntry(
       displayName: displayName.slice(0, 60),
       realProfitUsd: stats.realProfitUsd,
       realTradeCount: stats.realTradeCount,
+      dayKey: stats.dayKey,
       updatedAt: serverTimestamp(),
     })
   } catch {
@@ -129,6 +167,7 @@ function toLeaderboardEntry(uid: string, data: unknown): LeaderboardEntry | null
     displayName: name ? name.slice(0, 60) : LEADERBOARD_FALLBACK_NAME,
     realProfitUsd: d.realProfitUsd,
     realTradeCount: d.realTradeCount,
+    dayKey: typeof d.dayKey === 'string' ? d.dayKey : undefined,
   }
 }
 
@@ -139,19 +178,30 @@ function toLeaderboardEntry(uid: string, data: unknown): LeaderboardEntry | null
  * positive profit). Returns [] on any error (e.g. rules not deployed
  * yet) so the UI shows its empty state.
  */
-export async function fetchTopLeaderboard(max = 20): Promise<LeaderboardEntry[]> {
+export async function fetchTopLeaderboard(
+  max = 20,
+  nowMs: number = Date.now(),
+): Promise<LeaderboardEntry[]> {
   try {
     const { db } = getFirebase()
+    // Fetch a wider positive-profit set and filter to the current
+    // daily window client-side (no composite index needed); entries
+    // from before today's 1 AM reset never show.
     const topQuery = query(
       collection(db, 'leaderboard'),
       where('realProfitUsd', '>', 0),
       orderBy('realProfitUsd', 'desc'),
-      limit(max),
+      limit(100),
     )
     const snap = await getDocs(topQuery)
+    const todayKey = leaderboardDayKey(nowMs)
     return snap.docs
       .map((entryDoc) => toLeaderboardEntry(entryDoc.id, entryDoc.data()))
-      .filter((entry): entry is LeaderboardEntry => entry !== null)
+      .filter(
+        (entry): entry is LeaderboardEntry =>
+          entry !== null && entry.dayKey === todayKey,
+      )
+      .slice(0, max)
   } catch {
     return []
   }
@@ -163,13 +213,21 @@ export async function fetchTopLeaderboard(max = 20): Promise<LeaderboardEntry[]>
  */
 export async function fetchOwnLeaderboardEntry(
   uid: string,
+  nowMs: number = Date.now(),
 ): Promise<LeaderboardEntry | null> {
   if (!uid) return null
   try {
     const { db } = getFirebase()
     const snap = await getDoc(doc(db, 'leaderboard', uid))
     if (!snap.exists()) return null
-    return toLeaderboardEntry(uid, snap.data())
+    const entry = toLeaderboardEntry(uid, snap.data())
+    if (entry === null) return null
+    // After the 1 AM reset yesterday's entry reads as 0 until the
+    // user trades live again in the new window.
+    if (entry.dayKey !== leaderboardDayKey(nowMs)) {
+      return { ...entry, realProfitUsd: 0, realTradeCount: 0, dayKey: leaderboardDayKey(nowMs) }
+    }
+    return entry
   } catch {
     return null
   }

@@ -207,7 +207,9 @@ import {
 import { TradeEngine, realBlockedMessage, type SettledTrade, type TradeSnapshot } from '../services/TradeEngine'
 import {
   computeRealTradeStats,
+  leaderboardDayKey,
   leaderboardDisplayName,
+  leaderboardNextResetMs,
   syncOwnLeaderboardEntry,
 } from '../services/leaderboard'
 import { FirestoreAccountPersistence, seedTradingAccountMirrorIfNeeded } from '../services/firestoreAccount'
@@ -1514,16 +1516,31 @@ export default function Trade({
   // load (first snapshot with history) and after every real trade
   // settles (history changes); the key dedupes repeat writes. Local
   // guests have no Firebase session, so they never write a doc.
+  // Daily leaderboard window (resets 1:00 AM Asia/Dhaka): tick the
+  // day key at the reset so stats/board reset to 0 even while the
+  // page stays open, then show again after new live trades.
+  const [leaderboardDay, setLeaderboardDay] = useState(() =>
+    leaderboardDayKey(serverNowMs()),
+  )
+  useEffect(() => {
+    const delay = Math.max(1000, leaderboardNextResetMs(serverNowMs()) - serverNowMs() + 1000)
+    const timer = window.setTimeout(
+      () => setLeaderboardDay(leaderboardDayKey(serverNowMs())),
+      delay,
+    )
+    return () => window.clearTimeout(timer)
+  }, [leaderboardDay])
   const ownRealStats = useMemo(
-    () => computeRealTradeStats(snapshot?.history ?? []),
-    [snapshot],
+    () => computeRealTradeStats(snapshot?.history ?? [], serverNowMs()),
+    // leaderboardDay forces recompute at the 1 AM reset.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [snapshot, leaderboardDay],
   )
   const leaderboardSyncKeyRef = useRef('')
   useEffect(() => {
     if (!user || isLocalGuest || !snapshot) return
-    if (ownRealStats.realTradeCount <= 0) return
     const name = leaderboardDisplayName(profile?.displayName, profile?.isAnonymous)
-    const key = `${user.uid}|${name}|${ownRealStats.realProfitUsd}|${ownRealStats.realTradeCount}`
+    const key = `${user.uid}|${name}|${ownRealStats.dayKey}|${ownRealStats.realProfitUsd}|${ownRealStats.realTradeCount}`
     if (leaderboardSyncKeyRef.current === key) return
     leaderboardSyncKeyRef.current = key
     void syncOwnLeaderboardEntry(user.uid, name, ownRealStats)
