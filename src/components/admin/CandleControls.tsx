@@ -371,7 +371,7 @@ export default function CandleControls() {
   const candleTapRef = useRef(0)
   // One physical press = one command (2026-12-27): a press can reach
   // a handler twice (touch + synthesized click, double-tap). The
-  // same button re-firing inside 400ms is ignored BEFORE any toggle
+  // same button re-firing inside 200ms is ignored BEFORE any toggle
   // logic runs — without this, a double-fired Drift UP read its own
   // optimistic start and toggled itself off, writing extra segments
   // from one press. A different button (opposite direction) is
@@ -381,7 +381,7 @@ export default function CandleControls() {
   const isDuplicatePress = (key: string): boolean => {
     const now = performance.now()
     const last = lastPressRef.current.get(key)
-    if (last !== undefined && now - last < 400) return true
+    if (last !== undefined && now - last < 200) return true
     lastPressRef.current.set(key, now)
     return false
   }
@@ -397,6 +397,15 @@ export default function CandleControls() {
   const [heightLimitMessage, setHeightLimitMessage] = useState<string | null>(null)
   const [staleMessage, setStaleMessage] = useState<string | null>(null)
   const [pressedDirection, setPressedDirection] = useState<Direction | null>(null)
+  // Instant press feedback (owner, 2026-12-28: "button a chap dile
+  // slow chap lage, fast kore dew"): the pressed state shows the
+  // SAME instant as the tap, before the Firestore snapshot lands.
+  // direction null = optimistic stop. Cleared when the shared
+  // snapshot reflects the tap, on failure, or at the candle close.
+  const [optimisticDrift, setOptimisticDrift] = useState<{
+    direction: Direction | null
+    tapMs: number
+  } | null>(null)
 
   useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
   useEffect(() => subscribeAutoContributions(setAutoContributions), [])
@@ -474,7 +483,39 @@ export default function CandleControls() {
       : null
   // Slow drift state: one press starts drifting
   // slowly that way, same press again stops, opposite reverses.
-  const drift = activeDrift(events, nowMs)
+  const snapshotDrift = activeDrift(events, nowMs)
+  const optimisticCloseMs = optimisticDrift
+    ? Math.floor(optimisticDrift.tapMs / 60_000) * 60_000 + 60_000
+    : 0
+  const drift =
+    optimisticDrift !== null && nowMs < optimisticCloseMs
+      ? optimisticDrift.direction === null
+        ? null
+        : {
+            direction: optimisticDrift.direction,
+            ratePct: DRIFT_RATE_PCT_PER_10S,
+            startMs: optimisticDrift.tapMs,
+            driftedPct: Math.min(
+              (DRIFT_RATE_PCT_PER_10S * Math.max(0, nowMs - optimisticDrift.tapMs)) / 10_000,
+              CANDLE_HEIGHT_LIMIT_PCT,
+            ),
+            capped:
+              (DRIFT_RATE_PCT_PER_10S * Math.max(0, nowMs - optimisticDrift.tapMs)) / 10_000 >=
+              CANDLE_HEIGHT_LIMIT_PCT,
+          }
+      : snapshotDrift
+  // Shared snapshot caught up with the tap: drop the optimistic
+  // override so the panel follows the shared event set exactly.
+  useEffect(() => {
+    if (optimisticDrift === null) return
+    const reflected =
+      optimisticDrift.direction === null
+        ? snapshotDrift === null &&
+          events.some((e) => e.executeAtMs >= optimisticDrift.tapMs)
+        : snapshotDrift?.direction === optimisticDrift.direction &&
+          snapshotDrift.startMs >= optimisticDrift.tapMs - 1_000
+    if (reflected || nowMs >= optimisticCloseMs) setOptimisticDrift(null)
+  }, [events, nowMs, optimisticCloseMs, optimisticDrift, snapshotDrift])
 
   // Live totals above the market selector: real (Live account)
   // dollars on UP vs DOWN for open trades expiring inside the
@@ -613,10 +654,10 @@ export default function CandleControls() {
     }
   }
 
-  async function handleDriftTap(driftDirection: Direction): Promise<void> {
+  async function handleDriftTap(driftDirection: Direction, viaStop = false): Promise<void> {
     setPressedDirection(driftDirection)
     window.setTimeout(() => setPressedDirection((d) => (d === driftDirection ? null : d)), 900)
-    if (isDuplicatePress(`drift:${driftDirection}`)) return
+    if (isDuplicatePress(viaStop ? `stop:${driftDirection}` : `drift:${driftDirection}`)) return
     setSuccess(null)
     setError(null)
     setHeightLimitMessage(null)
@@ -630,7 +671,8 @@ export default function CandleControls() {
     }
     const tapMs = serverNowMs()
     const tapEvents = getMarketEventsForAdminTap(activeMarketId)
-    const running = activeDrift(tapEvents.length > 0 ? tapEvents : events, tapMs)
+    const running =
+      drift ?? activeDrift(tapEvents.length > 0 ? tapEvents : events, tapMs)
     const action = running?.direction === driftDirection ? 'stop' : 'start'
     if (
       action === 'start' &&
@@ -644,6 +686,11 @@ export default function CandleControls() {
     }
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
+    // Instant: button/status flip NOW, shared write in background.
+    setOptimisticDrift({
+      direction: action === 'stop' ? null : driftDirection,
+      tapMs,
+    })
     // One press confirms: instant feedback, write in background.
     setSuccess(
       action === 'stop'
@@ -671,6 +718,7 @@ export default function CandleControls() {
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
+      setOptimisticDrift(null)
       setSuccess(null)
       setError(
         err instanceof Error
@@ -941,6 +989,7 @@ export default function CandleControls() {
         <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
           <button
             type="button"
+            onPointerDown={() => void handleDriftTap('UP')}
             onClick={() => void handleDriftTap('UP')}
             disabled={!market}
             aria-pressed={drift?.direction === 'UP'}
@@ -962,6 +1011,7 @@ export default function CandleControls() {
           </button>
           <button
             type="button"
+            onPointerDown={() => void handleDriftTap('DOWN')}
             onClick={() => void handleDriftTap('DOWN')}
             disabled={!market}
             aria-pressed={drift?.direction === 'DOWN'}
@@ -985,7 +1035,8 @@ export default function CandleControls() {
         {drift !== null && (
           <button
             type="button"
-            onClick={() => void handleDriftTap(drift.direction)}
+            onPointerDown={() => void handleDriftTap(drift.direction, true)}
+            onClick={() => void handleDriftTap(drift.direction, true)}
             disabled={!market}
             className="mt-2 inline-flex items-center justify-center gap-2 rounded-xl border border-slate-400 bg-slate-200 px-4 py-2.5 text-sm font-extrabold text-ink-950 transition hover:opacity-90 active:scale-95 disabled:opacity-60"
           >

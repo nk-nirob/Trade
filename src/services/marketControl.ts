@@ -514,17 +514,18 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
  */
 export const DRIFT_RATE_WINDOW_MS = 10_000
 /**
- * Fixed slow drift rate: 0.02% per 10 seconds (0.002%/second).
- * The old 0.1%/10s compounded to ~0.6% inside one 1m candle —
- * roughly ten normal candle bodies — which read as a giant,
- * abnormally fast candle (the owner, 2026-12-27). At the new rate
- * a full minute of drift moves ~0.10%, about two normal bodies,
- * gliding gradually the whole way. The rate a segment runs at is
- * stored in its start event's magnitudePct, so segments written
- * before this change keep their historical rate and history does
- * not move (see driftRateForEvent).
+ * Fixed press drift rate: 0.03% per 10 seconds (0.003%/second) —
+ * a little faster than the previous 0.02%/10s at the owner's
+ * request (2026-12-28), still gentle: pressed at the candle open
+ * it reaches the 0.10% height limit in ~33 seconds and holds
+ * there until the opposite press or the close. The rate a
+ * segment runs at is stored in its start event's magnitudePct,
+ * so segments written before this change keep their historical
+ * rate and history does not move (see driftRateForEvent).
  */
-export const DRIFT_RATE_PCT_PER_10S = 0.02
+export const DRIFT_RATE_PCT_PER_10S = 0.03
+/** Rate press segments ran at 2026-12-27 to 2026-12-28 (history anchor). */
+export const PREVIOUS_DRIFT_RATE_PCT_PER_10S = 0.02
 /** Rate every pre-2026-12-27 drift segment ran at (history anchor). */
 export const LEGACY_DRIFT_RATE_PCT_PER_10S = 0.1
 
@@ -536,6 +537,9 @@ export const LEGACY_DRIFT_RATE_PCT_PER_10S = 0.1
  */
 export function driftRateForEvent(event: MarketEvent): number {
   if (event.magnitudePct === DRIFT_RATE_PCT_PER_10S) return DRIFT_RATE_PCT_PER_10S
+  if (event.magnitudePct === PREVIOUS_DRIFT_RATE_PCT_PER_10S) {
+    return PREVIOUS_DRIFT_RATE_PCT_PER_10S
+  }
   return LEGACY_DRIFT_RATE_PCT_PER_10S
 }
 /**
@@ -3116,7 +3120,7 @@ export const CONFIRM_MARGIN_PCT = CANDLE_HEIGHT_LIMIT_PCT
  * direction or stopping never waits. A deliberate repeat of the
  * same command after the window still works.
  */
-export const CANDLE_COMMAND_DEDUPE_WINDOW_MS = 400
+export const CANDLE_COMMAND_DEDUPE_WINDOW_MS = 200
 
 export class CandleCommandGate {
   private readonly inFlight = new Set<string>()

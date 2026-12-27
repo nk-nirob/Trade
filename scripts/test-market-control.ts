@@ -1459,7 +1459,7 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   // (0.1% per 10s — five times slower than the old 0.5% default),
   // whatever magnitude a legacy event stored.
   const onePress = [driftUp(T, 0.5, 1)]
-  check('drift rate is fixed slow 0.02% per 10 seconds', DRIFT_RATE_PCT_PER_10S === 0.02)
+  check('drift rate is a little faster: 0.03% per 10 seconds', DRIFT_RATE_PCT_PER_10S === 0.03)
   check('drift press: no instant jump at tap instant',
     computeEventMultiplier(onePress, T) === 1)
   check('drift press: +0.01% after 1s (even slower, not fast)',
@@ -2306,12 +2306,12 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('UP once accepted', gate.tryAcquire('confirm:nkb:60:123:UP', t0))
   check('UP duplicate in-flight rejected', !gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 10))
   gate.complete('confirm:nkb:60:123:UP')
-  check('UP duplicate inside window rejected', !gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 300))
+  check('UP duplicate inside window rejected', !gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 150))
   check('DOWN change-of-mind accepted immediately', gate.tryAcquire('confirm:nkb:60:123:DOWN', t0 + 300))
   gate.complete('confirm:nkb:60:123:DOWN')
   check('STOP accepted immediately', gate.tryAcquire('drift:nkb:stop:UP', t0 + 300))
   gate.complete('drift:nkb:stop:UP')
-  check('UP deliberate repeat after window accepted', gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 401))
+  check('UP deliberate repeat after window accepted', gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 201))
 
   // Unique candle id + one candle per bucket after refresh/rebuild.
   check('candle id unique per bucket', candleId('NKB', 60, 100) !== candleId('NKB', 60, 160))
@@ -2351,8 +2351,8 @@ console.log('one command one candle + gradual movement (2026-12-27)')
     maxStepPct = Math.max(maxStepPct, Math.abs(f / prevFactor - 1) * 100)
     prevFactor = f
   }
-  check('5-minute drift: per-second step <=0.003%, total <=0.2%',
-    maxStepPct <= 0.003 && prevFactor <= 1.002,
+  check('5-minute drift: per-second step <=0.0035%, total <=0.2%',
+    maxStepPct <= 0.0035 && prevFactor <= 1.002,
     `step=${maxStepPct} total=${prevFactor}`)
   // Legacy drift segments keep their historical rate (history fixed).
   const legacyStart = ev({
@@ -2362,6 +2362,32 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   })
   check('legacy drift segment keeps 0.1%/10s historical rate',
     approx(driftFactorAt([legacyStart], T + 10_000), 1.001, 1e-9))
+  const previousStart = ev({
+    id: buildDriftEventId('start', T, 94), direction: 'UP',
+    magnitudePct: 0.02, executeAtMs: T, createdAtMs: T,
+    marketId: 'nkb',
+  })
+  check('previous 0.02%/10s segment keeps its historical rate',
+    approx(driftFactorAt([previousStart], T + 10_000), 1.0002, 1e-9))
+  // Press at the candle open (owner, 2026-12-28): moves that way
+  // from the open and reaches the height limit inside the candle,
+  // holding there until the close / opposite press.
+  const pressAtOpen = [ev({
+    id: buildDriftEventId('start', T, 95), direction: 'DOWN',
+    magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: T, createdAtMs: T,
+    marketId: 'nkb',
+  })]
+  check('press at open: moving DOWN within 5 seconds',
+    driftFactorAt(pressAtOpen, T + 5_000) < 1 &&
+    approx(driftFactorAt(pressAtOpen, T + 5_000), 1 - 0.00015, 1e-9))
+  check('press at open: height limit reached by ~34s and held to close',
+    approx(driftFactorAt(pressAtOpen, T + 34_000), 0.999, 1e-9) &&
+    approx(driftFactorAt(pressAtOpen, T + 59_999), 0.999, 1e-9) &&
+    activeDrift(pressAtOpen, T + 40_000)?.capped === true)
+  const controlsSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('panel: press feedback is instant (optimistic + pointerdown)',
+    controlsSrc2.includes('optimisticDrift') &&
+    controlsSrc2.includes('onPointerDown'))
   // 7. Multi-client determinism: same events -> identical price and
   // identical candle on every client, every recompute.
   const shared = [driftStart]
