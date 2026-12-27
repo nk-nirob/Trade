@@ -158,6 +158,7 @@ type AdminSectionId =
   | 'notifications'
   | 'support'
   | 'indicators'
+  | 'app-download'
   | 'password'
   | 'audit'
 
@@ -195,6 +196,7 @@ const ADMIN_NAV: {
       { id: 'notifications', label: 'Notifications', icon: Bell },
       { id: 'support', label: 'Support', icon: LifeBuoy },
       { id: 'indicators', label: 'Indicators', icon: Activity },
+      { id: 'app-download', label: 'App Download', icon: Download },
     ],
   },
   {
@@ -1309,7 +1311,6 @@ export default function Admin({
                   ['add-deposit-option', 'Add Deposit Option'],
                   ['add-notification', 'Add Notification'],
                   ['add-chart', 'Add Chart'],
-                  ['add-download', 'Download Option'],
                 ].map(([id, label]) => (
                   <button
                     key={id}
@@ -1346,18 +1347,19 @@ export default function Admin({
                 <div className="mt-4"><NotificationControls showAdd /></div>
               </section>
 
-              <section id="add-download" className="mt-12 scroll-mt-24">
-                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Download className="h-5 w-5 text-accent" /> Download Option</h2>
-                <p className="mt-1 text-sm text-slate-400">Add the Download option to the user panel and save its link below. Pressing Download in the user panel opens that link.</p>
-                <div className="mt-4"><DownloadSettingsControls adminUid={user.uid} /></div>
-              </section>
-
               <section id="add-chart" className="mt-12 scroll-mt-24">
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Upload className="h-5 w-5 text-accent" /> Add Chart</h2>
                 <p className="mt-1 text-sm text-slate-400">Upload a chart picture for a market — its candles will follow that picture on every device, looping after the last candle. CSV/JSON candle data also works.</p>
                 <div className="mt-4"><ChartUploadControls showAdd /></div>
               </section>
 
+            </>
+          )}
+
+          {activeSection === 'app-download' && (
+            <>
+              {sectionHeading('App Download', 'Turn the Download option on or off for the user panel and save its download link below. Pressing Download in the user panel opens that link.')}
+              <div className="mt-6"><DownloadSettingsControls adminUid={user.uid} /></div>
             </>
           )}
 
