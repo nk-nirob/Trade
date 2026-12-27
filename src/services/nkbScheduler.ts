@@ -108,6 +108,8 @@ import {
   parseAutoEventId,
   runningCandleBucket,
   totalsExpiringAtClose,
+  autoDecisionCloseMs,
+  tradeCountsForAutoClose,
   trendSignal,
   runningCandleOpenPrice,
   sizeAutoEqualRampMove,
@@ -493,6 +495,19 @@ function sweepAutoMode(): void {
   ) {
     closes.push(close)
   }
+  // Duration-only trades decide at their own expiry instant (or the
+  // minute close they were assigned to in its last 19s): sweep
+  // those assigned closes too, not only aligned candle closes.
+  for (const trade of autoTrades()) {
+    const decisionCloseMs = autoDecisionCloseMs(trade)
+    if (
+      decisionCloseMs >= now - AUTO_POST_CLOSE_GRACE_MS &&
+      decisionCloseMs <= now + AUTO_RAMP_WINDOW_MS &&
+      !closes.includes(decisionCloseMs)
+    ) {
+      closes.push(decisionCloseMs)
+    }
+  }
 
   for (const market of latestMarkets) {
     const marketId = marketIdOf(market)
@@ -857,7 +872,7 @@ function sweepCandleHolds(): void {
           (t) =>
             t.marketId === marketId &&
             t.direction !== directive.direction &&
-            Math.abs(t.expiryMs - directive.candleCloseMs) <= 999 &&
+            tradeCountsForAutoClose(t, directive.candleCloseMs) &&
             Number.isFinite(t.entryPrice) &&
             t.entryPrice > 0,
         )

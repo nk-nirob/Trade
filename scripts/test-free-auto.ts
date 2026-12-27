@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
 
 const close = 1767000060000
 const mk = (id: string, direction: 'UP' | 'DOWN', amountUsd: number, entryPrice: number): LiveTradeDoc => ({
@@ -91,6 +91,52 @@ assert.equal(localAutoPinEvents({ trades: shot, events: pins, market, marketId: 
   const mini = adjustedClosedCandle('USD/BDT', 122.5, [], bucketStart, 60)
   assert.ok(Math.abs(closedBefore.close - closedBefore.open) > Math.abs(mini.close - mini.open), 'pin candle bigger than no-pin mini')
 }
+
+// Mixed timeframes (owner 2026-12-27): local time + duration-only
+// mot dollar eksathe. Minute close C: 5s trade expiring C-8s,
+// 15s trade placed C-12s expiring C+3s, local-time trade at C —
+// all one combined total; majority loses. No double-count: each
+// trade assigned to exactly one decision close.
+{
+  const C = close
+  const mkT = (id: string, direction: 'UP'|'DOWN', amountUsd: number, createdAtMs: number, expiryMs: number, entryPrice = 122.5) =>
+    ({ id, uid: 'u', marketId: 'usd-bdt', symbol: 'USD/BDT', direction, amountUsd, entryPrice, expiryMs, createdAtMs })
+  const mixed = [
+    mkT('m1','UP',2,C-13000,C-8000),        // 5s duration, expires in last 19s
+    mkT('m2','UP',1,C-12000,C+3000),        // 15s duration, placed last 19s, expires after close
+    mkT('m3','DOWN',1,C-40000,C),           // local-time at close
+    mkT('m4','DOWN',5,C-50000,C-35000),     // expires before window: own close, not counted
+  ]
+  assert.equal(autoDecisionCloseMs(mixed[0]), C)
+  assert.equal(autoDecisionCloseMs(mixed[1]), C)
+  assert.equal(autoDecisionCloseMs(mixed[2]), C)
+  assert.equal(autoDecisionCloseMs(mixed[3]), C-35000)
+  // Combined total even after the 5s trade already expired (C-5s).
+  const tot = totalsExpiringAtClose(mixed, 'usd-bdt', C, C-5000)
+  assert.equal(tot.upUsd, 3); assert.equal(tot.downUsd, 1)
+  assert.equal(tot.upCount, 2); assert.equal(tot.downCount, 1)
+  const dec = decideAutoForClose({ trades: mixed, events: [], marketId: 'usd-bdt', candleCloseMs: C, nowMs: C-5000, thresholdUsd: 100, projectedClosePrice: 122.5 })
+  assert.equal(dec?.decision.majorityDirection, 'UP')
+  assert.equal(dec?.decision.gapDirection, 'DOWN')
+  // Own-expiry duration trade outside window decides at its expiry.
+  const own = decideAutoForClose({ trades: mixed, events: [], marketId: 'usd-bdt', candleCloseMs: C-35000, nowMs: C-36000, thresholdUsd: 100, projectedClosePrice: 122.5 })
+  assert.equal(own?.decision.majorityDirection, 'DOWN')
+  // Equal combined: local DOWN $1 + duration UP $1 in window = refund case.
+  const eqMixed = [mkT('e1','UP',1,C-10000,C-5000), mkT('e2','DOWN',1,C-40000,C)]
+  const eqDec = decideAutoForClose({ trades: eqMixed, events: [], marketId: 'usd-bdt', candleCloseMs: C, nowMs: C-4000, thresholdUsd: 100, projectedClosePrice: 122.5 })
+  assert.equal(eqDec?.kind, 'equal')
+  // Settlement: short trade expiring inside/after window reads the
+  // minute close marker, not an expiry-exact marker.
+  const marker = { id: buildAutoMajorityEventId(60, C, 0, 'UP', 122.4), direction: 'UP' as const, magnitudePct: 0.01, executeAtMs: C-19000, source: 'auto' as const, actorUid: 'x', status: 'executed' as const, createdAtMs: C-19000, marketId: 'usd-bdt', candleCloseMs: C }
+  assert.deepEqual(autoSettlementDirectiveForExpiry([marker], C-8000, C-13000), { kind: 'majority', losingDirection: 'UP' })
+  assert.deepEqual(autoSettlementDirectiveForExpiry([marker], C+3000, C-12000), { kind: 'majority', losingDirection: 'UP' })
+  assert.equal(autoSettlementDirectiveForExpiry([marker], C-35000, C-50000), null)
+  // Local pin forms at the minute close from mixed totals.
+  const pins2 = localAutoPinEvents({ trades: mixed, events: [], market, marketId: 'usd-bdt', setting: { enabled: true, thresholdUsd: 100, gapPct: 0.05 }, nowMs: C-5000 })
+  assert.equal(pins2.length, 1); assert.equal(pins2[0].candleCloseMs, C)
+  assert.equal(pins2[0].upTotalUsd, 3); assert.equal(pins2[0].downTotalUsd, 1)
+}
+
 console.log('test-free-auto: all checks pass')
 
 {

@@ -1611,6 +1611,25 @@ export function autoSettlementDirectiveForClose(
 }
 
 /**
+ * Settlement directive for one expiring position: read the marker
+ * of the decision close the trade was assigned to, so a short
+ * duration trade counted in a minute close's combined total
+ * settles by that close's majority/equal marker even when its own
+ * expiry is inside (or just after) the last-19s window.
+ */
+export function autoSettlementDirectiveForExpiry(
+  events: readonly MarketEvent[],
+  expiryMs: number,
+  createdAtMs?: number,
+): AutoSettlementDirective | null {
+  const decisionCloseMs = autoDecisionCloseMs({
+    expiryMs,
+    createdAtMs: createdAtMs ?? Number.NaN,
+  })
+  return autoSettlementDirectiveForClose(events, decisionCloseMs)
+}
+
+/**
  * Equal-close PIN (the owner, 2026-12-26 late: "closing happens
  * slightly above or below or between the 2 trades — closing does
  * not happen on any one side's trade"). The correction-segment
@@ -2727,10 +2746,57 @@ export function totalsForCandle(
 }
 
 /**
- * Totals of open live trades on one market expiring AT one candle
- * close (Auto Mode's input). Local-time expiries are exact minute
- * marks; a sub-second tolerance absorbs clock rounding. Stale docs
- * (expiry in the past) never count.
+ * The ONE Auto decision close a live trade belongs to (the owner,
+ * 2026-12-27: local time + duration-only, mot dollar eksathe).
+ * Everybody does not trade local time: a 5s/10s/15s/any-duration
+ * trade taken in a 1m candle's last 19s — or expiring inside that
+ * last-19s window — counts in THAT minute close's combined total
+ * together with the local-time trades expiring at the close, even
+ * when its own expiry lands a few seconds after the close. Every
+ * other trade decides at its own expiry instant. Each trade is
+ * assigned to exactly one close, so totals never double-count and
+ * settlement reads that close's marker (see
+ * autoSettlementDirectiveForExpiry).
+ */
+export function autoDecisionCloseMs(
+  trade: Pick<LiveTradeDoc, 'expiryMs' | 'createdAtMs'>,
+): number {
+  const expiryMs = trade.expiryMs
+  if (!Number.isFinite(expiryMs)) return expiryMs
+  const minuteCloseMs = Math.ceil(expiryMs / 60_000) * 60_000
+  // Expiring inside the minute candle's last 19s (or exactly at its
+  // close): part of that minute's combined total.
+  if (expiryMs >= minuteCloseMs - AUTO_RAMP_WINDOW_MS) return minuteCloseMs
+  // Placed in the last 19s but expiring just after the close
+  // (5s at :58 -> :03): still that minute's combined total.
+  const prevMinuteCloseMs = minuteCloseMs - 60_000
+  if (
+    Number.isFinite(trade.createdAtMs) &&
+    trade.createdAtMs >= prevMinuteCloseMs - AUTO_RAMP_WINDOW_MS &&
+    trade.createdAtMs < prevMinuteCloseMs &&
+    expiryMs - prevMinuteCloseMs <= AUTO_RAMP_WINDOW_MS
+  ) {
+    return prevMinuteCloseMs
+  }
+  return expiryMs
+}
+
+/** True when a trade belongs to this Auto decision close. */
+export function tradeCountsForAutoClose(
+  trade: Pick<LiveTradeDoc, 'expiryMs' | 'createdAtMs'>,
+  candleCloseMs: number,
+): boolean {
+  return Math.abs(autoDecisionCloseMs(trade) - candleCloseMs) <= 999
+}
+
+/**
+ * Combined totals for one Auto decision close: local-time trades
+ * AND duration-only trades together (UP mot dollar / DOWN mot
+ * dollar), assigned by autoDecisionCloseMs. A short trade that
+ * already expired inside the last-19s window still counts toward
+ * the minute close it was assigned to — dropping it at its expiry
+ * would flip the majority mid-window. Stale closes far in the
+ * past never count.
  */
 export function totalsExpiringAtClose(
   trades: readonly LiveTradeDoc[],
@@ -2739,10 +2805,10 @@ export function totalsExpiringAtClose(
   nowMs: number,
 ): DirectionTotals {
   const totals = { ...EMPTY_TOTALS }
+  if (candleCloseMs < nowMs - AUTO_RAMP_WINDOW_MS) return totals
   for (const trade of trades) {
     if (trade.marketId !== marketId) continue
-    if (trade.expiryMs <= nowMs) continue
-    if (Math.abs(trade.expiryMs - candleCloseMs) > 999) continue
+    if (!tradeCountsForAutoClose(trade, candleCloseMs)) continue
     addToTotals(totals, trade)
   }
   return roundTotals(totals)
@@ -4017,8 +4083,7 @@ export function decideAutoForClose(input: {
   let downLowestEntry: number | null = null
   for (const trade of input.trades) {
     if (trade.marketId !== input.marketId) continue
-    if (trade.expiryMs <= input.nowMs) continue
-    if (Math.abs(trade.expiryMs - input.candleCloseMs) > 999) continue
+    if (!tradeCountsForAutoClose(trade, input.candleCloseMs)) continue
     if (!Number.isFinite(trade.entryPrice) || trade.entryPrice <= 0) continue
     if (trade.direction === 'UP') {
       upExtreme = upExtreme === null ? trade.entryPrice : Math.min(upExtreme, trade.entryPrice)
@@ -4154,10 +4219,13 @@ export function localAutoPinEvents(input: {
   const closes = new Set<number>()
   for (const trade of input.trades) {
     if (trade.marketId !== input.marketId) continue
+    // Assigned decision close: last-19s short trades pin with the
+    // minute close they count toward, not their own expiry.
+    const decisionCloseMs = autoDecisionCloseMs(trade)
     // Keep the pin through settlement grace after the close.
-    if (trade.expiryMs < input.nowMs - 10_000) continue
-    if (trade.expiryMs > input.nowMs + AUTO_RAMP_WINDOW_MS) continue
-    closes.add(trade.expiryMs)
+    if (decisionCloseMs < input.nowMs - 10_000) continue
+    if (decisionCloseMs > input.nowMs + AUTO_RAMP_WINDOW_MS) continue
+    closes.add(decisionCloseMs)
   }
   for (const candleCloseMs of closes) {
     const timeframeSeconds = largestTimeframeClosingAt(candleCloseMs)

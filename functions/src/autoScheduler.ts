@@ -46,6 +46,7 @@ import {
   marketIdOf,
   mergeMarkets,
   nextAutoCloseMs,
+  autoDecisionCloseMs,
   nextAutoEventIndex,
   normalizeMarketSettings,
   parseAutoEventId,
@@ -161,6 +162,17 @@ export function planAutoWrites(input: {
     close += 5000
   ) {
     closes.push(close)
+  }
+  // Duration-only assigned closes (own expiry / last-19s minute).
+  for (const trade of trades) {
+    const decisionCloseMs = autoDecisionCloseMs(trade)
+    if (
+      decisionCloseMs >= now - AUTO_POST_CLOSE_GRACE_MS &&
+      decisionCloseMs <= now + AUTO_RAMP_WINDOW_MS &&
+      !closes.includes(decisionCloseMs)
+    ) {
+      closes.push(decisionCloseMs)
+    }
   }
 
   for (const market of markets) {

@@ -151,7 +151,7 @@ import {
   effectivePayoutPercent,
   eventAffectsFromMs,
   enabledMarkets,
-  autoSettlementDirectiveForClose,
+  autoSettlementDirectiveForExpiry,
   findLatestMarket,
   hasAppliedEvents,
   marketIdForSymbol,
@@ -296,7 +296,7 @@ function settlementDirectiveForPosition(position: Position) {
   if (!market) return null
   const events = getMarketEventsForSettlement(marketIdOf(market), serverNowMs())
   if (events === null) return null
-  return autoSettlementDirectiveForClose(events, position.expiresAt)
+  return autoSettlementDirectiveForExpiry(events, position.expiresAt, position.createdAt)
 }
 
 /**

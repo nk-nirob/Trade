@@ -56,7 +56,7 @@ import {
   runningCandleOpenPrice,
   safetyGapCloseTarget,
   totalsExpiringAtClose,
-  totalsForCandle,
+  tradeCountsForAutoClose,
   type LiveTradeDoc,
   type MarketSettings,
 } from '../../services/marketControl'
@@ -532,11 +532,12 @@ export default function CandleControls() {
   // CURRENT candle of the selected market + selected timeframe.
   // Recomputed on every tick / snapshot / selection change, so it
   // tracks market and timeframe taps and trades opening/settling.
-  const liveTotals = totalsForCandle(
+  // Combined mot dollar: local-time trades + duration-only trades
+  // together for this close (the owner, 2026-12-27) — never separate.
+  const liveTotals = totalsExpiringAtClose(
     liveTrades,
     activeMarketId,
-    candleBucketStartMs,
-    candleTimeframe,
+    candleCloseMs,
     nowMs,
   )
   const staleLiveCount = liveTrades.filter((t) => t.expiryMs <= nowMs).length
@@ -903,7 +904,7 @@ export default function CandleControls() {
           (t) =>
             t.marketId === activeMarketId &&
             t.direction !== candleDirection &&
-            Math.abs(t.expiryMs - tapBucket.closeMs) <= 999 &&
+            tradeCountsForAutoClose(t, tapBucket.closeMs) &&
             Number.isFinite(t.entryPrice) &&
             t.entryPrice > 0,
         )
@@ -1068,8 +1069,9 @@ export default function CandleControls() {
           </p>
         </div>
         <p className="mt-1 text-xs text-slate-400">
-          Live (Real account) dollars on UP vs DOWN trades expiring in this
-          candle. Demo trades are never counted. Pick a market and candle
+          Combined total Live (Real account) dollars on UP vs DOWN for this
+          close — local-time trades and duration-only trades together, never
+          separate. Demo trades are never counted. Pick a market and candle
           time below and the totals follow your selection.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-2 sm:gap-3">
@@ -1101,7 +1103,7 @@ export default function CandleControls() {
           <strong className="text-white">
             {savedAuto?.enabled !== false ? 'ON' : 'OFF'}
           </strong>
-          {' · '}At this close UP {formatUsd(confirmTotals.upUsd)} vs DOWN{' '}
+          {' · '}At this close (local time + duration combined) UP {formatUsd(confirmTotals.upUsd)} vs DOWN{' '}
           {formatUsd(confirmTotals.downUsd)}
           {' · '}
           {savedAuto?.enabled === false
@@ -1116,7 +1118,7 @@ export default function CandleControls() {
         </p>
         {liveTotals.upCount + liveTotals.downCount === 0 && (
           <p className="mt-2.5 text-xs text-slate-500">
-            No open live trades expire in this candle. Totals appear here as
+            No open live trades count toward this close. Totals appear here as
             soon as a Live account trade is placed.
           </p>
         )}
