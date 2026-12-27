@@ -148,6 +148,7 @@ import {
   buildAdjustedChartCandles,
   dedupeCandlesByTime,
   effectivePayoutPercent,
+  eventAffectsFromMs,
   enabledMarkets,
   autoSettlementDirectiveForClose,
   findLatestMarket,
@@ -2151,12 +2152,16 @@ export default function Trade({
     let earliestChangedMs = Number.POSITIVE_INFINITY
     for (const e of marketEvents) {
       if (prevById.get(e.id) !== fingerprint(e)) {
-        earliestChangedMs = Math.min(earliestChangedMs, e.executeAtMs)
+        // Pin/ramp events rewrite the last-19s window before their
+        // close even when written/delivered after it; recomputing
+        // only from executeAtMs detached the live candle from the
+        // previous close (glitch screenshot, 2026-12-27).
+        earliestChangedMs = Math.min(earliestChangedMs, eventAffectsFromMs(e))
       }
     }
     for (const e of prev) {
       if (!nextIds.has(e.id)) {
-        earliestChangedMs = Math.min(earliestChangedMs, e.executeAtMs)
+        earliestChangedMs = Math.min(earliestChangedMs, eventAffectsFromMs(e))
       }
     }
     if (!Number.isFinite(earliestChangedMs)) return

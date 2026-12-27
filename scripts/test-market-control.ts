@@ -57,6 +57,7 @@ import {
   adjustedLiveCandle,
   adjustedFiveSecondCandle,
   adjustedPriceAtMs,
+  eventAffectsFromMs,
   buildCandleDirectiveEventId,
   buildCandleRampDirectiveEventId,
   confirmRampEndMs,
@@ -2338,6 +2339,46 @@ console.log('one command one candle + gradual movement (2026-12-27)')
       Math.abs(c.close / c.open - 1) <= 0.003 &&
       (c.high - c.low) / c.open <= 0.0035),
     JSON.stringify(oldCandles))
+
+  // Continuity (glitch screenshot 2026-12-27): a pin marker
+  // written/delivered AFTER the close must still rewrite the
+  // last-19s window, so next open == prev close, never detached.
+  const pinCloseMs = T + 60_000
+  const pinOpen = adjustedPriceAtMs('NKB', 100, [], T)
+  const lateMarker = ev({
+    id: buildAutoMajorityEventId(60, pinCloseMs, 0, 'UP', pinOpen * 0.999),
+    direction: 'UP', magnitudePct: 0.01, source: 'auto',
+    executeAtMs: pinCloseMs + 2_000, createdAtMs: pinCloseMs + 2_000,
+    marketId: 'nkb',
+  })
+  check('late pin marker affects from last-19s window start',
+    eventAffectsFromMs(lateMarker) === pinCloseMs - 19_000,
+    String(eventAffectsFromMs(lateMarker)))
+  const pinPrev = adjustedClosedCandle('NKB', 100, [lateMarker], T / 1000, 60)
+  const pinNext = adjustedClosedCandle('NKB', 100, [lateMarker], T / 1000 + 60, 60)
+  check('no detached candle after late pin: next open ~= prev close',
+    Math.abs(pinNext.open / pinPrev.close - 1) <= 0.0002,
+    `prevClose=${pinPrev.close} nextOpen=${pinNext.open}`)
+  check('pin candle wick stays capped after redraw',
+    (pinPrev.high - pinPrev.low) / pinPrev.open <= 0.0035,
+    JSON.stringify(pinPrev))
+  // Simulated minutes with gap+drift+confirm: open/prev-close gap
+  // never exceeds a normal 1s move.
+  const mixed: MarketEvent[] = [
+    ev({ id: 'cont-gap', direction: 'DOWN', magnitudePct: 0.1,
+      executeAtMs: T + 125_000, createdAtMs: T + 125_000, marketId: 'nkb' }),
+    ev({ id: buildDriftEventId('start', T + 61_000, 91), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: T + 61_000,
+      createdAtMs: T + 61_000, marketId: 'nkb' }),
+  ]
+  let maxGap = 0
+  for (let i = 0; i < 10; i++) {
+    const a = adjustedClosedCandle('NKB', 100, mixed, T / 1000 + i * 60, 60)
+    const b = adjustedClosedCandle('NKB', 100, mixed, T / 1000 + (i + 1) * 60, 60)
+    maxGap = Math.max(maxGap, Math.abs(b.open / a.close - 1))
+  }
+  check('continuity across closes with gap+drift (no jump/glitch)',
+    maxGap <= 0.0002, String(maxGap))
 
   // Source guards: no random-id GAP writes, no chart rebuild on events.
   const eventsSrc2 = readFileSync('src/services/marketEvents.ts', 'utf8')

@@ -1292,10 +1292,13 @@ function majorityPinFromMarker(
   if (marker.losing === null || marker.targetLevel === null) return null
   const windowStartMs =
     marker.candleCloseMs - autoRampWindowMs(marker.timeframeSeconds)
-  const startMs =
-    marker.executeAtMs < marker.candleCloseMs
-      ? Math.max(windowStartMs, marker.executeAtMs)
-      : windowStartMs
+  // Glide always spans the whole last-19s window, whenever the
+  // marker was written or its snapshot arrived (the owner,
+  // 2026-12-27: detached live candle glitch). Starting at the
+  // write instant made the path depend on arrival time: a late
+  // snapshot jumped the live candle to the pinned level while the
+  // previous candle still showed the natural close, far away.
+  const startMs = windowStartMs
   return {
     losingDirection: marker.losing,
     targetLevel: marker.targetLevel,
@@ -1451,14 +1454,10 @@ export interface EqualClosePin {
 function pinFromMarker(marker: LatestEqualMarker): EqualClosePin | null {
   if (marker.refund === null || marker.refundEntryLevel === null) return null
   const windowStartMs = marker.candleCloseMs - autoRampWindowMs(marker.timeframeSeconds)
-  // Pre-close marker: glide from its write instant (no rewriting
-  // the already-seen path). Post-close grace marker: glide
-  // retroactively over the whole ramp window so the closed candle
-  // still lands on the entry line.
-  const startMs =
-    marker.executeAtMs < marker.candleCloseMs
-      ? Math.max(windowStartMs, marker.executeAtMs)
-      : windowStartMs
+  // Glide always spans the whole ramp window (see majority pin):
+  // arrival-time-dependent starts detached the live candle from
+  // the previous close when a snapshot landed late.
+  const startMs = windowStartMs
   return {
     refundDirection: marker.refund,
     entryLevel: marker.refundEntryLevel,
@@ -1858,6 +1857,39 @@ export function adjustedPriceAtMs(
 }
 
 /**
+ * Earliest instant whose displayed price an event can change.
+ * Pin/ramp/directive events glide over the last-19s window BEFORE
+ * their close, so a marker written (or delivered) after the close
+ * still rewrites that window. The chart's in-place recompute must
+ * start here, not at executeAtMs — starting at the write instant
+ * left the previous candle at its natural close while the live
+ * candle opened at the pinned level: the detached-candle glitch
+ * (the owner, 2026-12-27 screenshot).
+ */
+export function eventAffectsFromMs(event: MarketEvent): number {
+  const marker =
+    parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
+  if (marker !== null) {
+    return Math.min(
+      event.executeAtMs,
+      marker.candleCloseMs - autoRampWindowMs(marker.timeframeSeconds),
+    )
+  }
+  const ramp = parseAutoRampEventId(event.id)
+  if (ramp !== null) {
+    return Math.min(
+      event.executeAtMs,
+      ramp.candleCloseMs - autoRampWindowMs(ramp.timeframeSeconds),
+    )
+  }
+  const directive = parseCandleDirectiveEventId(event.id)
+  if (directive !== null) {
+    return Math.min(event.executeAtMs, directive.candleCloseMs - 60_000)
+  }
+  return event.executeAtMs
+}
+
+/**
  * THE running-candle open price, shared by the Trade chart candle,
  * Admin candle control and the hold scheduler: the adjusted price at
  * the exact bucket start. One computation, so an Admin UP/DOWN tap
@@ -2116,7 +2148,11 @@ function rememberWick(
     if (!oldest.done) wickMemory.delete(oldest.value)
   }
   wickMemory.set(key, kept)
-  return { ...candle, high, low }
+  // Re-shape after merging: a remembered extreme from before a
+  // pin landed must not resurrect as a giant wick on the redrawn
+  // candle (detached/glitch screenshot, 2026-12-27).
+  const shaped = shapeWicks({ ...candle, high, low })
+  return { ...candle, high: shaped.high, low: shaped.low }
 }
 
 /**
@@ -3882,4 +3918,28 @@ export function getCachedMarkets(): OtcPair[] {
 /** Latest market by symbol, or undefined when unknown/deleted. */
 export function findLatestMarket(symbol: string): OtcPair | undefined {
   return cachedMarkets.find((m) => m.symbol === symbol)
+}
+
+/** Pure: validate anonymous free-Auto contribution data. */
+export function parseAutoContributionData(id: string, data: Record<string, unknown>): LiveTradeDoc | null {
+  if (typeof data !== 'object' || data === null) return null
+  if (typeof data.marketId !== 'string' || !data.marketId) return null
+  if (data.direction !== 'UP' && data.direction !== 'DOWN') return null
+  if (!Number.isFinite(data.amountUsd as number) || (data.amountUsd as number) <= 0) return null
+  if (!Number.isFinite(data.expiryMs as number)) return null
+  return {
+    id, uid: '', marketId: data.marketId,
+    symbol: typeof data.symbol === 'string' ? data.symbol : data.marketId,
+    direction: data.direction, amountUsd: data.amountUsd as number,
+    entryPrice: Number.isFinite(data.entryPrice as number) ? (data.entryPrice as number) : 0,
+    expiryMs: data.expiryMs as number,
+    createdAtMs: Number.isFinite(data.createdAtMs as number) ? (data.createdAtMs as number) : 0,
+  }
+}
+/** Pure: merge liveTrades + contributions deduped by trade id. */
+export function mergeAutoTradesPure(live: readonly LiveTradeDoc[], contributions: readonly LiveTradeDoc[]): LiveTradeDoc[] {
+  const byId = new Map<string, LiveTradeDoc>()
+  for (const t of contributions) byId.set(t.id, t)
+  for (const t of live) byId.set(t.id, t)
+  return [...byId.values()]
 }
