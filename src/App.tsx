@@ -106,6 +106,12 @@ function AppContent() {
   // successful sign-in returns to the panel (and re-checks the role)
   // instead of landing on Trade.
   const [returnToAdmin, setReturnToAdmin] = useState(false)
+  // After account creation the user lands on Sign in with their
+  // email prefilled + a success banner (the owner, 2026-12-27).
+  const [signInNotice, setSignInNotice] = useState<{
+    email: string
+    message: string | null
+  }>({ email: '', message: null })
 
   /** Go to the Trade page, optionally with a specific OTC pair selected. */
   const goTrade = (pair?: OtcPair) => {
@@ -219,6 +225,9 @@ function AppContent() {
     return (
       <Suspense fallback={<PageLoading />}>
         <SignIn
+        key={signInNotice.email + (signInNotice.message ?? '')}
+        initialEmail={signInNotice.email}
+        successMessage={signInNotice.message}
         variant={IS_ADMIN_MODE ? 'admin' : 'user'}
         onSuccess={() => {
           if (IS_ADMIN_MODE || returnToAdmin) {
@@ -242,15 +251,24 @@ function AppContent() {
     return (
       <Suspense fallback={<PageLoading />}>
         <SignUp
-        onSuccess={() => {
-          if (IS_ADMIN_MODE || returnToAdmin) {
-            setReturnToAdmin(false)
-            setPage('admin')
-          } else {
-            goTrade()
-          }
+        onSuccess={(email) => {
+          setReturnToAdmin(false)
+          setSignInNotice({
+            email,
+            message:
+              'Account created successfully. Sign in with your email and password.',
+          })
+          setPage('signin')
         }}
-        onGoSignIn={() => setPage('signin')}
+        onGoSignIn={(email) => {
+          setSignInNotice({
+            email: email ?? '',
+            message: email
+              ? 'An account with this email already exists. Sign in with your email and password.'
+              : null,
+          })
+          setPage('signin')
+        }}
         onGoHome={() => {
           setReturnToAdmin(false)
           setPage(IS_ADMIN_MODE ? 'admin' : 'home')

@@ -69,10 +69,9 @@ import {
 } from './affiliateRules'
 import { clearStoredReferral, storedReferral } from './affiliate'
 import type { UserProfile } from '../types'
-import { friendlyAuthError } from './authErrors'
 import { validatePasswordChange, validateResetEmail } from './passwordRules'
 
-export { friendlyAuthError }
+export { friendlyAuthError, isEmailAlreadyInUse } from './authErrors'
 
 /**
  * Forgot password (the owner, 2026-12-27): email a Firebase password
@@ -496,6 +495,41 @@ export async function deleteAnonymousGuestAccount(user: User): Promise<boolean> 
   }
 }
 
+/**
+ * Finish a just-created account (the owner, 2026-12-27): once the
+ * Firebase Auth account exists, the account IS created — profile
+ * write, display-name update or trading-state reset failing must
+ * never show a generic error and strand the user (the old bug:
+ * first tap "Something went wrong", second tap "account already
+ * exists"). Those steps are best-effort here; profile repair runs
+ * again on sign-in. Then sign out so the user lands on the Sign
+ * in page and logs in with the email/password they just created.
+ */
+async function finishCreatedAccount(
+  user: User,
+  displayName: string,
+  resetTrading: boolean,
+): Promise<UserProfile> {
+  let profile: UserProfile
+  try {
+    const name = displayName.trim()
+    if (name) await updateProfile(user, { displayName: name })
+    profile = await ensureUserProfile(user)
+    if (resetTrading) {
+      await resetTradingAccount(user.uid, REGISTERED_STARTING_BALANCE_USD)
+    }
+  } catch (err) {
+    console.error('[cryptonixx] post-sign-up setup failed; account still created:', err)
+    profile = fallbackProfile(user)
+  }
+  try {
+    await firebaseSignOut(getFirebase().auth)
+  } catch {
+    // Still redirect to Sign in; signing in again works either way.
+  }
+  return profile
+}
+
 /** Register a fresh email/password account and create its profile ($10,000 demo). */
 async function createFreshEmailAccount(
   email: string,
@@ -514,11 +548,7 @@ async function createFreshEmailAccount(
     }
     throw err
   }
-  const name = displayName.trim()
-  if (name) {
-    await updateProfile(cred.user, { displayName: name })
-  }
-  return ensureUserProfile(cred.user)
+  return finishCreatedAccount(cred.user, displayName, false)
 }
 
 /**
@@ -549,22 +579,17 @@ export async function signUp(
     const credential = EmailAuthProvider.credential(email.trim(), password)
     try {
       const cred = await linkWithCredential(current, credential)
-      const name = displayName.trim()
-      if (name) {
-        await updateProfile(cred.user, { displayName: name })
-      }
-      const profile = await ensureUserProfile(cred.user)
-      // Fresh registered account: $10,000 trading state, no guest positions.
-      await resetTradingAccount(cred.user.uid, REGISTERED_STARTING_BALANCE_USD)
-      return profile
+      // Fresh registered account: $10,000 trading state, no guest
+      // positions (best-effort inside finishCreatedAccount).
+      return finishCreatedAccount(cred.user, displayName, true)
     } catch (err) {
       if ((err as { code?: string } | null)?.code === 'auth/credential-already-in-use') {
-        // Same email second account attempt — notify Admin Panel.
+        // Same email second account attempt — notify Admin Panel,
+        // then surface already-in-use so the UI sends the user to
+        // Sign in (creating a fresh account would only fail again
+        // with email-already-in-use).
         await recordDuplicateEmailAttempt(email, current.uid)
-        // The email belongs to another account: drop the guest session
-        // and register a fresh account with that email instead.
-        await firebaseSignOut(auth)
-        return createFreshEmailAccount(email, password, displayName)
+        throw err
       }
       throw err
     }

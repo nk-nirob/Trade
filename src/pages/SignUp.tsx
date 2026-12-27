@@ -13,7 +13,7 @@
 import { useState, type FormEvent } from 'react'
 import { Eye, EyeOff, UserPlus } from 'lucide-react'
 import { AuthShell, authInputClassName, authLabelClassName } from '../components/AuthShell'
-import { friendlyAuthError, signUp } from '../services/auth'
+import { friendlyAuthError, isEmailAlreadyInUse, signUp } from '../services/auth'
 import { storedReferral } from '../services/affiliate'
 
 export default function SignUp({
@@ -21,9 +21,12 @@ export default function SignUp({
   onGoSignIn,
   onGoHome,
 }: {
-  /** Called after a successful sign-up — the app sends the user to Trade. */
-  onSuccess: () => void
-  onGoSignIn: () => void
+  /** Called after a successful sign-up with the created email —
+   * the app sends the user to the Sign in page (the owner,
+   * 2026-12-27: create confirm -> login page -> sign in with the
+   * same email/password). */
+  onSuccess: (email: string) => void
+  onGoSignIn: (email?: string) => void
   onGoHome: () => void
 }) {
   const [displayName, setDisplayName] = useState('')
@@ -34,11 +37,13 @@ export default function SignUp({
   const [loading, setLoading] = useState(false)
   const [referral] = useState(() => storedReferral())
   const [error, setError] = useState<string | null>(null)
+  const [alreadyExists, setAlreadyExists] = useState(false)
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (loading) return
     setError(null)
+    setAlreadyExists(false)
     if (!displayName.trim() || !email.trim() || !password) {
       setError('Fill in your name, email and password.')
       return
@@ -54,9 +59,10 @@ export default function SignUp({
     setLoading(true)
     try {
       await signUp(email, password, displayName)
-      onSuccess()
+      onSuccess(email.trim())
     } catch (err) {
-      console.error('[nk-trader] sign-up failed:', err)
+      console.error('[cryptonixx] sign-up failed:', err)
+      setAlreadyExists(isEmailAlreadyInUse(err))
       setError(friendlyAuthError(err))
     } finally {
       setLoading(false)
@@ -74,7 +80,7 @@ export default function SignUp({
           Already have an account?{' '}
           <button
             type="button"
-            onClick={onGoSignIn}
+            onClick={() => onGoSignIn()}
             className="font-bold text-accent transition-colors hover:text-white"
           >
             Sign in
@@ -82,6 +88,15 @@ export default function SignUp({
         </>
       }
     >
+      {alreadyExists && (
+        <button
+          type="button"
+          onClick={() => onGoSignIn(email.trim())}
+          className="mb-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"
+        >
+          Go to Sign in
+        </button>
+      )}
       <form onSubmit={submit} className="space-y-4" noValidate>
         {referral && (
           <p className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-center text-xs font-semibold text-slate-200">

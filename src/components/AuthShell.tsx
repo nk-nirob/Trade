@@ -15,6 +15,7 @@ export function AuthShell({
   title,
   subtitle,
   error,
+  success,
   onGoHome,
   children,
   footer,
@@ -24,6 +25,8 @@ export function AuthShell({
   title: string
   subtitle: string
   error: string | null
+  /** Green confirmation banner (e.g. account created -> sign in). */
+  success?: string | null
   onGoHome: () => void
   children: ReactNode
   footer: ReactNode
@@ -67,6 +70,15 @@ export function AuthShell({
           <div className="rounded-2xl border border-white/10 bg-ink-900 p-6 shadow-2xl sm:p-8">
             <h1 className="text-2xl font-bold tracking-tight text-white">{title}</h1>
             <p className="mt-2 text-sm leading-relaxed text-slate-400">{subtitle}</p>
+
+            {success != null && success !== '' && (
+              <p
+                role="status"
+                className="mt-5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-300"
+              >
+                {success}
+              </p>
+            )}
 
             {error !== null && (
               <p

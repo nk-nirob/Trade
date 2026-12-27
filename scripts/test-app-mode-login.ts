@@ -12,7 +12,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { pageFromPathForMode, parseAppMode, pathForPageForMode } from '../src/services/appMode.ts'
-import { friendlyAuthError } from '../src/services/authErrors.ts'
+import { friendlyAuthError, isEmailAlreadyInUse } from '../src/services/authErrors.ts'
 
 let failures = 0
 function check(name: string, ok: boolean) {
@@ -74,6 +74,24 @@ check('anonymous cleanup never signs out registered session',
   auth.includes('if (auth.currentUser?.uid === user.uid)'))
 check('sign-in survives profile repair failure',
   auth.includes('return fallbackProfile(cred.user)'))
+
+// Sign-up flow (the owner, 2026-12-27): create confirm -> Sign in
+// page; profile-step failure after Auth creation still counts as
+// created; already-exists goes to Sign in, never a dead error.
+check('already-in-use detected', isEmailAlreadyInUse({ code: 'auth/email-already-in-use' }))
+check('credential-already-in-use detected', isEmailAlreadyInUse({ code: 'auth/credential-already-in-use' }))
+check('other errors not already-in-use', !isEmailAlreadyInUse({ code: 'auth/weak-password' }))
+check('already-in-use message points to sign in',
+  err('auth/email-already-in-use').includes('Sign in with your email and password'))
+check('post-creation setup is best-effort (account still created)',
+  auth.includes('post-sign-up setup failed; account still created'))
+check('created account signs out to login page',
+  auth.includes('finishCreatedAccount') && auth.includes('firebaseSignOut(getFirebase().auth)'))
+const signup = readFileSync('src/pages/SignUp.tsx', 'utf8')
+check('signup success passes email to sign-in redirect', signup.includes('onSuccess(email.trim())'))
+check('already-exists shows Go to Sign in button', signup.includes('Go to Sign in'))
+check('app redirects created account to sign in with success banner',
+  app.includes('Account created successfully. Sign in with your email and password.'))
 
 if (failures > 0) {
   console.log(`${failures} failure(s)`)

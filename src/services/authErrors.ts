@@ -7,14 +7,26 @@
  * a clear, actionable message, and unknown errors include their
  * error code so the cause can be identified from a screenshot.
  */
+/** True when sign-up failed only because the account already
+ * exists — the UI then sends the user to Sign in instead of
+ * stranding them on a dead error (the owner, 2026-12-27). */
+export function isEmailAlreadyInUse(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code ?? ''
+  return (
+    code === 'auth/email-already-in-use' ||
+    code === 'auth/credential-already-in-use' ||
+    code === 'auth/provider-already-linked'
+  )
+}
+
 export function friendlyAuthError(err: unknown): string {
   const code = (err as { code?: string } | null)?.code ?? ''
   const message = err instanceof Error ? err.message : ''
   switch (code) {
     case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Try signing in instead.'
+      return 'An account with this email already exists. Sign in with your email and password.'
     case 'auth/credential-already-in-use':
-      return 'That email is already registered to another account. Sign in with it instead — your guest trading data stays on this device.'
+      return 'An account with this email already exists. Sign in with your email and password.'
     case 'auth/provider-already-linked':
       return 'This guest account is already linked to an email. Try signing in instead.'
     case 'auth/invalid-email':

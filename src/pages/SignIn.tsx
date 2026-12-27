@@ -20,19 +20,25 @@ export default function SignIn({
   onGoSignUp,
   onGoHome,
   variant = 'user',
+  initialEmail = '',
+  successMessage = null,
 }: {
   /** Called after a successful sign-in. */
   onSuccess: () => void
   onGoSignUp: () => void
   onGoHome: () => void
   variant?: 'user' | 'admin'
+  /** Prefilled after account creation / already-exists redirect. */
+  initialEmail?: string
+  /** Green banner, e.g. "Account created successfully…" */
+  successMessage?: string | null
 }) {
   // Compile-time env comparison: the user bundle drops every
   // admin-login string, the admin bundle drops the user sign-up
   // copy. Admin login exists only on the admin URL.
   const isAdmin = import.meta.env.VITE_APP_MODE === 'admin'
   void variant
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(initialEmail)
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -70,6 +76,7 @@ export default function SignIn({
             : 'Sign in to your CRYPTONIXX account and continue trading.'
       }
       error={forgot ? null : error}
+      success={forgot ? null : successMessage}
       onGoHome={onGoHome}
       hideBackToHome={isAdmin}
       brandSuffix={isAdmin ? 'Admin' : undefined}
