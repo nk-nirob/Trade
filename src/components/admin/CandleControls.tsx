@@ -1,51 +1,24 @@
 /**
- * CandleControls — the Admin Panel's candle control for EVERY market
- * (generalised from the NKB-only controls, 2026-12-20).
- *
- * Direction is confirmed in the last 20 seconds (Confirm UP /
- * Confirm DOWN prompt below): whichever the owner confirms, that colour
- * candle closes. The scheduled-move section was removed at his
- * direction (2026-12-20) — no new scheduled moves can be created.
- * Already-scheduled pending events from before still execute via
- * the in-app scheduler and are listed with Cancel/Delete so they
- * are never stranded silently.
- *
- * GAP UP / GAP DOWN force the selected gap % (0.1–3 chips, capped
- * at the 0.10% candle-height limit)
- * immediately — the price jumps now and shows as
- * a gap on every user's chart. If the owner does not tap GAP, the
- * market never gaps on its own: the only other gap is an Auto Mode
- * decision, sized to cross the majority side's entry prices.
- *
- * Executed (including GAP and Auto Mode) and cancelled history is
- * shown per market.
- *
- * Live totals (the owner, 2026-12-20): the separate Live Totals option
- * was removed; the live (Real account) UP vs DOWN dollar totals now
- * sit ABOVE the market selector here and follow the selected market
- * + selected candle timeframe — open live trades expiring inside
- * that timeframe's current candle. Demo trades never count.
+ * CandleControls — Admin candle control for EVERY market.
+ * Candles run naturally (Auto Mode removed, owner 2026-12-28):
+ * totals never decide, settlement is by expiry price. Press UP or
+ * DOWN and the price moves that way from its current position, a
+ * little faster than normal, no jump; same press stops, opposite
+ * reverses. GAP UP/DOWN remain as an explicit instant jump.
+ * Live totals above the market selector are information only.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Clock, Square, Trash2, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, Clock, Square, Trash2, X, Zap } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
-  DEFAULT_AUTO_GAP_PCT,
   CANDLE_HEIGHT_LIMIT_PCT,
-  CONFIRM_MARGIN_PCT,
   DRIFT_RATE_PCT_PER_10S,
   LOCAL_TIME_CANDLE_SECONDS,
   activeDrift,
   adjustedPriceAtMs,
-  candleDirectionMove,
   candleHeightLimitState,
   computeEventMultiplier,
-  confirmFallback,
-  clampPayoutPercent,
-  confirmedDirectionForCandle,
-  effectivePayoutPercent,
-  isConfirmPromptWindow,
   marketIdOf,
   parseAutoEqualEventId,
   parseAutoEventId,
@@ -54,10 +27,8 @@ import {
   parseDriftEventId,
   runningCandleBucket,
   runningCandleOpenPrice,
-  safetyGapCloseTarget,
   openLiveTotalsForMarket,
   totalsExpiringAtClose,
-  tradeCountsForAutoClose,
   type LiveTradeDoc,
   type MarketSettings,
 } from '../../services/marketControl'
@@ -66,14 +37,13 @@ import { mergeAutoTrades, subscribeAutoContributions } from '../../services/auto
 import {
   MARKET_PERCENT_OPTIONS,
   cancelMarketEvent,
-  candleDirectionEvent,
   deleteMarketEvent,
   driftEvent,
   gapMarketEvent,
   getMarketEventsForAdminTap,
   subscribeMarketEvents,
 } from '../../services/marketEvents'
-import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
+import { subscribeMarketSettings } from '../../services/marketSettings'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
 import { formatCountdown, formatUsd } from '../../lib/format'
 import {
@@ -392,12 +362,7 @@ export default function CandleControls() {
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busyEventId, setBusyEventId] = useState<string | null>(null)
-  const [settings, setSettings] = useState<MarketSettings | null>(null)
-  const [autoEnabled, setAutoEnabled] = useState(false)
-  const [autoThreshold, setAutoThreshold] = useState('100')
-  const [autoGap, setAutoGap] = useState(String(DEFAULT_AUTO_GAP_PCT))
-  const [autoSaving, setAutoSaving] = useState(false)
-  const autoDirtyRef = useRef(false)
+  const [, setSettings] = useState<MarketSettings | null>(null)
   // Default target is the local-time candle (1m) for the confirm
   // prompt, no selection needed first.
   const [candleTimeframe, setCandleTimeframe] = useState(LOCAL_TIME_CANDLE_SECONDS)
@@ -431,6 +396,7 @@ export default function CandleControls() {
   const [cleaningStale, setCleaningStale] = useState(false)
   const [heightLimitMessage, setHeightLimitMessage] = useState<string | null>(null)
   const [staleMessage, setStaleMessage] = useState<string | null>(null)
+  const [pressedDirection, setPressedDirection] = useState<Direction | null>(null)
 
   useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
   useEffect(() => subscribeAutoContributions(setAutoContributions), [])
@@ -450,15 +416,6 @@ export default function CandleControls() {
 
   useEffect(() => subscribeMarketEvents(activeMarketId, setEvents), [activeMarketId])
 
-  // Auto Mode fields follow the selected market's saved setting
-  // (until the admin starts typing, so snapshots never wipe input).
-  useEffect(() => {
-    if (autoDirtyRef.current || settings === null) return
-    const setting = settings.autoMode[activeMarketId]
-    setAutoEnabled(setting?.enabled !== false)
-    setAutoThreshold(String(setting?.thresholdUsd ?? 100))
-    setAutoGap(String(setting?.gapPct ?? DEFAULT_AUTO_GAP_PCT))
-  }, [settings, activeMarketId])
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
     const tick = () => {
@@ -519,22 +476,6 @@ export default function CandleControls() {
   // slowly that way, same press again stops, opposite reverses.
   const drift = activeDrift(events, nowMs)
 
-  // Last-20-seconds confirm prompt (the owner, 2026-12-20): in the final
-  // 20s of the selected candle the panel asks him to confirm UP or
-  // DOWN; the confirmed colour closes in normal conditions, with
-  // the total move capped at the 0.10% height limit so the candle never
-  // becomes giant (latest confirm wins). No confirm -> Auto fallback
-  // exactly as saved for
-  // this market (toggle + threshold respected, never overridden).
-  const showConfirmPrompt =
-    market !== null && isConfirmPromptWindow(nowMs, candleCloseMs, candleTimeframe)
-  const confirmedDirection = confirmedDirectionForCandle(
-    events,
-    activeMarketId,
-    candleTimeframe,
-    candleCloseMs,
-    nowMs,
-  )
   // Live totals above the market selector: real (Live account)
   // dollars on UP vs DOWN for open trades expiring inside the
   // CURRENT candle of the selected market + selected timeframe.
@@ -557,35 +498,6 @@ export default function CandleControls() {
     candleCloseMs,
     nowMs,
   )
-  const savedAuto = settings?.autoMode[activeMarketId]
-  const fallback = confirmFallback({
-    confirmedDirection,
-    autoEnabled: savedAuto?.enabled !== false,
-    thresholdUsd: savedAuto?.thresholdUsd ?? 100,
-    totals: confirmTotals,
-  })
-  const confirmSecondsLeft = Math.max(0, Math.ceil((candleCloseMs - nowMs) / 1000))
-  // Manual vs Auto (the owner, corrected 2026-12-21): Auto is the
-  // default even while he sits in this panel. Manual applies only
-  // to a candle he actively controls (confirmed direction); the
-  // next candle is Auto again unless he controls it too.
-  const fallbackText =
-    fallback.state === 'manual'
-      ? `Confirmed ${confirmedDirection} — this candle will close ${
-          confirmedDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
-        }. You can still change it until close; the last confirm wins.`
-      : fallback.state === 'one-sided' && fallback.decision
-        ? `No confirm: only ${fallback.decision.majorityDirection} has live dollars and the other side is $0, so Auto closes the candle toward the $0 side (${fallback.decision.gapDirection}) from 19 seconds before the close and every ${fallback.decision.majorityDirection} trade loses — this one-sided rule applies regardless of the threshold.`
-        : fallback.state === 'auto-decides' && fallback.decision
-        ? `No confirm: Auto will decide — from 19 seconds before the close the candle moves slowly toward the smaller side; ${fallback.decision.majorityDirection} has more live dollars, so ${fallback.decision.majorityDirection} loses and the smaller side profits.`
-        : fallback.state === 'auto-off'
-          ? 'No confirm: Auto Mode is OFF for this market (saved setting), so the candle closes naturally. Turn Auto ON above and Save for the majority-loses fallback.'
-          : fallback.state === 'threshold-not-met'
-            ? 'No confirm: Auto decides from the live totals at this close.'
-            : fallback.state === 'equal-sides'
-              ? 'No confirm: live UP and DOWN totals are exactly equal, so Auto closes the candle at one side\'s entry price level — that side is refunded (stake back) and the other side loses, not everyone loses.'
-              : 'No confirm: no live trades expire at this close, so Auto decides nothing and the candle closes naturally.'
-
   async function handleCleanStaleLiveTrades(): Promise<void> {
     setCleaningStale(true)
     setStaleMessage(null)
@@ -701,59 +613,9 @@ export default function CandleControls() {
     }
   }
 
-  async function handleSaveAutoMode(): Promise<void> {
-    setSuccess(null)
-    setError(null)
-    if (!market || !user || settings === null) {
-      setError('You must be signed in as admin to save Auto Mode.')
-      return
-    }
-    const thresholdUsd = Number.parseFloat(autoThreshold)
-    const gapPct = Number.parseFloat(autoGap)
-    if (!Number.isFinite(thresholdUsd) || thresholdUsd <= 0) {
-      setError('Auto Mode threshold must be above $0.')
-      return
-    }
-    if (!Number.isFinite(gapPct) || gapPct <= 0 || gapPct > CANDLE_HEIGHT_LIMIT_PCT) {
-      setError('Auto Mode gap must be between 0.01% and 0.10% (candle height limit).')
-      return
-    }
-    setAutoSaving(true)
-    try {
-      await saveMarketSettings(user.uid, {
-        ...settings,
-        autoMode: {
-          ...settings.autoMode,
-          [activeMarketId]: { enabled: autoEnabled, thresholdUsd, gapPct },
-        },
-      })
-      autoDirtyRef.current = false
-      setSuccess(
-        `Auto Mode ${autoEnabled ? 'ON' : 'OFF'} for ${market.symbol} ` +
-          `(gap ${gapPct}%). ` +
-          'Auto runs by default, even while you are in this panel. Free Auto Mode fires it even with the panel offline — any online user browser executes it, no server needed.',
-      )
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
-          : 'Failed to save Auto Mode.',
-      )
-    } finally {
-      setAutoSaving(false)
-    }
-  }
-
-  /**
-   * Drift press = slow drift (the owner, 2026-12-20): pressing UP
-   * starts the price drifting SLOWLY up (fixed
-   * DRIFT_RATE_PCT_PER_10S per 10 seconds — no instant jump, and
-   * gentle enough that the natural little-up/little-down wiggle
-   * stays visible) and it keeps drifting until he
-   * presses again. Pressing the same direction stops the drift;
-   * pressing the opposite direction reverses it from that instant.
-   */
   async function handleDriftTap(driftDirection: Direction): Promise<void> {
+    setPressedDirection(driftDirection)
+    window.setTimeout(() => setPressedDirection((d) => (d === driftDirection ? null : d)), 900)
     if (isDuplicatePress(`drift:${driftDirection}`)) return
     setSuccess(null)
     setError(null)
@@ -818,165 +680,6 @@ export default function CandleControls() {
     }
   }
 
-  /**
-   * Last-20-seconds Confirm UP / Confirm DOWN: whichever direction
-   * the owner presses, the price moves SLOWLY that way (confirm ramp,
-   * no instant jump) and that colour candle closes no matter how
-   * far above/below the open price sits (automatic sizing chained
-   * across capped events + hold, latest confirm wins). A drift running
-   * AGAINST the confirmed direction is stopped first so it can
-   * never fight the confirmed close; a same-direction drift keeps
-   * running and helps.
-   */
-  async function handleConfirmDirection(candleDirection: Direction): Promise<void> {
-    if (isDuplicatePress(`confirm:${candleDirection}`)) return
-    setSuccess(null)
-    setError(null)
-    setHeightLimitMessage(null)
-    if (!market || candleOpenPrice === null || currentPrice === null) {
-      setError('Pick a market first.')
-      return
-    }
-    if (!user) {
-      setError('You must be signed in to control candles.')
-      return
-    }
-    // Recompute at the exact tap instant — never from the rendered
-    // clock state. A tap in the final moment before closing (even the
-    // last 0.2s) targets the candle that is about to close, and the
-    // directive event carries this tap timestamp, so settlement can
-    // include it even if delivery lands after the close.
-    const tapMs = serverNowMs()
-    const tapBucket = runningCandleBucket(tapMs, candleTimeframe)
-    // Size from the freshest event list (including this client's
-    // optimistic previous tap), so a rapid opposite tap flips from
-    // the price the last tap just created — never from stale state.
-    const tapEvents = getMarketEventsForAdminTap(activeMarketId)
-    const sizingEvents = tapEvents.length > 0 ? tapEvents : events
-    if (heightLimitBlock(candleDirection, sizingEvents, tapMs) !== null) return
-    const tapOpenPrice = runningCandleOpenPrice(
-      market.symbol,
-      market.basePrice,
-      sizingEvents,
-      tapBucket.bucketStartMs,
-    )
-    const tapCurrentPrice = adjustedPriceAtMs(
-      market.symbol,
-      market.basePrice,
-      sizingEvents,
-      tapMs,
-    )
-    const move = candleDirectionMove(
-      candleDirection,
-      tapOpenPrice,
-      tapCurrentPrice,
-      CONFIRM_MARGIN_PCT,
-    )
-    if (move === null) {
-      setError('Could not size the candle move. Try again.')
-      return
-    }
-    // Buttons stay enabled while the write is in flight: the owner can
-    // confirm UP, then immediately DOWN, then UP again — every
-    // confirm flips the candle at once (optimistic local publish)
-    // and the latest confirm wins the hold. Only the latest tap
-    // sets the status message.
-    candleTapRef.current += 1
-    const tapSequence = candleTapRef.current
-    // One press confirms (the owner, 2026-12-26): instant feedback on
-    // the tap itself, write in the background, button never
-    // disabled — no 2/3 clicks, whichever he presses registers.
-    setSuccess(
-      move.capped
-        ? `Confirmed ${candleDirection} — moving the maximum 0.10% that way — Candle height limit crossed (price is extremely far from the open, so the colour may not flip this candle).`
-        : `Confirmed ${candleDirection} — ${market.symbol} candle will close ` +
-            `${candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'}.`,
-    )
-    try {
-      // A drift running against the confirmed direction stops now,
-      // so it cannot fight the confirmed close colour.
-      const runningDrift = activeDrift(sizingEvents, tapMs)
-      if (runningDrift !== null && runningDrift.direction !== candleDirection) {
-        await driftEvent({
-          marketId: activeMarketId,
-          marketSymbol: market.symbol,
-          direction: runningDrift.direction,
-          action: 'stop',
-          executeAtMs: tapMs,
-          actorUid: user.uid,
-        })
-      }
-      // Safety-margin entries on the opposite side: arm the small
-      // gap (max +0.05% beyond height) at confirm time too, so it
-      // works even if the panel closes right after the press.
-      const oppositeExtreme = allAutoTrades
-        .filter(
-          (t) =>
-            t.marketId === activeMarketId &&
-            t.direction !== candleDirection &&
-            tradeCountsForAutoClose(t, tapBucket.closeMs) &&
-            Number.isFinite(t.entryPrice) &&
-            t.entryPrice > 0,
-        )
-        .reduce<number | null>(
-          (acc, t) =>
-            acc === null
-              ? t.entryPrice
-              : candleDirection === 'UP'
-                ? Math.max(acc, t.entryPrice)
-                : Math.min(acc, t.entryPrice),
-          null,
-        )
-      const minuteOpenPrice = runningCandleOpenPrice(
-        market.symbol,
-        market.basePrice,
-        sizingEvents,
-        tapBucket.closeMs - Math.min(candleTimeframe, 60) * 1000,
-      )
-      await candleDirectionEvent({
-        marketId: activeMarketId,
-        marketSymbol: market.symbol,
-        direction: candleDirection,
-        magnitudesPct: move.magnitudesPct,
-        timeframeSeconds: candleTimeframe,
-        marginPct: CONFIRM_MARGIN_PCT,
-        candleCloseMs: tapBucket.closeMs,
-        executeAtMs: tapMs,
-        actorUid: user.uid,
-        safetyGapTargetLevel:
-          oppositeExtreme === null
-            ? null
-            : safetyGapCloseTarget(
-                candleDirection,
-                oppositeExtreme,
-                minuteOpenPrice,
-              ),
-      })
-      if (candleTapRef.current !== tapSequence) return
-      const colour = candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
-      const candleName = isLocalTimeCandle
-        ? 'local time candle (1m)'
-        : `${timeframeLabel(candleTimeframe)} running candle`
-      const totalMovePct =
-        (Math.abs(move.targetPrice / tapCurrentPrice - 1) * 100).toFixed(3)
-      setSuccess(
-        `${market.symbol} ${candleName} is now moving slowly ${candleDirection} ` +
-          `(${totalMovePct}% total, no instant jump) ` +
-          (move.capped
-            ? '— the 0.10% candle-height limit shortened this move — Candle height limit crossed because price is extremely far from the open, so the colour may not flip this candle. '
-            : `and will close ${colour} at ${formatTime(tapBucket.closeMs)}. `) +
-          'Free Auto Mode holds this close even with the panel offline — any online user browser executes it.',
-      )
-    } catch (err) {
-      if (candleTapRef.current !== tapSequence) return
-      setError(
-        err instanceof Error
-          ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
-          : 'Failed to set the running candle.',
-      )
-    }
-  }
-
   const handleCancel = useCallback(
     async (event: MarketEvent): Promise<void> => {
       setError(null)
@@ -1008,7 +711,6 @@ export default function CandleControls() {
   )
 
   const handleSelectMarket = useCallback((value: string | number) => {
-    autoDirtyRef.current = false
     setMarketId(String(value))
     setNowMs(serverNowMs())
   }, [])
@@ -1029,9 +731,10 @@ export default function CandleControls() {
         <div>
           <h3 className="text-base font-bold text-white">Candle control</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Live totals, Auto Mode, slow drift with the
-            last-20-seconds confirm, and instant GAP UP / GAP DOWN for any
-            market. Every user sees the same move at the same time.
+            Candles run naturally. Press UP or DOWN and the price moves
+            that way from where it is, a little faster than normal.
+            Live totals are information only. Every user sees the same
+            candle at the same time.
           </p>
         </div>
         {market && currentPrice !== null && (
@@ -1051,16 +754,16 @@ export default function CandleControls() {
 
       {/* Manual / Auto mode (the owner, corrected 2026-12-21): Auto by
           default, manual only for the candle he controls. */}
-      <p className="mt-4 rounded-xl border border-ink-600 bg-ink-950 px-4 py-3 text-sm font-semibold text-slate-200">
-        {confirmedDirection !== null
-          ? `Manual control — this candle only: confirmed ${confirmedDirection}, it will close ${
-              confirmedDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
-            }. The next candle returns to Auto Mode unless you control it too.`
-          : drift !== null
-            ? `Drifting slowly ${drift.direction} by your press. Auto Mode still decides this close unless you confirm UP or DOWN in the last 20 seconds.`
-            : savedAuto?.enabled !== false
-              ? 'Auto Mode active — the larger live-dollar side loses. It stays Auto even while you are in this panel; control a candle (confirm in its last 20 seconds) to take that one candle manually.'
-              : 'Auto Mode is OFF for this market (saved setting), so candles close naturally. Turn Auto ON below and Save; manual confirm still works per candle.'}
+      <p className="mt-4 rounded-xl border border-ink-600 bg-ink-950 px-4 py-3 text-sm font-semibold text-slate-200" aria-live="polite">
+        {drift !== null ? (
+          <span className="inline-flex items-center gap-2">
+            <span className={`inline-block h-2.5 w-2.5 animate-ping rounded-full ${drift.direction === 'UP' ? 'bg-up' : 'bg-down'}`} />
+            Moving {drift.direction} by your press — a little faster than normal, no jump.
+            Press {drift.direction} again to stop, or the opposite direction to reverse.
+          </span>
+        ) : (
+          'Natural candle — no Auto Mode. Whoever the candle favours at expiry profits; the other side loses. Press UP or DOWN below to move it.'
+        )}
       </p>
 
       {/* Live totals — above the market selector (the owner, 2026-12-20).
@@ -1109,22 +812,10 @@ export default function CandleControls() {
           </div>
         </div>
         <p className="mt-2.5 rounded-lg border border-ink-600 bg-ink-800/60 px-3 py-2 text-xs text-slate-300">
-          Auto Mode (saved):{' '}
-          <strong className="text-white">
-            {savedAuto?.enabled !== false ? 'ON' : 'OFF'}
-          </strong>
-          {' · '}At this close (local time only) UP {formatUsd(confirmTotals.upUsd)} vs DOWN{' '}
-          {formatUsd(confirmTotals.downUsd)}
-          {' · '}
-          {savedAuto?.enabled === false
-            ? 'Auto is OFF, so the candle closes naturally — turn Auto ON and Save.'
-            : confirmTotals.upUsd === 0 && confirmTotals.downUsd === 0
-              ? 'no live trades at this close, Auto decides nothing (Demo trades never count).'
-              : confirmTotals.upUsd === confirmTotals.downUsd
-                ? 'equal totals — one side refunded, the other loses.'
-                : `the larger side (${
-                    confirmTotals.upUsd > confirmTotals.downUsd ? 'UP' : 'DOWN'
-                  }) loses in the last 19 seconds, even at $0.40 — the candle closes as the height-limit candle, plus a small gap (max +0.05%) if safety-margin entries sit beyond it. Free Auto Mode fires this even with the panel offline (any online user executes it).`}
+          Information only — totals do not decide the candle. At this close
+          (local time only) UP {formatUsd(confirmTotals.upUsd)} vs DOWN{' '}
+          {formatUsd(confirmTotals.downUsd)}. The candle runs naturally
+          unless you press UP or DOWN below.
         </p>
         {liveTotals.upCount + liveTotals.downCount === 0 && (
           <p className="mt-2.5 text-xs text-slate-500">
@@ -1173,121 +864,19 @@ export default function CandleControls() {
         </div>
       </div>
 
-      {/* Auto Mode (selected market) */}
-      <div className="mt-5 rounded-xl border border-accent/40 bg-ink-950 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-sm font-bold text-white">
-            Auto Mode{market ? ` — ${market.symbol}` : ''}
-            {market && (
-              <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-bold text-accent">
-                Payout {effectivePayoutPercent(market, nowMs)}% live
-              </span>
-            )}
-            {market && (
-              <span className="ml-2 text-xs font-semibold text-slate-500">
-                Anchor {clampPayoutPercent(market.payoutPercent)}% ·{' '}
-                {market.payoutAuto === false
-                  ? 'Payout Auto OFF'
-                  : 'Payout Auto ON'}
-              </span>
-            )}
-          </h4>
-          <button
-            type="button"
-            onClick={() => { autoDirtyRef.current = true; setAutoEnabled(!autoEnabled) }}
-            aria-pressed={autoEnabled}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${
-              autoEnabled
-                ? 'border-accent bg-accent/15 text-accent'
-                : 'border-ink-600 text-slate-400 hover:text-white'
-            }`}
-          >
-            {autoEnabled ? 'Auto ON' : 'Auto OFF'}
-          </button>
-        </div>
-        <p className="mt-1 text-xs text-slate-400">
-          Auto Mode decides every timeframe candle close (5s to 1d) at any
-          amount — even $2 against $1: from 19 seconds before the close
-          (the whole candle under 19s) the
-          candle moves slowly and normally toward the smaller side and
-          closes beyond the larger side&apos;s trade entries, so that side
-          loses wherever its trades were taken — for example a small red
-          candle with more DOWN dollars moves UP to close above every DOWN
-          entry. If trades are only on one side and the other side is $0,
-          the candle closes toward the $0 side and every traded-side
-          trade loses. Exactly equal
-          UP/DOWN totals: the candle closes at one side&apos;s entry
-          price level (the entry level that also loses the other
-          side, otherwise the closer entry level) — that side is
-          refunded, stake back, and the other side loses. The
-          deciding gap % is the margin beyond those entries; one
-          candle can be pushed at most 0.10% tall.
-          Unless you confirm UP or DOWN in the last 20 seconds, which
-          always wins. Free Auto Mode fires in the last 19 seconds
-          even with this panel offline — any online user browser
-          executes it, no server or card needed.
-        </p>
-        <p className="mt-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-200">
-          Only LIVE (Real account) trades count — Demo trades never count
-          in Auto Mode, so test equal UP/DOWN with the Live account. Auto
-          must be ON and Saved for this market. Free Auto Mode runs it with the panel offline — any online user executes it.
-        </p>
-        <div className="mt-3 grid grid-cols-2 gap-3 sm:max-w-md">
-          <div>
-            <label className="mb-1.5 block text-xs font-bold tracking-wider text-slate-400 uppercase" htmlFor="candle-auto-threshold">
-              Threshold $
-            </label>
-            <input
-              id="candle-auto-threshold"
-              className="w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none"
-              inputMode="decimal"
-              placeholder="100"
-              value={autoThreshold}
-              onChange={(e) => { autoDirtyRef.current = true; setAutoThreshold(e.target.value) }}
-            />
-          </div>
-          <div>
-            <label className="mb-1.5 block text-xs font-bold tracking-wider text-slate-400 uppercase" htmlFor="candle-auto-gap">
-              Deciding gap %
-            </label>
-            <input
-              id="candle-auto-gap"
-              className="w-full rounded-xl border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none"
-              inputMode="decimal"
-              placeholder="0.05"
-              value={autoGap}
-              onChange={(e) => { autoDirtyRef.current = true; setAutoGap(e.target.value) }}
-            />
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => void handleSaveAutoMode()}
-          disabled={autoSaving || !market}
-          className="mt-3 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
-        >
-          {autoSaving ? 'Saving…' : 'Save Auto Mode'}
-        </button>
-      </div>
-
       {/* Running candle direction */}
       <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">
         <h4 className="text-sm font-bold text-white">
           Running candle{market ? ` — ${market.symbol}` : ''}
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Press Drift UP or Drift DOWN once and the price moves SLOWLY that
-          way — {DRIFT_RATE_PCT_PER_10S}% every 10 seconds, no instant
-          jump, with the natural little-up/little-down wiggle along the
-          way — and keeps drifting until you press again: same direction
-          stops it, opposite direction reverses it. In the last 20
-          seconds the panel asks you to confirm UP or DOWN; whichever
-          you press, the price moves slowly that way and that colour
-          candle closes. One candle can be at most 0.10% tall from pushing, so
-          the candle never becomes giant; only if price is extremely
-          far from the open can that limit prevent the colour flip.
-          If you do not confirm,
-          Auto Mode decides as saved above.
+          Press UP or DOWN once and the price moves that way from exactly
+          where it is now — {DRIFT_RATE_PCT_PER_10S}% every 10 seconds, a
+          little faster than normal movement, not much, and no instant
+          jump. It keeps moving that way until you press again: same
+          direction stops it, opposite direction reverses it from the
+          current position at the same gentle speed. One candle can be
+          pushed at most 0.10% tall, so it never becomes giant.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time
@@ -1356,18 +945,18 @@ export default function CandleControls() {
             disabled={!market}
             aria-pressed={drift?.direction === 'UP'}
             className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
-              drift?.direction === 'UP'
-                ? 'border-up bg-up text-ink-950'
+              drift?.direction === 'UP' || pressedDirection === 'UP'
+                ? 'border-up bg-up text-ink-950 ring-4 ring-up/40 animate-pulse'
                 : 'border-up/50 bg-up/15 text-up'
             }`}
           >
             {drift?.direction === 'UP' ? (
               <>
-                <Square className="h-4 w-4" /> Stop drift UP
+                <Square className="h-4 w-4" /> Moving UP — press to stop
               </>
             ) : (
               <>
-                <ArrowUp className="h-4 w-4" /> Drift UP
+                <ArrowUp className={`h-4 w-4 ${pressedDirection === 'UP' ? 'animate-bounce' : ''}`} /> Press UP
               </>
             )}
           </button>
@@ -1377,18 +966,18 @@ export default function CandleControls() {
             disabled={!market}
             aria-pressed={drift?.direction === 'DOWN'}
             className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
-              drift?.direction === 'DOWN'
-                ? 'border-down bg-down text-ink-950'
+              drift?.direction === 'DOWN' || pressedDirection === 'DOWN'
+                ? 'border-down bg-down text-ink-950 ring-4 ring-down/40 animate-pulse'
                 : 'border-down/50 bg-down/15 text-down'
             }`}
           >
             {drift?.direction === 'DOWN' ? (
               <>
-                <Square className="h-4 w-4" /> Stop drift DOWN
+                <Square className="h-4 w-4" /> Moving DOWN — press to stop
               </>
             ) : (
               <>
-                <ArrowDown className="h-4 w-4" /> Drift DOWN
+                <ArrowDown className={`h-4 w-4 ${pressedDirection === 'DOWN' ? 'animate-bounce' : ''}`} /> Press DOWN
               </>
             )}
           </button>
@@ -1405,92 +994,14 @@ export default function CandleControls() {
         )}
         <p className="mt-2 text-sm font-semibold text-slate-200" aria-live="polite">
           {drift !== null
-            ? `Drifting slowly ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
+            ? `Moving ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
               `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
               (drift.capped
                 ? ' (Candle height limit crossed — drift is resting at the 0.10% limit).'
                 : `. Press ${drift.direction} again to stop, or the opposite direction to reverse.`)
-            : 'No drift running. Press Drift UP or Drift DOWN and the price ' +
-              'moves slowly that way until you press again.'}
+            : 'Natural movement. Press UP or DOWN and the price moves that way, a little faster than normal, until you press again.'}
         </p>
 
-        {showConfirmPrompt && market && (
-          <div
-            aria-live="polite"
-            className="mt-4 rounded-xl border-2 border-accent bg-accent/10 p-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h5 className="text-base font-extrabold text-white">
-                Confirm direction — {market.symbol}{' '}
-                {isLocalTimeCandle
-                  ? 'local time candle (1m)'
-                  : `${timeframeLabel(candleTimeframe)} candle`}
-              </h5>
-              <span className="rounded-lg border border-accent/50 bg-ink-950 px-3 py-1 text-sm font-extrabold text-accent tabular-nums">
-                Closes in {confirmSecondsLeft}s
-              </span>
-            </div>
-            <p className="mt-1 text-sm text-slate-300">
-              One press confirms — Confirm UP or DOWN now, whichever you press, the price
-              moves slowly that way (at most 0.10% tall, so the candle never
-              becomes giant) and that colour candle will close at{' '}
-              {formatTime(candleCloseMs)}.
-            </p>
-            <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:max-w-md">
-              <div className="rounded-xl border border-up/40 bg-ink-950 px-3 py-2">
-                <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
-                  Live UP expiring here
-                </p>
-                <p className="text-lg leading-tight font-extrabold text-up tabular-nums">
-                  ${confirmTotals.upUsd.toLocaleString('en-US')}
-                </p>
-                <p className="text-xs text-slate-400">
-                  {confirmTotals.upCount} trade{confirmTotals.upCount === 1 ? '' : 's'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-down/40 bg-ink-950 px-3 py-2">
-                <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
-                  Live DOWN expiring here
-                </p>
-                <p className="text-lg leading-tight font-extrabold text-down tabular-nums">
-                  ${confirmTotals.downUsd.toLocaleString('en-US')}
-                </p>
-                <p className="text-xs text-slate-400">
-                  {confirmTotals.downCount} trade{confirmTotals.downCount === 1 ? '' : 's'}
-                </p>
-              </div>
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
-              <button
-                type="button"
-                onClick={() => void handleConfirmDirection('UP')}
-                aria-pressed={confirmedDirection === 'UP'}
-                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition hover:opacity-90 active:scale-95 ${
-                  confirmedDirection === 'UP'
-                    ? 'border-up bg-up text-ink-950'
-                    : 'border-up/60 bg-up/15 text-up'
-                }`}
-              >
-                <ArrowUp className="h-5 w-5" /> Confirm UP
-                {confirmedDirection === 'UP' && <Check className="h-5 w-5" aria-hidden="true" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmDirection('DOWN')}
-                aria-pressed={confirmedDirection === 'DOWN'}
-                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 text-base font-extrabold transition hover:opacity-90 active:scale-95 ${
-                  confirmedDirection === 'DOWN'
-                    ? 'border-down bg-down text-ink-950'
-                    : 'border-down/60 bg-down/15 text-down'
-                }`}
-              >
-                <ArrowDown className="h-5 w-5" /> Confirm DOWN
-                {confirmedDirection === 'DOWN' && <Check className="h-5 w-5" aria-hidden="true" />}
-              </button>
-            </div>
-            <p className="mt-3 text-sm font-semibold text-slate-200">{fallbackText}</p>
-          </div>
-        )}
       </div>
 
       {/* Gap up / Gap down (the owner, 2026-12-20): its own clean block.
@@ -1506,9 +1017,7 @@ export default function CandleControls() {
           Pick a gap % (maximum 0.10%, so the candle never becomes giant)
           and tap GAP UP or GAP DOWN — the price jumps that
           much instantly for every user. If you do not tap GAP, the market
-          will not gap up or down on its own; only an Auto Mode decision
-          can gap it, sized to close beyond the majority side&apos;s trade
-          entries so that side loses.
+          will not gap up or down on its own.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Gap size (%)

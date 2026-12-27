@@ -45,8 +45,6 @@ import {
   buildDriftEventId,
   capAdminMagnitudes,
   clampAdminGapPct,
-  mergeDerivedAutoPins,
-  mergeLocalAutoPins,
   parseAutoEqualEventId,
   parseAutoMajorityEventId,
   parseMarketEventsCache,
@@ -174,6 +172,8 @@ function loadCachedEvents(marketId: string): MarketEvent[] {
     window.localStorage.removeItem(`cryptonixx:market-events:v1:${marketId}`)
     window.localStorage.removeItem(`cryptonixx:market-events:v2:${marketId}`)
     window.localStorage.removeItem(`cryptonixx:local-auto-pins:v1:${marketId}`)
+    window.localStorage.removeItem(`cryptonixx:derived-auto-pins:v1:${marketId}`)
+    window.localStorage.removeItem(`cryptonixx:derived-auto-pins:v2:${marketId}`)
     // TTL-checked: a stale cached snapshot must never seed a candle
     // another device (fresh snapshot) does not have.
     return parseMarketEventsCache(
@@ -206,9 +206,6 @@ function saveCachedEvents(marketId: string, events: readonly MarketEvent[]): voi
   }
 }
 
-const derivedPinsKey = (marketId: string) =>
-  `cryptonixx:derived-auto-pins:v2:${marketId}`
-
 /**
  * Frozen derived Auto pins persist on-device (no TTL): a closed
  * candle must reproduce its exact colour/size after refresh,
@@ -217,44 +214,7 @@ const derivedPinsKey = (marketId: string) =>
  * The pin itself is deterministic from the shared contributions,
  * so every device that derives/persists it holds the same pin.
  */
-function loadPersistedDerivedPins(marketId: string): MarketEvent[] {
-  try {
-    // v1 pins could freeze a per-device own-totals decision (15 UP
-    // admin red vs 4 DOWN user green) — purge them; v2 pins derive
-    // only from shared contributions, identical everywhere.
-    window.localStorage.removeItem(`cryptonixx:derived-auto-pins:v1:${marketId}`)
-    return parseMarketEventsCache(
-      window.localStorage.getItem(derivedPinsKey(marketId)),
-      marketId,
-    ).filter(
-      (e) => e.actorUid === 'shared-auto' && (e.candleCloseMs ?? 0) > 0,
-    )
-  } catch {
-    return []
-  }
-}
 
-function savePersistedDerivedPins(
-  marketId: string,
-  pins: readonly MarketEvent[],
-): void {
-  try {
-    window.localStorage.setItem(
-      derivedPinsKey(marketId),
-      serializeMarketEventsCache(pins, serverNowMs()),
-    )
-  } catch {
-    try {
-      window.localStorage.setItem(
-        derivedPinsKey(marketId),
-        serializeMarketEventsCache(
-          pins.slice(-Math.ceil(pins.length / 2)),
-          serverNowMs(),
-        ),
-      )
-    } catch { /* storage unavailable — in-memory freeze still holds */ }
-  }
-}
 
 function channelFor(marketId: string): MarketEventChannel {
   let channel = channels.get(marketId)
@@ -275,7 +235,7 @@ function channelFor(marketId: string): MarketEventChannel {
       snapshotEvents: cached,
       optimisticEvents: new Map(),
       localAutoEvents: [],
-      derivedAutoEvents: loadPersistedDerivedPins(marketId),
+      derivedAutoEvents: [], // Auto Mode removed 2026-12-28
       listeners: new Set(),
       unsub: null,
       loaded: false,
@@ -347,7 +307,14 @@ function publishChannelEvents(channel: MarketEventChannel): void {
     }
   }
   const merged = [
-    ...channel.snapshotEvents,
+    // Auto Mode removed (2026-12-28): an old auto marker for a
+    // still-running close must not pin the candle; past closes
+    // keep their history exactly as formed.
+    ...channel.snapshotEvents.filter((event) => {
+      const marker =
+        parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
+      return marker === null || marker.candleCloseMs <= nowMs
+    }),
     ...channel.derivedAutoEvents.filter((event) => {
       const marker =
         parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
@@ -389,13 +356,12 @@ function publishChannelEvents(channel: MarketEventChannel): void {
  * unpinned candle and settlement still honours majority-loss /
  * equal-refund via these pins + the settlement fallback.
  */
-export function setLocalAutoEvents(marketId: string, events: MarketEvent[]): void {
+export function setLocalAutoEvents(marketId: string, _events: MarketEvent[]): void {
+  // Auto Mode removed (2026-12-28): pins never apply again.
   const channel = channelFor(marketId)
-  channel.localAutoEvents = mergeLocalAutoPins(
-    channel.localAutoEvents,
-    events,
-    serverNowMs(),
-  )
+  channel.localAutoEvents = []
+  channel.derivedAutoEvents = []
+  publishChannelEvents(channel)
 }
 
 /**
@@ -404,19 +370,11 @@ export function setLocalAutoEvents(marketId: string, events: MarketEvent[]): voi
  * becomes the minority height candle in the last 19s, matching
  * the majority-loss settlement, identically on every device.
  */
-export function setDerivedAutoEvents(marketId: string, events: MarketEvent[]): void {
+export function setDerivedAutoEvents(marketId: string, _events: MarketEvent[]): void {
+  // Auto Mode removed (2026-12-28): pins never apply again.
   const channel = channelFor(marketId)
-  // Freeze past closes forever (mergeDerivedAutoPins): the sweep
-  // source trades vanish on settle, so replacing wholesale made
-  // the pin — and the closed candle's colour/size — vanish ~1s
-  // after closing. Persisted so refresh/backfill reproduce the
-  // exact closed OHLC.
-  channel.derivedAutoEvents = mergeDerivedAutoPins(
-    channel.derivedAutoEvents,
-    events,
-    serverNowMs(),
-  )
-  savePersistedDerivedPins(marketId, channel.derivedAutoEvents)
+  channel.localAutoEvents = []
+  channel.derivedAutoEvents = []
   publishChannelEvents(channel)
 }
 
@@ -548,15 +506,7 @@ export function getMarketEventsForSettlement(
     channel.settlementRequestedAtMs = nowMs
     subscribeMarketEvents(marketId, () => {})
   }
-  const withLocalPins = (): MarketEvent[] => {
-    if (channel.localAutoEvents.length === 0) return channel.events
-    const seen = new Set(channel.events.map((e) => e.id))
-    const merged = [...channel.events]
-    for (const event of channel.localAutoEvents) {
-      if (!seen.has(event.id)) merged.push(event)
-    }
-    return merged
-  }
+  const withLocalPins = (): MarketEvent[] => channel.events
   if (channel.loaded) return withLocalPins()
   const requestedAt = channel.settlementRequestedAtMs ?? nowMs
   if (nowMs - requestedAt >= 5000) return withLocalPins()

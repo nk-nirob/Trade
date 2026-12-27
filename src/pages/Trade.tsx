@@ -152,7 +152,6 @@ import {
   effectivePayoutPercent,
   eventAffectsFromMs,
   enabledMarkets,
-  autoSettlementDirectiveForExpiry,
   findLatestMarket,
   hasAppliedEvents,
   marketIdForSymbol,
@@ -170,7 +169,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
-import { autoSettlementFallback, setOwnAutoTrades } from '../services/autoTotals'
+import { setOwnAutoTrades } from '../services/autoTotals'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
 import {
@@ -286,45 +285,11 @@ function settlementPriceForPosition(position: Position): number | undefined {
  * majority-loses), read from the same admin events every client
  * sees (null = ordinary price settlement).
  */
-function settlementDirectiveForPosition(position: Position) {
-  if (position.expiresAt === undefined) return null
-  const market =
-    findLatestMarket(position.symbol) ??
-    OTC_PAIRS.find((p) => p.symbol === position.symbol)
-  if (!market) return null
-  const events = getMarketEventsForSettlement(marketIdOf(market), serverNowMs())
-  if (events === null) return null
-  const marker = autoSettlementDirectiveForExpiry(
-    events, position.expiresAt, position.createdAt, position.localTimeTrade,
-  )
-  if (marker !== null) return marker
-  // Auto fallback (the owner, 2026-12-27: equal $1/$1 refunded +
-  // profited, then majority side profited in Auto / after opening
-  // Candle Control): no shared marker landed, so re-derive the
-  // decision from visible LIVE totals at settlement — majority
-  // mot-dollar side LOSS, minority WIN; equal refund/loss;
-  // one-sided LOSS. Never profit for the majority by price.
-  // LIVE only; Demo never counts in Auto and settles by price.
-  // Manual Confirm / explicit Auto OFF return null inside.
-  if ((position.accountMode ?? 'demo') !== 'real') return null
-  return autoSettlementFallback({
-    marketId: marketIdOf(market),
-    expiryMs: position.expiresAt,
-    createdAtMs: position.createdAt,
-    events,
-    projectedClosePrice: settlementPriceAtExpiryMs(
-      position.symbol, market.basePrice, events, position.expiresAt,
-    ),
-    ownTrade: {
-      id: position.id, uid: '', marketId: marketIdOf(market),
-      symbol: position.symbol, direction: position.direction,
-      amountUsd: position.amountUsd, entryPrice: position.entryPriceUsd,
-      expiryMs: position.expiresAt, createdAtMs: position.createdAt,
-      timeframeSeconds: position.durationSeconds,
-      localTimeTrade: position.localTimeTrade,
-    },
-    localTimeTrade: position.localTimeTrade,
-  })
+function settlementDirectiveForPosition(_position: Position) {
+  // Auto Mode removed (owner, 2026-12-28): no majority/equal
+  // directive ever overrides price. Settlement is by the expiry
+  // price only — whoever the candle favours profits, the other loses.
+  return null
 }
 
 /**

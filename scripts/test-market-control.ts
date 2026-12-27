@@ -1332,14 +1332,13 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
   check('gap % chips drive manual gap size',
     candleSrc2.includes('Gap size (%)') && candleSrc2.includes('handleSelectGap') &&
     candleSrc2.includes('magnitudePct: effectiveGapPct') && candleSrc2.includes('GAP UP {gapPct}%'))
-  check('last-20s confirm prompt kept', candleSrc2.includes('Confirm UP') && candleSrc2.includes('Confirm DOWN'))
+  check('confirm prompt removed, press UP/DOWN kept', !candleSrc2.includes('Confirm UP') && candleSrc2.includes('Press UP') && candleSrc2.includes('Press DOWN'))
   check('no big-candle remove option; height limit crossed text shown instead',
     !candleSrc2.includes('Remove big candle') &&
     candleSrc2.includes('Candle height limit crossed'))
   const schedulerSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
-  check('auto ramp sized by sizeAutoRampMove in scheduler (no instant gap)',
-    schedulerSrc.includes('sizeAutoRampMove({') && schedulerSrc.includes('buildAutoRampEventId') &&
-    !schedulerSrc.includes('sizeAutoGapMove({'))
+  check('auto mode removed: scheduler never sweeps auto decisions',
+    !schedulerSrc.includes('sweepAutoMode') && !schedulerSrc.includes('sizeAutoRampMove({'))
 
   // the owner's example: candle running small red (open 100, now 99.9),
   // but DOWN has more live dollars -> Auto gaps UP and closes above
@@ -1597,11 +1596,12 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
   // Panel wiring: drift buttons drift, confirm buttons confirm,
   // margin % section is gone, Gap size % chips stay.
   const controlsSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
-  check('panel: drift buttons start/stop drift',
-    controlsSrc.includes('handleDriftTap') && controlsSrc.includes('Stop drift'))
-  check('panel: confirm buttons keep decisive confirm',
-    controlsSrc.includes('handleConfirmDirection') &&
-    controlsSrc.includes('Confirm UP') && controlsSrc.includes('Confirm DOWN'))
+  check('panel: press buttons move/stop with press animation',
+    controlsSrc.includes('handleDriftTap') && controlsSrc.includes('Press UP') &&
+    controlsSrc.includes('pressedDirection') && controlsSrc.includes('animate-pulse'))
+  check('panel: no confirm/auto buttons remain',
+    !controlsSrc.includes('handleConfirmDirection') &&
+    !controlsSrc.includes('Confirm UP') && !controlsSrc.includes('Save Auto Mode'))
   check('panel: no margin % section remains',
     !controlsSrc.includes('Margin beyond open') &&
     !controlsSrc.includes('candleMargin') &&
@@ -1751,10 +1751,9 @@ console.log('smooth chart display')
     controlsSrc3.includes('const ChipButton = memo') &&
     controlsSrc3.includes('const EventHistory = memo') &&
     controlsSrc3.includes('handleSelectTimeframe'))
-  check('copy: last 20 seconds, slow confirm move',
-    controlsSrc3.includes('last 20 seconds') &&
-    !controlsSrc3.includes('last 10 seconds') &&
-    controlsSrc3.includes('moves slowly'))
+  check('copy: press moves a little faster than normal, no jump',
+    controlsSrc3.includes('a little faster than normal') &&
+    controlsSrc3.includes('no instant'))
 }
 
 // Continuous candle (the owner, 2026-12-21): user-panel candle runs
@@ -1807,11 +1806,9 @@ console.log('continuous candle + auto-default manual-per-candle')
     !adminSrc.includes('AdminPanelPresence') &&
     !controlsSrc4.includes('AdminPanelPresence') &&
     !readFileSync('firestore.rules', 'utf8').includes('adminPresence'))
-  check('auto-default: banner says Auto stays on in panel, manual per candle',
-    controlsSrc4.includes('Auto Mode active') &&
-    controlsSrc4.includes('It stays Auto even while you are in this panel') &&
-    controlsSrc4.includes('Manual control — this candle only') &&
-    controlsSrc4.includes('The next candle returns to Auto Mode'))
+  check('natural banner: no Auto Mode, candle favours profit/loss',
+    controlsSrc4.includes('Natural candle — no Auto Mode') &&
+    controlsSrc4.includes('Whoever the candle favours at expiry profits'))
 
   // Behaviour: candle A controlled -> Auto suppressed at A only;
   // next candle B (he controls nothing) -> Auto decides again,
@@ -1919,8 +1916,8 @@ console.log('payout clamp 30-95 + payout auto mode')
     controlsSrc.includes('Anchor {clampPayoutPercent(market.payoutPercent)}%') &&
     !controlsSrc.includes('Date.now()'))
   const candleSrcPayout = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
-  check('candle-control Auto Mode shows live payout % too',
-    candleSrcPayout.includes('Payout {effectivePayoutPercent(market, nowMs)}% live'))
+  check('candle-control has no Auto Mode section',
+    !candleSrcPayout.includes('Save Auto Mode'))
 }
 
 console.log('auto ramp last 19s: slow move, tiny wick, corrections, equal refund')

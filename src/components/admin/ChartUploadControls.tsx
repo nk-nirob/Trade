@@ -26,15 +26,14 @@
  * apply on top. Auto Mode below is the same per-market setting.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ImageUp, Save, Trash2, Upload } from 'lucide-react'
+import { ImageUp, Trash2, Upload } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
 import {
-  DEFAULT_AUTO_GAP_PCT,
   marketIdOf,
   type MarketSettings,
 } from '../../services/marketControl'
-import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
+import { subscribeMarketSettings } from '../../services/marketSettings'
 import {
   deleteUploadedChart,
   saveUploadedChart,
@@ -160,7 +159,7 @@ export default function ChartUploadControls({
   showAdd?: boolean
 }) {
   const { user } = useAuth()
-  const [settings, setSettings] = useState<MarketSettings | null>(null)
+  const [, setSettings] = useState<MarketSettings | null>(null)
   const [markets, setMarkets] = useState<OtcPair[]>([])
   const [uploads, setUploads] = useState<UploadedChart[]>([])
   const [marketId, setMarketId] = useState('')
@@ -168,8 +167,6 @@ export default function ChartUploadControls({
   const [fileName, setFileName] = useState('')
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [parsedRows, setParsedRows] = useState<UploadedCandleRow[] | null>(null)
-  const [threshold, setThreshold] = useState('100')
-  const [autoEnabled, setAutoEnabled] = useState(false)
   const [busy, setBusy] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -197,13 +194,6 @@ export default function ChartUploadControls({
   )
   const selectedId = selectedMarket ? marketIdOf(selectedMarket) : ''
   const selectedUpload = uploads.find((u) => u.marketId === selectedId) ?? null
-
-  // Threshold editor follows the selected market's saved Auto Mode.
-  useEffect(() => {
-    const setting = settings?.autoMode[selectedId]
-    setThreshold(String(setting?.thresholdUsd ?? 100))
-    setAutoEnabled(setting?.enabled !== false)
-  }, [settings, selectedId])
 
   const stats = parsedRows ? uploadedChartStats(parsedRows) : null
 
@@ -299,39 +289,6 @@ export default function ChartUploadControls({
       setSuccess(`Uploaded chart removed for ${chart.symbol}.`)
     } catch {
       setError('Could not remove. Publish the latest firestore.rules and try again.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleSaveThreshold = async () => {
-    if (!user || !settings || !selectedMarket) return
-    const value = Number.parseFloat(threshold)
-    if (!Number.isFinite(value) || value <= 0) {
-      setError('Threshold must be a dollar amount above $0.')
-      return
-    }
-    setBusy(true)
-    setError(null)
-    setSuccess(null)
-    try {
-      const existing = settings.autoMode[selectedId]
-      await saveMarketSettings(user.uid, {
-        ...settings,
-        autoMode: {
-          ...settings.autoMode,
-          [selectedId]: {
-            enabled: autoEnabled,
-            thresholdUsd: value,
-            gapPct: existing?.gapPct ?? DEFAULT_AUTO_GAP_PCT,
-          },
-        },
-      })
-      setSuccess(
-        `Auto Mode saved for ${selectedMarket.symbol}: at any amount, the larger UP/DOWN side loses and the smaller side profits${autoEnabled ? '' : ' (Auto Mode is currently OFF for this market)'}.`,
-      )
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Saving Auto Mode failed.')
     } finally {
       setBusy(false)
     }
@@ -507,75 +464,6 @@ export default function ChartUploadControls({
             })}
           </ul>
         )}
-
-        {/* Majority-loses Auto Mode for the selected market. */}
-        <div className="mt-6 rounded-2xl border border-accent/40 bg-ink-900 p-4">
-          <p className="text-sm font-bold text-white">
-            Majority loses — Auto Mode
-            {selectedMarket ? ` (${selectedMarket.symbol})` : ''}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            At any amount — even $2 against $1 — the larger UP/DOWN live-dollar side
-            expiring at a candle close loses and the smaller side profits (Auto Mode).
-            The free user signal shows that smaller, profit side.
-          </p>
-          <div className="mt-3 grid gap-3 sm:grid-cols-3">
-            <div>
-              <label className={labelClassName} htmlFor="chart-upload-threshold-market">
-                Market
-              </label>
-              <select
-                id="chart-upload-threshold-market"
-                className={inputClassName}
-                value={selectedId}
-                onChange={(e) => setMarketId(e.target.value)}
-              >
-                {markets.map((market) => (
-                  <option key={marketIdOf(market)} value={marketIdOf(market)}>
-                    {market.symbol}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className={labelClassName} htmlFor="chart-upload-threshold">
-                Threshold $
-              </label>
-              <input
-                id="chart-upload-threshold"
-                className={inputClassName}
-                inputMode="decimal"
-                placeholder="100"
-                value={threshold}
-                onChange={(e) => setThreshold(e.target.value)}
-              />
-            </div>
-            <div>
-              <span className={labelClassName}>Auto Mode</span>
-              <button
-                type="button"
-                aria-pressed={autoEnabled}
-                onClick={() => setAutoEnabled((v) => !v)}
-                className={`w-full rounded-xl border px-3 py-2.5 text-sm font-bold ${
-                  autoEnabled
-                    ? 'border-accent bg-accent/15 text-accent'
-                    : 'border-ink-600 text-slate-400 hover:text-white'
-                }`}
-              >
-                {autoEnabled ? 'Auto ON' : 'Auto OFF'}
-              </button>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={busy || !settings}
-            onClick={() => void handleSaveThreshold()}
-            className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
-          >
-            <Save className="h-4 w-4" />
-            {busy ? 'Saving…' : 'Save Auto Mode'}
-          </button>
-        </div>
 
         {success && (
           <p className="mt-4 rounded-xl border border-up/40 bg-up/10 px-4 py-3 text-sm font-semibold text-up">

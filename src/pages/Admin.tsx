@@ -35,7 +35,6 @@ import {
   BellOff,
   BellRing,
   Download,
-  Bot,
   ChartCandlestick,
   CreditCard,
   KeyRound,
@@ -153,7 +152,6 @@ type AdminSectionId =
   | 'candle'
   | 'chart-upload'
   | 'markets'
-  | 'auto'
   | 'deposits'
   | 'withdrawals'
   | 'payments'
@@ -182,7 +180,6 @@ const ADMIN_NAV: {
       { id: 'candle', label: 'Candle Control', icon: ChartCandlestick },
       { id: 'chart-upload', label: 'Chart Upload', icon: Upload },
       { id: 'markets', label: 'Markets', icon: Store },
-      { id: 'auto', label: 'Auto Mode', icon: Bot },
     ],
   },
   {
@@ -1250,14 +1247,14 @@ export default function Admin({
 
           {activeSection === 'candle' && (
             <>
-              {sectionHeading('Candle Control', 'Live UP / DOWN totals, running-candle UP / DOWN, last-20-seconds confirm and GAP for any market.')}
+              {sectionHeading('Candle Control', 'Natural candles. Press UP or DOWN to move the price that way, a little faster than normal. Live totals are information only.')}
               <div className="mt-6"><CandleControls /></div>
             </>
           )}
 
           {activeSection === 'chart-upload' && (
             <>
-              {sectionHeading('Chart Upload', 'Upload a chart picture from the side panel — the market candles will follow that picture. Plus Auto Mode: at any amount, the larger UP/DOWN side loses.')}
+              {sectionHeading('Chart Upload', 'Upload a chart picture from the side panel — the market candles will follow that picture.')}
               <div className="mt-6"><ChartUploadControls /></div>
             </>
           )}
@@ -1266,13 +1263,6 @@ export default function Admin({
             <>
               {sectionHeading('Markets', 'Edit payout and trade limits, enable or disable any market. New markets are added from Add & Manage.')}
               <div className="mt-6"><MarketControls view="markets" /></div>
-            </>
-          )}
-
-          {activeSection === 'auto' && (
-            <>
-              {sectionHeading('Auto Mode', 'Per-market Auto Mode: the side with more live dollars loses, unless you manually set that candle.')}
-              <div className="mt-6"><MarketControls view="auto" /></div>
             </>
           )}
 

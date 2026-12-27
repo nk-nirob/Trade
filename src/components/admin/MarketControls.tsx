@@ -155,11 +155,6 @@ export default function MarketControls({
     setEdits((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }))
   }
 
-  function patchAuto(id: string, patch: Partial<AutoEdit>): void {
-    markDirty()
-    setAutoEdits((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }))
-  }
-
   function handleAddMarket(): void {
     setError(null)
     const name = form.name.trim()
@@ -306,12 +301,10 @@ export default function MarketControls({
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900 p-4 sm:p-6">
       <h3 className="text-base font-bold text-white">
-        {view === 'auto' ? 'Auto Mode' : 'Markets'}
+        Markets
       </h3>
       <p className="mt-1 max-w-2xl text-sm text-slate-400">
-        {view === 'auto'
-          ? 'Set Auto Mode per market: toggle and deciding gap. Any live amount decides — the larger side loses. Click Save changes to publish.'
-          : showAdd
+        {showAdd
             ? 'Add a market, edit payout and trade limits, and enable or disable any market. Click Save changes to publish.'
             : 'Edit payout and trade limits, and enable or disable any market. Click Save changes to publish.'}
       </p>
@@ -393,11 +386,6 @@ export default function MarketControls({
             min: String(market.minTradeUsd),
             max: String(market.maxTradeUsd),
             enabled: market.enabled !== false,
-          }
-          const auto = autoEdits[id] ?? {
-            enabled: false,
-            threshold: '100',
-            gap: String(DEFAULT_AUTO_GAP_PCT),
           }
           return (
             <li key={id} className="rounded-xl border border-ink-600 bg-ink-950 p-4">
@@ -502,75 +490,6 @@ export default function MarketControls({
               </div>
               )}
 
-              {/* Auto Mode */}
-              {view === 'auto' && (
-              <div className="mt-3 rounded-xl border border-accent/40 bg-ink-900 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-bold text-white">
-                    Auto Mode — {market.symbol}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => patchAuto(id, { enabled: !auto.enabled })}
-                    aria-pressed={auto.enabled}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${
-                      auto.enabled
-                        ? 'border-accent bg-accent/15 text-accent'
-                        : 'border-ink-600 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {auto.enabled ? 'Auto ON' : 'Auto OFF'}
-                  </button>
-                </div>
-                <p className="mt-1 text-xs text-slate-500">
-                  Auto Mode decides every timeframe candle close (5s to 1d) by
-                  majority dollars: from 19 seconds before the close (the whole
-                  candle under 19s) the candle moves slowly toward the smaller
-                  side and closes beyond the larger side's trade entries, so
-                  that side loses and the smaller side wins — wherever the
-                  trades were taken, mid-candle included. Only one side
-                  traded ($0 on the other): candle closes toward the $0
-                  side and all those trades lose. Any amount decides —
-                  even $2 against $1.
-                  Exactly equal UP/DOWN totals: the candle closes at
-                  one side&apos;s entry price level, that side is
-                  refunded (stake back) and the other side loses. The
-                  deciding gap % is the margin beyond those entries (one candle
-                  can be pushed at most 0.10% tall). Confirming UP or DOWN in the last 20 seconds
-                  always wins over Auto. Only LIVE (Real account) trades
-                  count — Demo trades never count, so test with the Live
-                  account; Auto must be ON and Saved. Free Auto Mode runs it with the panel offline — any online user executes it.
-                </p>
-                <div className="mt-2 grid grid-cols-2 gap-3">
-                  <div>
-                    <label className={labelClassName} htmlFor={`auto-threshold-${id}`}>
-                      Threshold $
-                    </label>
-                    <input
-                      id={`auto-threshold-${id}`}
-                      className={inputClassName}
-                      inputMode="decimal"
-                      placeholder="100"
-                      value={auto.threshold}
-                      onChange={(e) => patchAuto(id, { threshold: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className={labelClassName} htmlFor={`auto-gap-${id}`}>
-                      Deciding gap %
-                    </label>
-                    <input
-                      id={`auto-gap-${id}`}
-                      className={inputClassName}
-                      inputMode="decimal"
-                      placeholder="0.05"
-                      value={auto.gap}
-                      onChange={(e) => patchAuto(id, { gap: e.target.value })}
-                    />
-                  </div>
-                </div>
-              </div>
-              )}
             </li>
           )
         })}
