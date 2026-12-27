@@ -96,7 +96,8 @@ export function subscribeAutoContributions(
           onChange(trades)
         },
         () => {
-          onChange([])
+          // Keep the last totals: clearing them for one snapshot
+          // error flipped/vanished the Auto decision mid-window.
           unsub = null
           if (!stopped && retryTimer === null) {
             retryTimer = setTimeout(() => {

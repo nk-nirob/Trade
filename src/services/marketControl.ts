@@ -1951,9 +1951,17 @@ interface ClosePin {
   endMs: number
 }
 
+interface ClosePinDetail {
+  factor: number
+  /** Clamped exact close level the pin glides to. */
+  level: number
+  /** Price at the pin window start, without this pin. */
+  startPrice: number
+}
+
 const closePinFactorsCache = new WeakMap<
   readonly MarketEvent[],
-  Map<string, { length: number; factors: number[] }>
+  Map<string, { length: number; factors: ClosePinDetail[] }>
 >()
 
 function closePins(events: readonly MarketEvent[]): ClosePin[] {
@@ -1998,7 +2006,7 @@ function closePinFactors(
   basePrice: number,
   events: readonly MarketEvent[],
   pins: readonly ClosePin[],
-): number[] {
+): ClosePinDetail[] {
   let byKey = closePinFactorsCache.get(events)
   if (byKey === undefined) {
     byKey = new Map()
@@ -2007,7 +2015,7 @@ function closePinFactors(
   const key = `${symbol}|${basePrice}`
   const cached = byKey.get(key)
   if (cached !== undefined && cached.length === events.length) return cached.factors
-  const factors: number[] = []
+  const factors: ClosePinDetail[] = []
   let earlierPinFactor = 1
   for (const pin of pins) {
     const refMs = pin.candleCloseMs - 1
@@ -2043,7 +2051,14 @@ function closePinFactors(
     // far natural run) clamp to +/-0.4%; settlement markers remain
     // the outcome backstop when the close stops short of target.
     factor = Math.min(Math.exp(0.004), Math.max(Math.exp(-0.004), factor))
-    factors.push(factor)
+    // Effective level after every clamp: the monotonic glide below
+    // lands exactly here at the close.
+    const effectiveLevel = refPrice * factor
+    const startPrice =
+      basePriceAtMs(symbol, basePrice, pin.startMs) *
+      computeEventMultiplier(events, pin.startMs) *
+      earlierPinFactor
+    factors.push({ factor, level: effectiveLevel, startPrice })
     earlierPinFactor *= factor
   }
   byKey.set(key, { length: events.length, factors })
@@ -2061,9 +2076,37 @@ export function adjustedPriceAtMs(
   const pins = closePins(events)
   if (pins.length === 0) return price
   const factors = closePinFactors(symbol, basePrice, events, pins)
+  // Stable deciding glide (the owner, 2026-12-27: last 19s the
+  // candle flipped green/red 2-3x per second). The old residual
+  // factor multiplied the NATURAL series, so every natural wiggle
+  // passed straight through and the candle colour flipped around
+  // the open again and again. Inside a pin window the price now
+  // follows ONE monotonic log-glide from the window-start price
+  // to the locked close target — no natural wiggle, colour crosses
+  // the open at most once, and it closes exactly on target.
+  for (let i = pins.length - 1; i >= 0; i--) {
+    const pin = pins[i]
+    if (atMs >= pin.startMs && atMs < pin.candleCloseMs) {
+      const detail = factors[i]
+      if (detail.startPrice > 0 && detail.level > 0) {
+        const progress = equalPinProgressAt(pin, atMs)
+        let glide = Math.exp(
+          Math.log(detail.startPrice) +
+            (Math.log(detail.level) - Math.log(detail.startPrice)) * progress,
+        )
+        // Later pins (overlapping short closes) still apply.
+        for (let j = i + 1; j < pins.length; j++) {
+          const p = equalPinProgressAt(pins[j], atMs)
+          if (p > 0) glide *= Math.pow(factors[j].factor, p)
+        }
+        return glide
+      }
+      break
+    }
+  }
   for (let i = 0; i < pins.length; i++) {
     const progress = equalPinProgressAt(pins[i], atMs)
-    if (progress > 0) price *= Math.pow(factors[i], progress)
+    if (progress > 0) price *= Math.pow(factors[i].factor, progress)
   }
   return price
 }
@@ -4169,6 +4212,44 @@ export function localAutoPinEvents(input: {
         id: buildAutoMajorityEventId(timeframeSeconds, candleCloseMs, index, result.decision.majorityDirection, target),
         direction: result.decision.majorityDirection,
       })
+    }
+  }
+  return out
+}
+
+/**
+ * Decision lock for local Auto pins (the owner, 2026-12-27: last
+ * 19s the candle flipped green/red fast and finally the majority
+ * profited). Totals sources can flicker for a sweep (contribution
+ * snapshot error, own-trades re-register, liveTrades lag): the
+ * pin vanished or flipped, the candle oscillated, and settlement
+ * could read the flipped/absent marker. Once a pin is locked for
+ * a close it therefore STAYS until settlement grace ends:
+ * - a sweep that sees no pin (source flicker) keeps the locked pin;
+ * - an opposite pin with the SAME totals is a flicker, locked wins;
+ * - an opposite pin with genuinely CHANGED totals (a late trade
+ *   really flipped the majority) replaces the lock, once.
+ */
+export function stabilizeLocalAutoPins(
+  previous: readonly MarketEvent[],
+  next: readonly MarketEvent[],
+  nowMs: number,
+): MarketEvent[] {
+  const out = [...next]
+  for (const locked of previous) {
+    const closeMs = locked.candleCloseMs ?? 0
+    if (closeMs <= 0 || nowMs > closeMs + 10_000) continue
+    const idx = out.findIndex((e) => e.candleCloseMs === closeMs)
+    if (idx === -1) {
+      out.push(locked)
+      continue
+    }
+    const candidate = out[idx]
+    const sameTotals =
+      candidate.upTotalUsd === locked.upTotalUsd &&
+      candidate.downTotalUsd === locked.downTotalUsd
+    if (candidate.direction !== locked.direction && sameTotals) {
+      out[idx] = locked
     }
   }
   return out

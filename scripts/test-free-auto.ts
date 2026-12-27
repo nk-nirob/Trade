@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
 
 const close = 1767000060000
 const mk = (id: string, direction: 'UP' | 'DOWN', amountUsd: number, entryPrice: number): LiveTradeDoc => ({
@@ -45,4 +45,32 @@ assert.ok(pinnedClose <= open * (1 - 0.001) + 1e-9, `height close ${pinnedClose}
 assert.ok(pinnedClose < 122.88, 'majority UP entries crossed, minority DOWN wins by price')
 // Shared marker wins: no local pin when shared exists
 assert.equal(localAutoPinEvents({ trades: shot, events: pins, market, marketId: 'usd-bdt', setting: autoModeSettingFor(EMPTY_MARKET_SETTINGS,'usd-bdt'), nowMs: close - 3000 }).length, 0)
+// Last-19s oscillation regression: tick-by-tick monotonic glide,
+// colour crosses the open at most once, majority loses.
+{
+  const samples: number[] = []
+  for (let t = close - 19000; t < close; t += 250) {
+    samples.push(adjustedPriceAtMs('USD/BDT', 122.5, pins, t))
+  }
+  for (let i = 1; i < samples.length; i++) {
+    assert.ok(samples[i] <= samples[i - 1] + 1e-12,
+      `monotonic DOWN glide, no flip at ${i}: ${samples[i-1]} -> ${samples[i]}`)
+  }
+  let flips = 0
+  for (let i = 1; i < samples.length; i++) {
+    if ((samples[i-1] - open) * (samples[i] - open) < 0) flips++
+  }
+  assert.ok(flips <= 1, `colour flips ${flips} <= 1`)
+  assert.ok(samples[samples.length-1] < 122.88, 'minority DOWN wins, majority UP loses')
+}
+// Decision lock: flicker (pin vanishes / flips with same totals)
+// keeps the locked pin; genuine totals change replaces it.
+{
+  assert.equal(stabilizeLocalAutoPins(pins, [], close - 2000).length, 1)
+  const flippedSame = [{ ...pins[0], direction: 'DOWN' as const }]
+  assert.equal(stabilizeLocalAutoPins(pins, flippedSame, close - 2000)[0].direction, 'UP')
+  const genuine = [{ ...pins[0], direction: 'DOWN' as const, upTotalUsd: 1, downTotalUsd: 2 }]
+  assert.equal(stabilizeLocalAutoPins(pins, genuine, close - 2000)[0].direction, 'DOWN')
+  assert.equal(stabilizeLocalAutoPins(pins, [], close + 11000).length, 0)
+}
 console.log('test-free-auto: all checks pass')

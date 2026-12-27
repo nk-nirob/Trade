@@ -93,6 +93,8 @@ import {
   safetyGapCloseTarget,
   autoModeSettingFor,
   localAutoPinEvents,
+  stabilizeLocalAutoPins,
+  hasManualDirectiveAtClose,
   buildConfirmGapEventId,
   confirmGapPins,
   isAutoSweepWindow,
@@ -180,6 +182,12 @@ let latestMarkets: OtcPair[] = []
 const autoInFlight = new Set<string>()
 /** Failed auto writes back off per market:close (rules/offline). */
 const autoRetryAfter = new Map<string, number>()
+/** Locked local Auto pins per market (decision lock, no flicker). */
+const lockedLocalPins = new Map<string, MarketEvent[]>()
+/** Shared-decision flip confirmation: a flipped majority must be
+ * seen on 2 consecutive sweeps before rewriting the marker, so a
+ * one-sweep totals flicker never flips the winner. */
+const pendingDecisionFlip = new Map<string, { signature: string; count: number }>()
 
 function clientUid(): string {
   try {
@@ -493,9 +501,15 @@ function sweepAutoMode(): void {
     // Local height pin first: forms the minority height-limit
     // candle on this client even when shared Auto writes are
     // denied (rules unpublished) or no admin is online.
-    setLocalAutoEvents(marketId, localAutoPinEvents({
-      trades: autoTrades(), events, market, marketId, setting, nowMs: now,
-    }))
+    const stabilizedPins = stabilizeLocalAutoPins(
+      lockedLocalPins.get(marketId) ?? [],
+      localAutoPinEvents({
+        trades: autoTrades(), events, market, marketId, setting, nowMs: now,
+      }),
+      now,
+    )
+    lockedLocalPins.set(marketId, stabilizedPins)
+    setLocalAutoEvents(marketId, stabilizedPins)
     if (!setting.enabled) continue
 
     for (const candleCloseMs of closes) {
@@ -539,7 +553,11 @@ function sweepAutoMode(): void {
         // Totals stopped deciding after a marker was written (or a
         // manual directive took over): clear markers so settlement
         // is ordinary / manual.
-        if ((markerNow !== null || majorityNow !== null) && !postClose) {
+        if (
+          (markerNow !== null || majorityNow !== null) &&
+          !postClose &&
+          hasManualDirectiveAtClose(events, marketId, candleCloseMs, now)
+        ) {
           autoInFlight.add(flightKey)
           void fireAutoRampEvents({
             market,
@@ -561,6 +579,35 @@ function sweepAutoMode(): void {
             .finally(() => autoInFlight.delete(flightKey))
         }
         continue
+      }
+
+      // Decision lock (shared): once a marker decided this close,
+      // an opposite decision must persist 2 consecutive sweeps
+      // (genuine late trade) before it may flip the winner; a
+      // one-sweep totals flicker is ignored.
+      const decisionSignature =
+        result.kind === 'equal'
+          ? `equal:${result.refundDirection}:${result.decision.upUsd}:${result.decision.downUsd}`
+          : `${result.decision.majorityDirection}:${result.decision.upUsd}:${result.decision.downUsd}`
+      const flipKey = `${marketId}:${candleCloseMs}`
+      const markerDecided =
+        majorityNow !== null || markerNow !== null
+      const flipsMarker =
+        markerDecided &&
+        ((result.kind === 'equal' && markerNow !== result.refundDirection) ||
+          (result.kind !== 'equal' &&
+            majorityNow !== null &&
+            majorityNow !== result.decision.majorityDirection) ||
+          (result.kind === 'equal' && majorityNow !== null) ||
+          (result.kind !== 'equal' && markerNow !== null))
+      if (flipsMarker) {
+        const pending = pendingDecisionFlip.get(flipKey)
+        const count =
+          pending?.signature === decisionSignature ? pending.count + 1 : 1
+        pendingDecisionFlip.set(flipKey, { signature: decisionSignature, count })
+        if (count < 2) continue
+      } else {
+        pendingDecisionFlip.delete(flipKey)
       }
 
       // Equal totals close AT the refund side's entry price level
