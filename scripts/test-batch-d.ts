@@ -10,13 +10,10 @@
  */
 import { readFileSync } from 'fs'
 import {
-  TRADE_PILL_STACK_LEFT_PX,
-  TRADE_PILL_STACK_TOP_DESKTOP_PX,
-  TRADE_PILL_STACK_TOP_MOBILE_PX,
   candleCountdownPlacement,
+  entryTradePillPlacements,
   estimateTradeLabelWidthPx,
   tradeLabelPlacement,
-  tradePillStackTopPx,
 } from '../src/services/tradeLabelPosition.ts'
 import {
   friendlyAdminError,
@@ -52,15 +49,39 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
   assert(phone.side === 'right' && phone.left + pill <= 360 - 64, 'phone: label fits left of price axis')
   const trade = read('src/pages/Trade.tsx')
   assert(!trade.includes("left: mark.x"), 'open-trade pill no longer centered on candle (phone+desktop)')
-  // 2026-12-27: pills stack on the LEFT, right side only candle-close.
-  assert(trade.includes('renderTradePillStack(mobileMarks, true'), 'phone pills in left stack')
-  assert(trade.includes('renderTradePillStack(desktopMarks, false'), 'desktop pills in left stack')
-  assert(TRADE_PILL_STACK_LEFT_PX === 8, 'stack pinned to left edge')
-  assert(TRADE_PILL_STACK_TOP_MOBILE_PX >= 88, 'phone stack clears briefcase + 3-dot buttons')
-  assert(TRADE_PILL_STACK_TOP_DESKTOP_PX >= 48, 'desktop stack clears Indicators button')
-  assert(tradePillStackTopPx(0, 88) === 88, 'first trade pill at stack top')
-  assert(tradePillStackTopPx(1, 88) > tradePillStackTopPx(0, 88), 'second trade stacks below first')
-  assert(tradePillStackTopPx(2, 88) - tradePillStackTopPx(1, 88) === tradePillStackTopPx(1, 88) - tradePillStackTopPx(0, 88), 'stack spacing uniform, one by one')
+  // 2026-12-27 (later): dollar pill LEFT of the entry candle at the
+  // entry price, placed where the trade was taken — no corner stack.
+  const entry = entryTradePillPlacements(
+    [{ id: 'a', x: 400, y: 200, pillWidthPx: pill, candleHalfWidthPx: 5 }],
+    800, 400,
+  )[0]
+  assert(entry.side === 'left' && entry.left < 400 && entry.left - pill < 400 - 5, 'pill left of entry candle')
+  assert(entry.top === 200, 'pill centered on entry price line')
+  assert(entry.transform === 'translate(-100%, -50%)', 'pill grows leftwards from entry candle')
+  const two = entryTradePillPlacements(
+    [
+      { id: 'a', x: 400, y: 200, pillWidthPx: pill, candleHalfWidthPx: 5 },
+      { id: 'b', x: 400, y: 200, pillWidthPx: pill, candleHalfWidthPx: 5 },
+      { id: 'c', x: 520, y: 120, pillWidthPx: pill, candleHalfWidthPx: 5 },
+    ],
+    800, 400,
+  )
+  assert(two[0].top === 200 && two[1].top !== 200, 'same-entry trades offset, not overlapping')
+  assert(Math.abs(two[1].top - two[0].top) >= 28, 'offset clears pill height')
+  assert(two[2].left < 520 && two[2].top === 120, 'each trade at its own entry candle/price')
+  const phoneEntry = entryTradePillPlacements(
+    [{ id: 'p', x: 180, y: 250, pillWidthPx: pill, candleHalfWidthPx: 4 }],
+    360, 500,
+  )[0]
+  assert(phoneEntry.left - pill >= 0 && phoneEntry.top === 250, 'phone pill on-screen at entry price')
+  const offLeft = entryTradePillPlacements(
+    [{ id: 'o', x: -80, y: 200, pillWidthPx: pill }],
+    800, 400,
+  )[0]
+  assert(offLeft.left - pill >= 0 && offLeft.top === 200, 'entry off-screen left: pill clamped on-screen')
+  assert(trade.includes('renderEntryTradePills('), 'entry-anchored pills rendered')
+  assert(!trade.includes('renderTradePillStack'), 'corner stack removed')
+  assert(trade.includes('mobileTradePillElsRef') && trade.includes('desktopTradePillElsRef'), 'phone+desktop pills DOM-anchored for pan/zoom')
   assert(!trade.includes('bg-[#2f80ed] px-1.5'), 'no price pill on right side, only candle-closing countdown')
 }
 

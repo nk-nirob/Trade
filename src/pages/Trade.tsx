@@ -173,13 +173,9 @@ import { setOwnAutoTrades } from '../services/autoTotals'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
 import {
-  TRADE_PILL_STACK_GAP_PX,
-  TRADE_PILL_STACK_LEFT_PX,
-  TRADE_PILL_STACK_TOP_DESKTOP_PX,
-  TRADE_PILL_STACK_TOP_MOBILE_PX,
   candleCountdownPlacement,
+  entryTradePillPlacements,
   estimateTradeLabelWidthPx,
-  tradeLabelPlacement,
 } from '../services/tradeLabelPosition'
 import { subscribeChartUploads } from '../services/chartUploads'
 import {
@@ -718,10 +714,13 @@ interface TradeMark {
   expiryX: number | null
   /** Milliseconds left until expiry (drives the pill countdown). */
   countdownMs: number
-  /** Pill placement at the SIDE of the entry candle (never centered
-   *  over the candle body — the owner, 2026-12-26). */
-  labelLeft: number | null
-  labelTransform: string
+  /** Entry candle bucket (epoch seconds) + entry price — the pill is
+   *  anchored LEFT of this candle at this price (owner, 2026-12-27:
+   *  placed where the trade was taken). */
+  entryBucket: number
+  entryPriceUsd: number
+  /** Pill text (amount · remaining time). */
+  pillText: string
 }
 
 export default function Trade({
@@ -1319,6 +1318,16 @@ export default function Trade({
     widthPx: number
   }>({ time: null, price: null, widthPx: CANDLE_CLOSE_CHIP_WIDTH_PX })
   const candleChipRafRef = useRef<number | null>(null)
+  /** Entry-anchored trade pill elements + anchors for direct DOM
+      repositioning during pan/zoom/resize, same frame as the candle
+      countdown chip — pills stay left of their entry candle at the
+      entry price however the chart is moved. */
+  const mobileTradePillElsRef = useRef(new Map<string, HTMLSpanElement>())
+  const desktopTradePillElsRef = useRef(new Map<string, HTMLSpanElement>())
+  const tradePillAnchorsRef = useRef<{
+    mobile: Array<{ id: string; bucket: number; price: number; widthPx: number }>
+    desktop: Array<{ id: string; bucket: number; price: number; widthPx: number }>
+  }>({ mobile: [], desktop: [] })
   const repositionCandleChips = () => {
     candleChipRafRef.current = null
     const anchor = candleChipAnchorRef.current
@@ -1333,6 +1342,8 @@ export default function Trade({
         series: mobileSeriesRef.current,
         container: mobileChartContainerRef.current,
         lastKnown: mobileChipPosRef,
+        pillEls: mobileTradePillElsRef.current,
+        pillAnchors: tradePillAnchorsRef.current.mobile,
       },
       {
         el: desktopChipElRef.current,
@@ -1340,9 +1351,58 @@ export default function Trade({
         series: seriesRef.current,
         container: chartContainerRef.current,
         lastKnown: desktopChipPosRef,
+        pillEls: desktopTradePillElsRef.current,
+        pillAnchors: tradePillAnchorsRef.current.desktop,
       },
     ]
     for (const job of jobs) {
+      // Entry trade pills follow their entry candle/price frame by frame.
+      if (job.chart !== null && job.series !== null && job.pillAnchors.length > 0) {
+        let barSpacing = 12
+        try {
+          barSpacing = job.chart.timeScale().options().barSpacing || 12
+        } catch {
+          barSpacing = 12
+        }
+        const anchors = []
+        for (const a of job.pillAnchors) {
+          let x: number | null = null
+          let y: number | null = null
+          try {
+            x = job.chart.timeScale().timeToCoordinate(a.bucket as UTCTimestamp) ?? null
+            y = job.series.priceToCoordinate(a.price) ?? null
+          } catch {
+            x = null
+            y = null
+          }
+          if (x !== null && y !== null) {
+            anchors.push({
+              id: a.id,
+              x,
+              y,
+              pillWidthPx: a.widthPx,
+              candleHalfWidthPx: barSpacing * 0.35,
+            })
+          }
+        }
+        const placements = entryTradePillPlacements(
+          anchors,
+          job.container?.clientWidth ?? 0,
+          job.container?.clientHeight ?? 0,
+        )
+        const placedIds = new Set(placements.map((p) => p.id))
+        for (const p of placements) {
+          const el = job.pillEls.get(p.id)
+          if (!el) continue
+          el.style.visibility = 'visible'
+          el.style.left = `${p.left}px`
+          el.style.top = `${p.top}px`
+          el.style.transform = p.transform
+        }
+        for (const [id, el] of job.pillEls) {
+          if (!placedIds.has(id)) el.style.visibility = 'hidden'
+        }
+      }
       if (job.el === null) continue
       const pos = candleCloseChipPosition(
         job.chart,
@@ -4367,40 +4427,17 @@ export default function Trade({
     }
   }, [openPositions, pair, timeframeSeconds, chartType])
 
-  /** Side-of-candle pill placement (see tradeLabelPosition). */
-  const sideLabel = (
-    chart: IChartApi,
-    x: number | null,
-    containerWidth: number | null,
-    pillText: string,
-  ): { labelLeft: number | null; labelTransform: string } => {
-    if (x === null) return { labelLeft: null, labelTransform: 'translate(0, -50%)' }
-    let barSpacing = 12
-    try {
-      barSpacing = chart.timeScale().options().barSpacing || 12
-    } catch {
-      barSpacing = 12
-    }
-    const placement = tradeLabelPlacement(
-      x,
-      containerWidth ?? 0,
-      estimateTradeLabelWidthPx(pillText),
-      barSpacing * 0.35,
-    )
-    return { labelLeft: placement.left, labelTransform: placement.transform }
-  }
-
   /**
    * Chart overlay coordinates for open trades on the selected pair —
-   * one entry pill (amount + live countdown) at the entry candle/price
-   * and a dashed vertical line at the exact expiry time. Coordinates
-   * come from the chart instances and are recomputed on every render
-   * (the live clock re-renders twice a second, so the countdown ticks).
+   * one entry pill (amount + live countdown) anchored LEFT of the
+   * exact entry candle at the entry price, plus a dashed vertical
+   * line at the exact expiry time. Coordinates are recomputed on
+   * every render (live clock twice a second) and re-anchored in the
+   * DOM on pan/zoom/resize (see repositionCandleChips).
    */
   const tradeMarksFor = (
     chart: IChartApi | null,
     series: ChartSeries | null,
-    containerWidth: number | null,
   ): TradeMark[] => {
     if (!chart || !series || !pair) return []
     const marks: TradeMark[] = []
@@ -4426,12 +4463,9 @@ export default function Trade({
           y,
           expiryX,
           countdownMs: expMs - now,
-          ...sideLabel(
-            chart,
-            x,
-            containerWidth,
-            `${formatUsd(pos.amountUsd)} · ${formatCountdown(expMs - now)}`,
-          ),
+          entryBucket: bucket,
+          entryPriceUsd: pos.entryPriceUsd,
+          pillText: `${formatUsd(pos.amountUsd)} · ${formatCountdown(expMs - now)}`,
         })
       } catch {
         /* position off-screen — skip its overlay */
@@ -4439,33 +4473,25 @@ export default function Trade({
     }
     return marks
   }
-  const desktopMarks = tradeMarksFor(
-    chartRef.current,
-    seriesRef.current,
-    chartContainerRef.current?.clientWidth ?? null,
-  )
-  const mobileMarks = tradeMarksFor(
-    mobileChartRef.current,
-    mobileSeriesRef.current,
-    mobileChartContainerRef.current?.clientWidth ?? null,
-  )
+  const desktopMarks = tradeMarksFor(chartRef.current, seriesRef.current)
+  const mobileMarks = tradeMarksFor(mobileChartRef.current, mobileSeriesRef.current)
 
   /**
-   * Settled-trade result pill on the chart: coordinates of the settled
-   * trade's entry candle/price, or null when it is not on this pair
-   * or is off-screen. The pill (WIN +$X.XX / LOSS -$X.XX with the
-   * trade amount) shows for 5 seconds after settlement.
+   * Settled-trade result pill: anchored left of the settled trade's
+   * entry candle at its entry price, like the open-trade pills. The
+   * pill (WIN +$X.XX / LOSS -$X.XX with the trade amount) shows for
+   * 5 seconds after settlement.
    */
+  type SettledEntryMark = {
+    x: number | null
+    y: number | null
+    entryBucket: number
+    entryPriceUsd: number
+  }
   const settledMarkFor = (
     chart: IChartApi | null,
     series: ChartSeries | null,
-    containerWidth: number | null,
-  ): {
-    x: number | null
-    y: number | null
-    labelLeft: number | null
-    labelTransform: string
-  } | null => {
+  ): SettledEntryMark | null => {
     if (!chart || !series || !pair || !lastSettled || lastSettled.symbol !== pair.symbol) {
       return null
     }
@@ -4474,30 +4500,13 @@ export default function Trade({
       const bucket = Math.floor(localBucketStartMs(entryMs, timeframeSeconds) / 1000)
       const x = chart.timeScale().timeToCoordinate(bucket as UTCTimestamp)
       const y = series.priceToCoordinate(lastSettled.entryPriceUsd)
-      return {
-        x,
-        y,
-        ...sideLabel(
-          chart,
-          x,
-          containerWidth,
-          `WIN +${formatUsd(lastSettled.pnlUsd)} · ${formatUsd(lastSettled.amountUsd)}`,
-        ),
-      }
+      return { x, y, entryBucket: bucket, entryPriceUsd: lastSettled.entryPriceUsd }
     } catch {
       return null
     }
   }
-  const desktopSettledMark = settledMarkFor(
-    chartRef.current,
-    seriesRef.current,
-    chartContainerRef.current?.clientWidth ?? null,
-  )
-  const mobileSettledMark = settledMarkFor(
-    mobileChartRef.current,
-    mobileSeriesRef.current,
-    mobileChartContainerRef.current?.clientWidth ?? null,
-  )
+  const desktopSettledMark = settledMarkFor(chartRef.current, seriesRef.current)
+  const mobileSettledMark = settledMarkFor(mobileChartRef.current, mobileSeriesRef.current)
 
   /** Text for the settled-trade pill: outcome + P&L + trade amount. */
   const settledPillText =
@@ -4512,50 +4521,126 @@ export default function Trade({
             : `TIE ${formatUsd(0)} · ${formatUsd(lastSettled.amountUsd)}`
 
   /**
-   * Left-side trade pill stack (owner, 2026-12-27): every open trade's
-   * amount + remaining-time pill stacks vertically on the chart's LEFT
-   * side, one per trade in placement order (UP green / DOWN red), below
-   * the briefcase/3-dot (phone) or Indicators (desktop) buttons. The
-   * settled WIN/LOSS pill joins the top of the same stack. The right
-   * side carries only the candle-closing countdown chip. Entry price
-   * lines and expiry lines stay on the chart.
+   * Entry-anchored trade pills (owner, 2026-12-27): every open
+   * trade's dollar pill sits on the LEFT side of the candle where
+   * that trade was taken, at its entry price — each trade at its own
+   * entry, overlapping pills nudged apart vertically. The settled
+   * WIN/LOSS pill anchors at its entry the same way. The candle
+   * countdown stays beside the live candle. Pills re-anchor in the
+   * DOM on pan/zoom/resize so they move with their entry candle.
    */
-  const renderTradePillStack = (marks: TradeMark[], isMobile: boolean, showSettled: boolean) => {
-    if (marks.length === 0 && !showSettled) return null
+  const pillAnchorsFor = (marks: TradeMark[], settled: SettledEntryMark | null) => [
+    ...(settled !== null && lastSettled !== null
+      ? [{
+          id: `settled:${lastSettled.id}`,
+          bucket: settled.entryBucket,
+          price: settled.entryPriceUsd,
+          widthPx: estimateTradeLabelWidthPx(settledPillText),
+        }]
+      : []),
+    ...marks.map((mark) => ({
+      id: mark.id,
+      bucket: mark.entryBucket,
+      price: mark.entryPriceUsd,
+      widthPx: estimateTradeLabelWidthPx(mark.pillText),
+    })),
+  ]
+  tradePillAnchorsRef.current = {
+    mobile: pillAnchorsFor(mobileMarks, mobileSettledMark),
+    desktop: pillAnchorsFor(desktopMarks, desktopSettledMark),
+  }
+
+  const renderEntryTradePills = (
+    marks: TradeMark[],
+    settled: SettledEntryMark | null,
+    chart: IChartApi | null,
+    container: HTMLDivElement | null,
+    pillEls: Map<string, HTMLSpanElement>,
+  ) => {
+    if (marks.length === 0 && settled === null) return null
+    let barSpacing = 12
+    try {
+      barSpacing = chart?.timeScale().options().barSpacing || 12
+    } catch {
+      barSpacing = 12
+    }
+    const anchors = []
+    if (settled !== null && lastSettled !== null && settled.x !== null && settled.y !== null) {
+      anchors.push({
+        id: `settled:${lastSettled.id}`,
+        x: settled.x,
+        y: settled.y,
+        pillWidthPx: estimateTradeLabelWidthPx(settledPillText),
+        candleHalfWidthPx: barSpacing * 0.35,
+      })
+    }
+    for (const mark of marks) {
+      if (mark.x === null || mark.y === null) continue
+      anchors.push({
+        id: mark.id,
+        x: mark.x,
+        y: mark.y,
+        pillWidthPx: estimateTradeLabelWidthPx(mark.pillText),
+        candleHalfWidthPx: barSpacing * 0.35,
+      })
+    }
+    const placements = new Map(
+      entryTradePillPlacements(
+        anchors,
+        container?.clientWidth ?? 0,
+        container?.clientHeight ?? 0,
+      ).map((p) => [p.id, p]),
+    )
+    const pillRef = (id: string) => (el: HTMLSpanElement | null) => {
+      if (el) pillEls.set(id, el)
+      else pillEls.delete(id)
+    }
+    const settledPlacement =
+      lastSettled !== null ? placements.get(`settled:${lastSettled.id}`) : undefined
     return (
-      <div
-        className="pointer-events-none absolute z-10 flex flex-col items-start"
-        style={{
-          left: TRADE_PILL_STACK_LEFT_PX,
-          top: isMobile ? TRADE_PILL_STACK_TOP_MOBILE_PX : TRADE_PILL_STACK_TOP_DESKTOP_PX,
-          gap: TRADE_PILL_STACK_GAP_PX,
-        }}
-        aria-label="Open trades"
-      >
-        {showSettled && lastSettled !== null && (
+      <>
+        {settled !== null && lastSettled !== null && settledPlacement && (
           <span
-            className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
+            key={`settled:${lastSettled.id}`}
+            ref={pillRef(`settled:${lastSettled.id}`)}
+            className={`pointer-events-none absolute z-10 flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
               lastSettled.outcome === 'WIN'
                 ? 'bg-up'
                 : lastSettled.outcome === 'LOSS'
                   ? 'bg-down'
                   : 'bg-slate-500'
             }`}
+            style={{
+              left: settledPlacement.left,
+              top: settledPlacement.top,
+              transform: settledPlacement.transform,
+            }}
           >
             {settledPillText}
           </span>
         )}
-        {marks.map((mark) => (
-          <span
-            key={mark.id}
-            className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
-              mark.direction === 'UP' ? 'bg-up' : 'bg-down'
-            }`}
-          >
-            {formatUsd(mark.amountUsd)} · {formatCountdown(mark.countdownMs)}
-          </span>
-        ))}
-      </div>
+        {marks.map((mark) => {
+          const placement = placements.get(mark.id)
+          if (!placement) return null
+          return (
+            <span
+              key={mark.id}
+              ref={pillRef(mark.id)}
+              className={`pointer-events-none absolute z-10 flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold whitespace-nowrap text-white shadow-lg ${
+                mark.direction === 'UP' ? 'bg-up' : 'bg-down'
+              }`}
+              style={{
+                left: placement.left,
+                top: placement.top,
+                transform: placement.transform,
+              }}
+              aria-label={`Open trade ${mark.pillText}`}
+            >
+              {mark.pillText}
+            </span>
+          )
+        })}
+      </>
     )
   }
 
@@ -4812,9 +4897,8 @@ export default function Trade({
               <RotateCcw className="h-3.5 w-3.5" /> Go to live
             </button>
           )}
-          {/* Open-trade expiry lines; amount + time pills stack on
-              the LEFT side (renderTradePillStack), right side keeps
-              only the candle-closing countdown. */}
+          {/* Open-trade expiry lines; dollar pills anchor LEFT of
+              each entry candle at its entry price. */}
           {mobileMarks.map((mark) => (
             <Fragment key={mark.id}>
               {mark.expiryX !== null && mark.expiryX >= 0 && (
@@ -4827,7 +4911,13 @@ export default function Trade({
               )}
             </Fragment>
           ))}
-          {renderTradePillStack(mobileMarks, true, mobileSettledMark !== null)}
+          {renderEntryTradePills(
+            mobileMarks,
+            mobileSettledMark,
+            mobileChartRef.current,
+            mobileChartContainerRef.current,
+            mobileTradePillElsRef.current,
+          )}
           {/* Dashed "Beginning of trade" / "End of trade" labels for the
               earliest open position */}
           {mobileFirstMark !== null && mobileFirstMark.x !== null && mobileFirstMark.x >= 0 && (
@@ -5494,9 +5584,8 @@ export default function Trade({
                     <RotateCcw className="h-3.5 w-3.5" /> Go to live
                   </button>
                 )}
-                {/* Open-trade expiry lines; amount + time pills stack
-                    on the LEFT side (renderTradePillStack), right side
-                    keeps only the candle-closing countdown. */}
+                {/* Open-trade expiry lines; dollar pills anchor LEFT
+                    of each entry candle at its entry price. */}
                 {desktopMarks.map((mark) => (
                   <Fragment key={mark.id}>
                     {mark.expiryX !== null && mark.expiryX >= 0 && (
@@ -5509,7 +5598,13 @@ export default function Trade({
                     )}
                   </Fragment>
                 ))}
-                {renderTradePillStack(desktopMarks, false, desktopSettledMark !== null)}
+                {renderEntryTradePills(
+                  desktopMarks,
+                  desktopSettledMark,
+                  chartRef.current,
+                  chartContainerRef.current,
+                  desktopTradePillElsRef.current,
+                )}
               </div>
               <p className="mt-2 shrink-0 text-xs text-slate-500">
                 Candles: {timeframeLabel} each · Chart: {chartType} · Green = price up, red = price

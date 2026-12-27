@@ -53,22 +53,87 @@ export function tradeLabelPlacement(
 }
 
 /**
- * Left-side trade pill stack (owner, 2026-12-27): open-trade amount +
- * time pills stack vertically on the chart's LEFT side, one per open
- * trade in placement order, like the reference screenshot. The right
- * side carries only the candle-closing countdown. Base tops clear the
- * phone briefcase + 3-dot buttons (8 + 32 + 8 + 32 + 8) and the
- * desktop Indicators button (8 + 32 + 8).
+ * Entry-anchored trade pills (owner, 2026-12-27): each open trade's
+ * amount + time pill sits on the LEFT side of the exact candle where
+ * that trade was taken, vertically centered on its entry price — like
+ * the small reference marker, not in a fixed corner stack. Several
+ * trades taken at (nearly) the same candle/price are nudged apart
+ * vertically, alternating below/above the entry line, so every pill
+ * stays readable while remaining beside its own entry candle.
  */
-export const TRADE_PILL_STACK_LEFT_PX = 8
-export const TRADE_PILL_STACK_TOP_MOBILE_PX = 88
-export const TRADE_PILL_STACK_TOP_DESKTOP_PX = 48
-export const TRADE_PILL_STACK_GAP_PX = 6
 export const TRADE_PILL_HEIGHT_PX = 22
+export const TRADE_PILL_OVERLAP_STEP_PX = TRADE_PILL_HEIGHT_PX + 6
 
-/** Top offset (px) of the nth pill (0-based) in the left stack. */
-export function tradePillStackTopPx(index: number, baseTopPx: number): number {
-  return baseTopPx + Math.max(0, index) * (TRADE_PILL_HEIGHT_PX + TRADE_PILL_STACK_GAP_PX)
+export interface EntryTradePillAnchor {
+  id: string
+  /** X coordinate of the entry candle's center. */
+  x: number
+  /** Y coordinate of the entry price. */
+  y: number
+  pillWidthPx: number
+  candleHalfWidthPx?: number
+}
+
+export interface EntryTradePillPlacement {
+  id: string
+  /** Anchor x: the pill grows leftwards from here (translate -100%). */
+  left: number
+  top: number
+  transform: string
+  side: 'left'
+}
+
+/**
+ * Place every pill left of its entry candle at its entry price.
+ * Anchors are clamped so a pill never leaves the chart (entry candle
+ * panned off either edge parks the pill at the nearest edge, still on
+ * the entry-price line), and overlapping pills are offset vertically
+ * in placement order. Pure geometry, phone + desktop + tablet.
+ */
+export function entryTradePillPlacements(
+  anchors: EntryTradePillAnchor[],
+  containerWidthPx: number,
+  containerHeightPx: number,
+): EntryTradePillPlacement[] {
+  const placed: Array<{ leftEdge: number; rightEdge: number; top: number }> = []
+  const clampTop = (top: number) =>
+    containerHeightPx > 0
+      ? Math.max(TRADE_PILL_HEIGHT_PX / 2 + 2, Math.min(top, containerHeightPx - TRADE_PILL_HEIGHT_PX / 2 - 2))
+      : top
+  return anchors.map((anchor) => {
+    const half = Math.max(2, anchor.candleHalfWidthPx ?? 4)
+    const minAnchor = anchor.pillWidthPx + 2
+    const maxAnchor =
+      containerWidthPx > 0 ? Math.max(minAnchor, containerWidthPx - 2) : Number.POSITIVE_INFINITY
+    const left = Math.max(minAnchor, Math.min(anchor.x - half - TRADE_LABEL_GAP_PX, maxAnchor))
+    const baseTop = clampTop(anchor.y)
+    const overlaps = (top: number) =>
+      placed.some(
+        (p) =>
+          left - anchor.pillWidthPx < p.rightEdge &&
+          left > p.leftEdge &&
+          Math.abs(top - p.top) < TRADE_PILL_OVERLAP_STEP_PX,
+      )
+    let top = baseTop
+    if (overlaps(top)) {
+      // Try below, then above, then further out — first free slot wins.
+      for (let step = 1; step <= Math.max(anchors.length, 1) + 1; step++) {
+        const below = clampTop(baseTop + step * TRADE_PILL_OVERLAP_STEP_PX)
+        if (!overlaps(below)) {
+          top = below
+          break
+        }
+        const above = clampTop(baseTop - step * TRADE_PILL_OVERLAP_STEP_PX)
+        if (!overlaps(above)) {
+          top = above
+          break
+        }
+        top = below
+      }
+    }
+    placed.push({ leftEdge: left - anchor.pillWidthPx, rightEdge: left, top })
+    return { id: anchor.id, left, top, transform: 'translate(-100%, -50%)', side: 'left' as const }
+  })
 }
 
 /** Rough pill width from its text (11px mono ≈ 6.6px/char + padding). */
