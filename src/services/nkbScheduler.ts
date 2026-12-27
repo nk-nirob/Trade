@@ -419,52 +419,69 @@ async function fireAutoRampEvents(input: {
           input.markerLosingDirection,
           input.markerTargetLevel ?? null,
         )
-  await runTransaction(db, async (tx) => {
-    for (const id of [...segmentIds, ...(markerId ? [markerId] : []), ...(majorityMarkerId ? [majorityMarkerId] : [])]) {
-      const snap = await tx.get(doc(db, marketEventsCollection(input.marketId), id))
-      if (snap.exists()) return // another admin client already wrote it
-    }
-    const base = {
-      executeAtMs: now,
-      source: 'auto',
-      actorUid: clientUid() || 'free-auto',
-      status: 'executed',
-      createdAtMs: now,
-      executedAtMs: now,
-      marketId: input.marketId,
-      marketSymbol: input.market.symbol,
-      upTotalUsd: input.upUsd,
-      downTotalUsd: input.downUsd,
-      thresholdUsd: input.thresholdUsd,
-      candleCloseMs: input.candleCloseMs,
-    }
-    segmentIds.forEach((id, i) => {
-      tx.set(doc(db, marketEventsCollection(input.marketId), id), {
-        ...base,
-        direction: input.direction,
-        magnitudePct: input.magnitudesPct[i],
+  const base = {
+    executeAtMs: now,
+    source: 'auto',
+    actorUid: clientUid() || 'free-auto',
+    status: 'executed',
+    createdAtMs: now,
+    executedAtMs: now,
+    marketId: input.marketId,
+    marketSymbol: input.market.symbol,
+    upTotalUsd: input.upUsd,
+    downTotalUsd: input.downUsd,
+    thresholdUsd: input.thresholdUsd,
+    candleCloseMs: input.candleCloseMs,
+  }
+  // Markers FIRST, in their own transaction: the majority marker
+  // carries the exact height-close pin, so it alone forms the
+  // minority height candle on every device. Writing marker+ramp
+  // in ONE transaction meant a denied/oversized ramp segment
+  // killed the marker too and no height candle formed (owner,
+  // 2026-12-27 late). Ramp segments are best-effort after it.
+  const markerDocs: Array<{ id: string; direction: Direction }> = []
+  if (markerId) {
+    markerDocs.push({
+      id: markerId,
+      direction: input.markerRefundDirection ?? input.direction,
+    })
+  }
+  if (majorityMarkerId) {
+    markerDocs.push({
+      id: majorityMarkerId,
+      direction: input.markerLosingDirection ?? input.direction,
+    })
+  }
+  if (markerDocs.length > 0) {
+    await runTransaction(db, async (tx) => {
+      for (const { id } of markerDocs) {
+        const snap = await tx.get(doc(db, marketEventsCollection(input.marketId), id))
+        if (snap.exists()) return // another client already wrote it
+      }
+      for (const { id, direction } of markerDocs) {
+        tx.set(doc(db, marketEventsCollection(input.marketId), id), {
+          ...base,
+          direction,
+          magnitudePct: 0.01,
+        })
+      }
+    })
+  }
+  if (segmentIds.length > 0) {
+    await runTransaction(db, async (tx) => {
+      for (const id of segmentIds) {
+        const snap = await tx.get(doc(db, marketEventsCollection(input.marketId), id))
+        if (snap.exists()) return // another client already wrote it
+      }
+      segmentIds.forEach((id, i) => {
+        tx.set(doc(db, marketEventsCollection(input.marketId), id), {
+          ...base,
+          direction: input.direction,
+          magnitudePct: input.magnitudesPct[i],
+        })
       })
     })
-    if (markerId) {
-      tx.set(doc(db, marketEventsCollection(input.marketId), markerId), {
-        ...base,
-        // Marker only: direction names the refund side, magnitude is
-        // the minimum marker and the price engine never applies it.
-        direction: input.markerRefundDirection ?? input.direction,
-        magnitudePct: 0.01,
-      })
-    }
-    if (majorityMarkerId) {
-      tx.set(doc(db, marketEventsCollection(input.marketId), majorityMarkerId), {
-        ...base,
-        // Marker only: direction names the losing (majority) side;
-        // settlement guarantees majority LOSS / minority WIN even
-        // when the 0.10% cap stops the ramp short of the entries.
-        direction: input.markerLosingDirection ?? input.direction,
-        magnitudePct: 0.01,
-      })
-    }
-  })
+  }
 }
 
 /**
@@ -546,16 +563,24 @@ function sweepAutoMode(): void {
     )
     lockedLocalPins.set(marketId, stabilizedPins)
     setLocalAutoEvents(marketId, stabilizedPins)
-    // Visible minority height candle: derived ONLY from the shared
-    // contributions snapshot (never own/admin-only totals), so
-    // phone/desktop/tablet derive the identical pin and the
-    // candle colour matches the majority-loss settlement even
-    // when the shared marker write has not landed yet.
+    // Visible minority height candle: derived from the shared
+    // contributions snapshot so phone/desktop/tablet derive the
+    // identical pin. Own open LIVE trades + admin liveTrades are
+    // merged in as a fallback for the seconds before a
+    // contribution lands (or while its write is denied): without
+    // them the trader's own chart showed a small candle and no
+    // height candle at all (owner, 2026-12-27 late). Deduped by
+    // trade id, so a landed contribution never double-counts;
+    // other devices converge on the same pin via the shared
+    // contribution / marker.
     setDerivedAutoEvents(
       marketId,
       setting.enabled
         ? localAutoPinEvents({
-            trades: autoContributionsCache,
+            trades: mergeAutoTrades(
+              mergeAutoTrades(autoContributionsCache, liveTradesCache),
+              getOwnAutoTrades(),
+            ),
             events,
             market,
             marketId,

@@ -73,7 +73,12 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
   } catch {
     liveLanded = false
   }
-  return liveLanded || (await contribution)
+  // BOTH must land before the caller stops retrying: liveTrades
+  // success used to mask a denied autoTradeTotals contribution,
+  // so the shared totals every device derives the height-candle
+  // pin from never arrived and no height candle formed (owner,
+  // 2026-12-27 late). Both writes are idempotent, retry is safe.
+  return liveLanded && (await contribution)
 }
 
 /** Remove one live trade doc (on settle). Best-effort, never throws. */

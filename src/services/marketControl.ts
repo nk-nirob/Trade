@@ -3886,8 +3886,20 @@ export interface AutoRampMove {
  * entry). Firestore rules only require magnitudePct > 0.
  */
 export function exactAutoMagnitudes(factor: number): number[] {
-  const magnitudePct = Math.abs(factor - 1) * 100
-  return magnitudePct > 0 ? [magnitudePct] : []
+  if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return []
+  // Free-Auto rules cap EACH event at the 0.10% height limit. A
+  // reversal correction can need up to 0.20% (one height limit to
+  // the opposite), and writing it as one 0.20% segment made the
+  // whole marker+ramp transaction permission-denied for non-admin
+  // clients — the height candle never formed (owner, 2026-12-27
+  // late: $1 DOWN pills, small candle). Split into <=0.10% chunks
+  // compounding exactly to the factor.
+  const chunks = Math.max(
+    1,
+    Math.ceil(Math.abs(factor - 1) / (CANDLE_HEIGHT_LIMIT_PCT / 100)),
+  )
+  const chunkFactor = Math.pow(factor, 1 / chunks)
+  return Array.from({ length: chunks }, () => Math.abs(chunkFactor - 1) * 100)
 }
 
 /**

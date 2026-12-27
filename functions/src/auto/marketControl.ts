@@ -2537,7 +2537,14 @@ export function buildAdjustedChartCandles(
   candles.push(
     adjustedLiveCandle(symbol, basePrice, events, lastBucketStartSec, bucketSeconds, nowMs),
   )
-  return enforceCandleContinuity(candles)
+  const previousClose = adjustedClosedCandle(
+    symbol,
+    basePrice,
+    events,
+    lastBucketStartSec - count * bucketSeconds,
+    bucketSeconds,
+  ).close
+  return enforceCandleContinuity(candles, previousClose)
 }
 
 /* ------------------------------------------------------------------ */
@@ -2552,9 +2559,14 @@ export function buildAdjustedChartCandles(
 /* ------------------------------------------------------------------ */
 
 export const MARKET_EVENTS_CACHE_MAX = 3000
+/** Cached shared state older than this is never seeded (stale-cache
+ * divergence: one device rendering yesterday's events/settings
+ * while another renders the live snapshot). */
+export const SHARED_CACHE_TTL_MS = 120_000
 
 export function serializeMarketEventsCache(
   events: readonly MarketEvent[],
+  savedAtMs = 0,
 ): string {
   const kept = events.slice(-MARKET_EVENTS_CACHE_MAX).map((e) => ({
     id: e.id,
@@ -2573,19 +2585,33 @@ export function serializeMarketEventsCache(
     ...(e.downTotalUsd !== undefined ? { downTotalUsd: e.downTotalUsd } : {}),
     ...(e.thresholdUsd !== undefined ? { thresholdUsd: e.thresholdUsd } : {}),
   }))
-  return JSON.stringify(kept)
+  return JSON.stringify({ savedAtMs, events: kept })
 }
 
 export function parseMarketEventsCache(
   raw: string | null,
   marketId: string,
+  nowMs?: number,
 ): MarketEvent[] {
   if (!raw) return []
   let parsed: unknown
   try { parsed = JSON.parse(raw) } catch { return [] }
-  if (!Array.isArray(parsed)) return []
+  // Legacy bare-array caches carry no timestamp: never seed them.
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+  const envelope = parsed as { savedAtMs?: unknown; events?: unknown }
+  if (!Array.isArray(envelope.events)) return []
+  if (nowMs !== undefined) {
+    const savedAtMs = envelope.savedAtMs
+    if (
+      !Number.isFinite(savedAtMs) ||
+      (savedAtMs as number) > nowMs ||
+      nowMs - (savedAtMs as number) > SHARED_CACHE_TTL_MS
+    ) {
+      return []
+    }
+  }
   const out: MarketEvent[] = []
-  for (const item of parsed.slice(-MARKET_EVENTS_CACHE_MAX)) {
+  for (const item of envelope.events.slice(-MARKET_EVENTS_CACHE_MAX)) {
     if (!item || typeof item !== 'object') continue
     const d = item as Record<string, unknown>
     if (typeof d.id !== 'string' || d.id === '') continue
@@ -3862,8 +3888,20 @@ export interface AutoRampMove {
  * entry). Firestore rules only require magnitudePct > 0.
  */
 export function exactAutoMagnitudes(factor: number): number[] {
-  const magnitudePct = Math.abs(factor - 1) * 100
-  return magnitudePct > 0 ? [magnitudePct] : []
+  if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return []
+  // Free-Auto rules cap EACH event at the 0.10% height limit. A
+  // reversal correction can need up to 0.20% (one height limit to
+  // the opposite), and writing it as one 0.20% segment made the
+  // whole marker+ramp transaction permission-denied for non-admin
+  // clients — the height candle never formed (owner, 2026-12-27
+  // late: $1 DOWN pills, small candle). Split into <=0.10% chunks
+  // compounding exactly to the factor.
+  const chunks = Math.max(
+    1,
+    Math.ceil(Math.abs(factor - 1) / (CANDLE_HEIGHT_LIMIT_PCT / 100)),
+  )
+  const chunkFactor = Math.pow(factor, 1 / chunks)
+  return Array.from({ length: chunks }, () => Math.abs(chunkFactor - 1) * 100)
 }
 
 /**
@@ -4188,6 +4226,14 @@ export function localAutoPinEvents(input: {
   marketId: string
   setting: AutoModeSetting
   nowMs: number
+  /** 'local-auto' = settlement-only own-totals pin (default);
+   * 'shared-auto' = derived ONLY from shared contributions, so
+   * every device derives the identical visible pin. */
+  actorUid?: string
+  /** How long after the close the pin stays (derived visual pin
+   * keeps the closed candle minority-colour until the shared
+   * marker lands; default settlement grace 10s). */
+  retentionMs?: number
 }): MarketEvent[] {
   if (!input.setting.enabled) return []
   const out: MarketEvent[] = []
@@ -4197,15 +4243,17 @@ export function localAutoPinEvents(input: {
     // Local-time only: duration trades never pin a height candle.
     if (!isLocalTimeTrade(trade)) continue
     const decisionCloseMs = autoDecisionCloseMs(trade)
-    // Keep the pin through settlement grace after the close.
-    if (decisionCloseMs < input.nowMs - 10_000) continue
+    // Keep the pin through settlement grace after the close
+    // (derived visual pin: far longer, see retentionMs).
+    if (decisionCloseMs < input.nowMs - (input.retentionMs ?? 10_000)) continue
     if (decisionCloseMs > input.nowMs + AUTO_RAMP_WINDOW_MS) continue
     closes.add(decisionCloseMs)
   }
   for (const candleCloseMs of closes) {
     const timeframeSeconds = largestTimeframeClosingAt(candleCloseMs)
     if (!isAutoSweepWindow(input.nowMs, candleCloseMs, timeframeSeconds) &&
-        input.nowMs < candleCloseMs + 10_000 && input.nowMs >= candleCloseMs) {
+        input.nowMs < candleCloseMs + (input.retentionMs ?? 10_000) &&
+        input.nowMs >= candleCloseMs) {
       // post-close settlement window: keep pin below
     } else if (!isAutoSweepWindow(input.nowMs, candleCloseMs, timeframeSeconds)) {
       continue
@@ -4219,7 +4267,9 @@ export function localAutoPinEvents(input: {
     // Regenerating every sweep + stabilizeLocalAutoPins keeps the
     // decision lock against flicker while genuine totals changes
     // (majority -> equal, equal -> majority) replace the pin.
-    const sharedEvents = input.events.filter((e) => e.actorUid !== 'local-auto')
+    const sharedEvents = input.events.filter(
+      (e) => e.actorUid !== 'local-auto' && e.actorUid !== 'shared-auto',
+    )
     if (
       majorityLosingDirectionForClose(sharedEvents, candleCloseMs) !== null ||
       equalRefundDirectionForClose(sharedEvents, candleCloseMs) !== null
@@ -4246,7 +4296,7 @@ export function localAutoPinEvents(input: {
       magnitudePct: 0.01,
       executeAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),
       source: 'auto' as const,
-      actorUid: 'local-auto',
+      actorUid: input.actorUid ?? 'local-auto',
       status: 'executed' as const,
       createdAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),
       executedAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),

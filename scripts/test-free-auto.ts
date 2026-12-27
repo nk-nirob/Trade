@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, exactAutoMagnitudes, type LiveTradeDoc } from '../src/services/marketControl.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
 const close = 1767000060000
@@ -304,9 +304,51 @@ console.log('majority settlement fallback tests pass')
   }).length, 1)
   const schedSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
   assert.ok(schedSrc.includes('setDerivedAutoEvents('), 'derived pin published to chart')
-  assert.ok(schedSrc.includes('trades: autoContributionsCache'), 'derived from shared contributions only')
+  assert.ok(schedSrc.includes('mergeAutoTrades(autoContributionsCache, liveTradesCache)'), 'derived from shared contributions + own/admin fallback')
+  assert.ok(schedSrc.includes('Markers FIRST'), 'marker transaction separate from ramp')
   assert.ok(schedSrc.includes("e.actorUid !== 'shared-auto'"), 'derived pin never suppresses shared marker write')
   const eventsSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
   assert.ok(eventsSrc.includes('derivedAutoEvents'), 'chart channel carries derived pin')
 }
 console.log('derived shared visual pin tests pass')
+
+// One-sided $0.40 vs $0 (owner, 2026-12-27 late): Admin totals show
+// $0.40 one side / $0 other, that side loses, opposite-direction
+// HEIGHT candle closes. Both directions.
+{
+  const setting = autoModeSettingFor(EMPTY_MARKET_SETTINGS, 'usd-bdt')
+  for (const side of ['DOWN', 'UP'] as const) {
+    const one = [{ ...mk('one', side, 0.4, 122.5), localTimeTrade: true }]
+    const totals = openLiveTotalsForMarket(one, 'usd-bdt', close, close - 3000)
+    assert.equal(side === 'DOWN' ? totals.downUsd : totals.upUsd, 0.4)
+    assert.equal(side === 'DOWN' ? totals.upUsd : totals.downUsd, 0)
+    const pin = localAutoPinEvents({
+      trades: one, events: [], market, marketId: 'usd-bdt', setting,
+      nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000,
+    })
+    assert.equal(pin.length, 1, `one-sided ${side} pin forms`)
+    assert.equal(majorityLosingDirectionForClose(pin, close), side)
+    const candle = adjustedClosedCandle('USD/BDT', 122.5, pin, (close - 60000) / 1000, 60)
+    const body = Math.abs(candle.close - candle.open)
+    assert.ok(body >= candle.open * 0.001 - 1e-9, `one-sided ${side} height body ${body}`)
+    assert.ok(side === 'DOWN' ? candle.close > candle.open : candle.close < candle.open,
+      'height candle opposite the $0.40 side')
+    const fb = autoSettlementDirectiveFallback({
+      trades: one, events: [], marketId: 'usd-bdt', expiryMs: close,
+      createdAtMs: close - 30000, localTimeTrade: true,
+    })
+    assert.deepEqual(fb, { kind: 'majority', losingDirection: side })
+  }
+  // Ramp magnitudes never exceed the free-Auto per-event cap.
+  for (const factor of [1.002, 0.998, 1.0015, 0.9985]) {
+    const mags = exactAutoMagnitudes(factor)
+    assert.ok(mags.length >= 1 && mags.every((m) => m <= 0.100001), `magnitudes ${mags}`)
+    const product = mags.reduce(
+      (acc, m) => acc * (factor > 1 ? 1 + m / 100 : 1 - m / 100), 1)
+    assert.ok(Math.abs(product - factor) < 1e-12, `product ${product} vs ${factor}`)
+  }
+  const liveSrc = readFileSync('src/services/liveTrades.ts', 'utf8')
+  assert.ok(liveSrc.includes('liveLanded && (await contribution)'),
+    'contribution failure keeps retrying, never masked')
+}
+console.log('one-sided $0.40 height candle tests pass')
