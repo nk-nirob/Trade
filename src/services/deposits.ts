@@ -513,10 +513,37 @@ export async function createDepositRequest(
   totalUsd: number
 }> {
   if (!user.uid) throw new Error('Sign in to make a deposit.')
-  const { db: profileDb } = getFirebase()
+  const { auth, db: profileDb } = getFirebase()
+  // The form's email/displayName come from the profile, which can be
+  // missing/incomplete for accounts created during the old sign-up
+  // bug — an empty email fails the rules' exact-shape check and the
+  // deposit died with raw "Missing or insufficient permissions" for
+  // everyone in that state (2026-12-27). Fall back to the Auth user.
+  const authUser = auth.currentUser?.uid === user.uid ? auth.currentUser : null
+  const email = (user.email.trim() || authUser?.email?.trim() || '').slice(0, 254)
+  if (email.length < 3) {
+    throw new Error('Your account email could not be verified. Sign out, sign in again, then deposit.')
+  }
+  const displayName = (user.displayName.trim() || authUser?.displayName?.trim() || 'Trader').slice(0, 80)
   const profileSnap = await getDoc(doc(profileDb, 'users', user.uid))
   if (profileSnap.exists() && profileSnap.data().banned === true) {
     throw new Error('Your account is banned. Deposit is disabled. Contact support.')
+  }
+  if (!profileSnap.exists()) {
+    // Profile-less account: create the registered profile now so the
+    // rules' ban check (get users/{uid}) and admin credit on accept
+    // have a doc. Best-effort — new rules also allow deposit without.
+    try {
+      await setDoc(doc(profileDb, 'users', user.uid), {
+        uid: user.uid,
+        displayName,
+        email,
+        createdAt: serverTimestamp(),
+        demoBalanceUsd: 10000,
+        realBalanceUsd: 0,
+        role: 'user',
+      })
+    } catch { /* deposit retry/friendly error below handles denial */ }
   }
   const settings = await fetchPaymentSettings()
   if (!settings.depositsEnabled) {
@@ -563,8 +590,8 @@ export async function createDepositRequest(
   const { db } = getFirebase()
   const base = {
     uid: user.uid,
-    displayName: (user.displayName.trim() || 'Trader').slice(0, 80),
-    email: user.email.trim().slice(0, 254),
+    displayName,
+    email,
     methodId: method.id,
     methodName: method.name,
     currency: method.currency,
@@ -582,7 +609,33 @@ export async function createDepositRequest(
           senderNumber: validated.senderNumber,
           trxId: validated.trxId,
         }
-  const ref = await addDoc(collection(db, 'depositRequests'), payload)
+  const isPermissionDenied = (err: unknown) => {
+    const code = (err as { code?: string } | null)?.code ?? ''
+    return code === 'permission-denied' || code === 'firestore/permission-denied'
+  }
+  let ref
+  try {
+    ref = await addDoc(collection(db, 'depositRequests'), payload)
+  } catch (err) {
+    if (!isPermissionDenied(err)) throw err
+    if (Object.keys(promoFields).length === 0) {
+      throw new Error('Deposit could not be submitted right now. Sign out, sign in again and try once more. If it still fails, contact support with your TrxID.')
+    }
+    // Published rules may predate promo fields (exact-shape check
+    // denies promoCodeHash...). Retry the legacy payload so the
+    // deposit itself goes through; bonus applies once the latest
+    // rules are published.
+    const legacyPayload = { ...payload } as Record<string, unknown>
+    for (const key of Object.keys(promoFields)) delete legacyPayload[key]
+    try {
+      ref = await addDoc(collection(db, 'depositRequests'), legacyPayload)
+    } catch (retryErr) {
+      if (!isPermissionDenied(retryErr)) throw retryErr
+      throw new Error('Deposit could not be submitted right now. Sign out, sign in again and try once more. If it still fails, contact support with your TrxID.')
+    }
+    promoStatus = 'invalid'
+    promoBonusUsd = 0
+  }
   return {
     id: ref.id,
     amountUsd: validated.amountUsd,

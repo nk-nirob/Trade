@@ -122,9 +122,12 @@ service cloud.firestore {
     // requests or publish live trades; the user panel also blocks
     // trading/deposit/withdraw with a clear banned message.
     function isNotBanned() {
+      // Missing profile (old sign-up bug) is NOT banned — get() on a
+      // missing doc errors and denied every deposit for those users.
       return isSignedIn()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-            .get('banned', false) != true;
+        && (!exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+              .get('banned', false) != true);
     }
 
     // ---- Profiles -------------------------------------------------
@@ -542,7 +545,8 @@ service cloud.firestore {
 
     function validDepositCreate() {
       let d = request.resource.data;
-      let s = get(/databases/$(database)/documents/settings/payments).data;
+      let s = exists(/databases/$(database)/documents/settings/payments)
+        ? get(/databases/$(database)/documents/settings/payments).data : {};
       return isSignedIn()
         && isNotBanned()
         && request.auth.token.firebase.sign_in_provider != 'anonymous'
@@ -560,14 +564,12 @@ service cloud.firestore {
         && d.methodName.size() <= 60
         && (d.currency == 'BDT' || d.currency == 'USD')
         && (!s.keys().hasAny(['depositsEnabled']) || s.depositsEnabled == true)
-        && s.usdToBdtRate is number
-        && s.usdToBdtRate > 0
-        && s.minDepositUsd is number
-        && s.maxDepositUsd is number
+        && s.get('usdToBdtRate', 122) is number
+        && s.get('usdToBdtRate', 122) > 0
         && d.amountUsd is number
         && d.amountUsd > 0
-        && d.amountUsd >= s.minDepositUsd
-        && d.amountUsd <= s.maxDepositUsd
+        && d.amountUsd >= s.get('minDepositUsd', 1)
+        && d.amountUsd <= s.get('maxDepositUsd', 10000)
         && d.amountUsd <= 1000000
         && d.status == 'pending'
         && d.createdAt == request.time
@@ -582,7 +584,7 @@ service cloud.firestore {
             && d.amountBdt is number
             && d.amountBdt > 0
             && d.amountBdt <= 1000000000
-            && math.abs(d.amountUsd - d.amountBdt / s.usdToBdtRate) <= 0.011
+            && math.abs(d.amountUsd - d.amountBdt / s.get('usdToBdtRate', 122)) <= 0.011
             && d.senderNumber is string
             && d.senderNumber.matches('^[+0-9][0-9 -]{5,31}$')
             && d.trxId is string
