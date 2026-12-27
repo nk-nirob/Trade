@@ -46,6 +46,8 @@ import {
   capAdminMagnitudes,
   clampAdminGapPct,
   mergeLocalAutoPins,
+  parseAutoEqualEventId,
+  parseAutoMajorityEventId,
   parseMarketEventsCache,
   serializeMarketEventsCache,
 } from './marketControl'
@@ -127,6 +129,11 @@ interface MarketEventChannel {
    * shared Firestore events; the local pin still guarantees the
    * majority-loss / equal-refund settlement outcome here. */
   localAutoEvents: MarketEvent[]
+  /** Derived Auto pins from SHARED contributions only: identical
+   * deterministic pin on every device, published to chart
+   * listeners so the minority height candle forms in the last
+   * 19s even before/without the shared marker write landing. */
+  derivedAutoEvents: MarketEvent[]
   listeners: Set<(events: MarketEvent[]) => void>
   unsub: (() => void) | null
   /** True once a Firestore snapshot has landed for this channel. */
@@ -172,7 +179,7 @@ function loadCachedEvents(marketId: string): MarketEvent[] {
       window.localStorage.getItem(eventsCacheKey(marketId)),
       marketId,
       serverNowMs(),
-    ).filter((e) => e.actorUid !== 'local-auto')
+    ).filter((e) => e.actorUid !== 'local-auto' && e.actorUid !== 'shared-auto')
   } catch {
     return []
   }
@@ -217,6 +224,7 @@ function channelFor(marketId: string): MarketEventChannel {
       snapshotEvents: cached,
       optimisticEvents: new Map(),
       localAutoEvents: [],
+      derivedAutoEvents: [],
       listeners: new Set(),
       unsub: null,
       loaded: false,
@@ -229,16 +237,29 @@ function channelFor(marketId: string): MarketEventChannel {
 }
 
 function publishChannelEvents(channel: MarketEventChannel): void {
-  // SHARED EVENTS ONLY (2026-12-27, candle mismatch again): neither
-  // this client's optimistic Admin taps nor its local Auto pins are
-  // merged here. An optimistic tap used to move THIS device's
-  // candle before the Firestore snapshot reached every other
-  // device, so admin desktop and user phone showed different
-  // candles. Chart listeners see exactly the shared snapshot set;
-  // tap sizing reads optimistic taps via
-  // getMarketEventsForAdminTap, settlement reads local pins via
-  // getMarketEventsForSettlement.
-  const merged = [...channel.snapshotEvents]
+  // SHARED EVENTS + SHARED-DERIVED AUTO PIN (2026-12-27): neither
+  // this client's optimistic Admin taps nor its own-totals local
+  // Auto pins are merged here — those made candles differ per
+  // device. The derived pin is computed ONLY from the shared
+  // anonymous contributions snapshot, so every device derives the
+  // identical minority height-candle pin in the last 19s even when
+  // the shared marker write is denied/slow (settlement loss with
+  // majority-colour candle was the owner's report). A landed
+  // shared marker for the same close supersedes the derived pin.
+  const sharedMarkerCloses = new Set<number>()
+  for (const event of channel.snapshotEvents) {
+    const marker =
+      parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
+    if (marker !== null) sharedMarkerCloses.add(marker.candleCloseMs)
+  }
+  const merged = [
+    ...channel.snapshotEvents,
+    ...channel.derivedAutoEvents.filter((event) => {
+      const marker =
+        parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
+      return marker === null || !sharedMarkerCloses.has(marker.candleCloseMs)
+    }),
+  ]
   merged.sort(
     (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
   )
@@ -276,6 +297,18 @@ export function setLocalAutoEvents(marketId: string, events: MarketEvent[]): voi
   )
 }
 
+/**
+ * Set the shared-derived Auto pins (from shared contributions
+ * only) and publish to chart listeners: the visible candle
+ * becomes the minority height candle in the last 19s, matching
+ * the majority-loss settlement, identically on every device.
+ */
+export function setDerivedAutoEvents(marketId: string, events: MarketEvent[]): void {
+  const channel = channelFor(marketId)
+  channel.derivedAutoEvents = events
+  publishChannelEvents(channel)
+}
+
 /** Latest known SHARED events for one market (empty until first snapshot). */
 export function getLatestMarketEvents(marketId: string): MarketEvent[] {
   return channels.get(marketId)?.events ?? []
@@ -291,7 +324,7 @@ export function getLatestMarketEvents(marketId: string): MarketEvent[] {
 export function getMarketEventsForAdminTap(marketId: string): MarketEvent[] {
   const channel = channels.get(marketId)
   if (!channel) return []
-  const merged = [...channel.snapshotEvents]
+  const merged = [...channel.events]
   const seen = new Set(merged.map((event) => event.id))
   for (const event of channel.optimisticEvents.values()) {
     if (!seen.has(event.id)) merged.push(event)

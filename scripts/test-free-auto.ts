@@ -274,3 +274,39 @@ console.log('equal refund/loss guarantee tests pass')
   assert.ok(!sweep.includes('isAdminClient'), 'Auto sweep must not be admin-gated')
 }
 console.log('majority settlement fallback tests pass')
+
+// Derived shared visual pin (owner: majority-colour candle but
+// settlement loss): from shared contributions only, every device
+// derives the identical minority height candle in the last 19s.
+{
+  const setting = autoModeSettingFor(EMPTY_MARKET_SETTINGS, 'usd-bdt')
+  const derivedA = localAutoPinEvents({
+    trades: shot, events: [], market, marketId: 'usd-bdt', setting,
+    nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000,
+  })
+  const derivedB = localAutoPinEvents({
+    trades: [...shot].reverse(), events: [], market, marketId: 'usd-bdt', setting,
+    nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000,
+  })
+  assert.deepEqual(derivedA, derivedB, 'two clients derive identical pin')
+  assert.equal(derivedA[0].actorUid, 'shared-auto')
+  const candle = adjustedClosedCandle('USD/BDT', 122.5, derivedA, (close - 60000) / 1000, 60)
+  assert.ok(candle.close < candle.open, 'majority UP => candle closes DOWN (minority colour)')
+  assert.ok(
+    candle.open - candle.close >= candle.open * 0.001 - 1e-9,
+    'height-limit candle body',
+  )
+  // Retained after close so the closed candle does not flip back
+  // to majority colour before the shared marker lands.
+  assert.equal(localAutoPinEvents({
+    trades: shot, events: [], market, marketId: 'usd-bdt', setting,
+    nowMs: close + 120_000, actorUid: 'shared-auto', retentionMs: 600_000,
+  }).length, 1)
+  const schedSrc = readFileSync('src/services/nkbScheduler.ts', 'utf8')
+  assert.ok(schedSrc.includes('setDerivedAutoEvents('), 'derived pin published to chart')
+  assert.ok(schedSrc.includes('trades: autoContributionsCache'), 'derived from shared contributions only')
+  assert.ok(schedSrc.includes("e.actorUid !== 'shared-auto'"), 'derived pin never suppresses shared marker write')
+  const eventsSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
+  assert.ok(eventsSrc.includes('derivedAutoEvents'), 'chart channel carries derived pin')
+}
+console.log('derived shared visual pin tests pass')

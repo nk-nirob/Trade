@@ -122,6 +122,7 @@ import {
 } from './marketControl'
 import {
   marketEventsCollection,
+  setDerivedAutoEvents,
   setLocalAutoEvents,
   parseMarketEvent,
   subscribeMarketEvents,
@@ -288,7 +289,13 @@ function syncMarketListeners(markets: OtcPair[]): void {
       allEventUnsubs.set(
         marketId,
         subscribeMarketEvents(marketId, (events) => {
-          allEventsByMarket.set(marketId, events)
+          // Decision/write logic reads SHARED events only: the
+          // derived visual pin must never suppress the shared
+          // marker write that makes the pin permanent.
+          allEventsByMarket.set(
+            marketId,
+            events.filter((e) => e.actorUid !== 'shared-auto'),
+          )
         }),
       )
     }
@@ -539,6 +546,26 @@ function sweepAutoMode(): void {
     )
     lockedLocalPins.set(marketId, stabilizedPins)
     setLocalAutoEvents(marketId, stabilizedPins)
+    // Visible minority height candle: derived ONLY from the shared
+    // contributions snapshot (never own/admin-only totals), so
+    // phone/desktop/tablet derive the identical pin and the
+    // candle colour matches the majority-loss settlement even
+    // when the shared marker write has not landed yet.
+    setDerivedAutoEvents(
+      marketId,
+      setting.enabled
+        ? localAutoPinEvents({
+            trades: autoContributionsCache,
+            events,
+            market,
+            marketId,
+            setting,
+            nowMs: now,
+            actorUid: 'shared-auto',
+            retentionMs: 600_000,
+          })
+        : [],
+    )
     if (!setting.enabled) continue
 
     for (const candleCloseMs of closes) {

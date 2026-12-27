@@ -4212,6 +4212,14 @@ export function localAutoPinEvents(input: {
   marketId: string
   setting: AutoModeSetting
   nowMs: number
+  /** 'local-auto' = settlement-only own-totals pin (default);
+   * 'shared-auto' = derived ONLY from shared contributions, so
+   * every device derives the identical visible pin. */
+  actorUid?: string
+  /** How long after the close the pin stays (derived visual pin
+   * keeps the closed candle minority-colour until the shared
+   * marker lands; default settlement grace 10s). */
+  retentionMs?: number
 }): MarketEvent[] {
   if (!input.setting.enabled) return []
   const out: MarketEvent[] = []
@@ -4221,15 +4229,17 @@ export function localAutoPinEvents(input: {
     // Local-time only: duration trades never pin a height candle.
     if (!isLocalTimeTrade(trade)) continue
     const decisionCloseMs = autoDecisionCloseMs(trade)
-    // Keep the pin through settlement grace after the close.
-    if (decisionCloseMs < input.nowMs - 10_000) continue
+    // Keep the pin through settlement grace after the close
+    // (derived visual pin: far longer, see retentionMs).
+    if (decisionCloseMs < input.nowMs - (input.retentionMs ?? 10_000)) continue
     if (decisionCloseMs > input.nowMs + AUTO_RAMP_WINDOW_MS) continue
     closes.add(decisionCloseMs)
   }
   for (const candleCloseMs of closes) {
     const timeframeSeconds = largestTimeframeClosingAt(candleCloseMs)
     if (!isAutoSweepWindow(input.nowMs, candleCloseMs, timeframeSeconds) &&
-        input.nowMs < candleCloseMs + 10_000 && input.nowMs >= candleCloseMs) {
+        input.nowMs < candleCloseMs + (input.retentionMs ?? 10_000) &&
+        input.nowMs >= candleCloseMs) {
       // post-close settlement window: keep pin below
     } else if (!isAutoSweepWindow(input.nowMs, candleCloseMs, timeframeSeconds)) {
       continue
@@ -4243,7 +4253,9 @@ export function localAutoPinEvents(input: {
     // Regenerating every sweep + stabilizeLocalAutoPins keeps the
     // decision lock against flicker while genuine totals changes
     // (majority -> equal, equal -> majority) replace the pin.
-    const sharedEvents = input.events.filter((e) => e.actorUid !== 'local-auto')
+    const sharedEvents = input.events.filter(
+      (e) => e.actorUid !== 'local-auto' && e.actorUid !== 'shared-auto',
+    )
     if (
       majorityLosingDirectionForClose(sharedEvents, candleCloseMs) !== null ||
       equalRefundDirectionForClose(sharedEvents, candleCloseMs) !== null
@@ -4270,7 +4282,7 @@ export function localAutoPinEvents(input: {
       magnitudePct: 0.01,
       executeAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),
       source: 'auto' as const,
-      actorUid: 'local-auto',
+      actorUid: input.actorUid ?? 'local-auto',
       status: 'executed' as const,
       createdAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),
       executedAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),
