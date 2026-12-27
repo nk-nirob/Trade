@@ -348,6 +348,14 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   const detail = readFileSync('src/components/admin/UserDetailPanel.tsx', 'utf8')
   assert(detail.includes('Ban account') && detail.includes('Unban account') && detail.includes('Multiple login'),
     'admin details show devices, multiple login and ban/unban')
+  // Admins have no ban option; user ban requires a reason (2026-12-27).
+  assert(detail.includes("user.role !== 'admin' || user.banned") && detail.includes('Ban reason (required)'),
+    'admin detail: ban hidden for admins, reason required for users')
+  const adminSvc = readFileSync('src/services/admin.ts', 'utf8')
+  assert(adminSvc.includes('Admin accounts cannot be banned') && adminSvc.includes('Write a ban reason first'),
+    'ban service rejects admin target and empty reason')
+  assert(rules.includes("resource.data.get('role', 'user') != 'admin'") && rules.includes('d.banReason.size() >= 1'),
+    'rules reject banning an admin and require ban reason')
   assert(trade.includes('Multiple login detected') && trade.includes('Your account is banned'),
     'user panel warns on multiple login and banned account')
   assert(trade.includes('subscribeAccount(user.uid'), 'trade page live-subscribes account state')

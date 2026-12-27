@@ -243,13 +243,20 @@ service cloud.firestore {
 
 
     // An admin ban/unban: only banned/bannedAtMs/banReason may
-    // change. Owners can never write these fields.
+    // change. Owners can never write these fields. Admin accounts
+    // can NEVER be banned (owner, 2026-12-27) and banning a user
+    // requires a written reason; unbanning is always allowed.
     function validAdminBanUpdate() {
       let d = request.resource.data;
       let changed = d.diff(resource.data).changedKeys();
       return changed.hasOnly(['banned', 'bannedAtMs', 'banReason'])
         && changed.size() > 0
         && d.banned is bool
+        && (d.banned == false
+          || (resource.data.get('role', 'user') != 'admin'
+            && d.banReason is string
+            && d.banReason.size() >= 1
+            && d.banReason.size() <= 200))
         && (!changed.hasAny(['bannedAtMs'])
           || d.bannedAtMs == null
           || d.bannedAtMs is number)

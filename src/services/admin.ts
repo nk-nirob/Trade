@@ -604,8 +604,8 @@ export async function adjustRealBalance(
  * Ban or unban an account (the owner, 2026-12-26). A banned account
  * cannot trade, deposit or withdraw (enforced in the user panel
  * and in firestore.rules for deposit/withdraw creation) until an
- * admin unbans it. Recorded in the audit log. An admin cannot ban
- * their own account (lockout guard).
+ * admin unbans it. Recorded in the audit log with the reason.
+ * Admin accounts can never be banned; a ban reason is required.
  */
 export async function setAccountBanned(
   uid: string,
@@ -617,11 +617,22 @@ export async function setAccountBanned(
   if (banned && uid === adminUid) {
     throw new Error('You cannot ban your own admin account.')
   }
+  // Reason is REQUIRED to ban a user (the owner, 2026-12-27:
+  // "sudhu user der ke ban kora jabe reason likhe").
+  if (banned && reason.trim() === '') {
+    throw new Error('Write a ban reason first.')
+  }
   await requireAdmin(adminUid)
   const { db } = getFirebase()
   const targetRef = doc(db, 'users', uid)
   const targetSnap = await getDoc(targetRef)
   if (!targetSnap.exists()) throw new Error('User not found.')
+  // Admins can never be banned (the owner, 2026-12-27: "admin der
+  // ban korar option thakbe na"). Unbanning a legacy-banned admin
+  // stays allowed so access can be restored.
+  if (banned && targetSnap.data().role === 'admin') {
+    throw new Error('Admin accounts cannot be banned.')
+  }
   const batch = writeBatch(db)
   batch.update(targetRef, {
     banned,

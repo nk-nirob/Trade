@@ -168,6 +168,10 @@ export default function UserDetailPanel({
 
   const submitBan = async () => {
     if (banBusy) return
+    if (!user.banned && banReason.trim() === '') {
+      setBanMsg({ kind: 'err', text: 'Write a ban reason first.' })
+      return
+    }
     setBanBusy(true)
     setBanMsg(null)
     try {
@@ -502,7 +506,10 @@ export default function UserDetailPanel({
         )}
       </div>
 
-      {/* Ban / unban */}
+      {/* Ban / unban — admins have NO ban option (the owner,
+          2026-12-27); only users can be banned, with a reason.
+          A legacy-banned admin still shows Unban to restore. */}
+      {(user.role !== 'admin' || user.banned) && (
       <div className="mt-5 border-t border-ink-700 pt-4">
         <h4 className="flex items-center gap-2 text-sm font-bold text-white">
           <Ban className="h-4 w-4 text-down" /> {user.banned ? 'Unban account' : 'Ban account'}
@@ -517,7 +524,7 @@ export default function UserDetailPanel({
           {!user.banned && (
             <input
               type="text"
-              placeholder="Ban reason (optional)"
+              placeholder="Ban reason (required)"
               value={banReason}
               onChange={(e) => setBanReason(e.target.value)}
               disabled={banBusy}
@@ -534,7 +541,7 @@ export default function UserDetailPanel({
               <button
                 type="button"
                 onClick={() => void submitBan()}
-                disabled={banBusy}
+                disabled={banBusy || (!user.banned && banReason.trim() === '')}
                 className={`rounded-xl px-4 py-2.5 text-sm font-bold transition-opacity hover:opacity-90 disabled:opacity-60 ${
                   user.banned ? 'bg-up text-ink-950' : 'bg-down text-white'
                 }`}
@@ -554,7 +561,7 @@ export default function UserDetailPanel({
             <button
               type="button"
               onClick={() => setConfirmBan(true)}
-              disabled={banBusy || (!user.banned && user.uid === adminUid)}
+              disabled={banBusy || (!user.banned && (user.uid === adminUid || banReason.trim() === ''))}
               className={`rounded-xl px-4 py-2.5 text-sm font-bold transition-opacity hover:opacity-90 disabled:opacity-60 ${
                 user.banned ? 'bg-up text-ink-950' : 'bg-down text-white'
               }`}
@@ -567,6 +574,8 @@ export default function UserDetailPanel({
           )}
         </div>
       </div>
+
+      )}
 
       {/* Affiliate overview — this user as a referrer */}
       <div className="mt-5 border-t border-ink-700 pt-4">
