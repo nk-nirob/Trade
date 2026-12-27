@@ -37,7 +37,12 @@ function UserCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="truncate text-sm font-bold text-white">
-            {user.displayName || '(no name)'}
+            {user.displayName || (user.profilePending ? 'New account' : '(no name)')}
+            {user.profilePending && (
+              <span className="ml-2 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                Profile pending
+              </span>
+            )}
             {user.isAnonymous && (
               <span className="ml-2 rounded-full bg-ink-700 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
                 Anonymous
@@ -60,12 +65,16 @@ function UserCard({
             )}
           </div>
           <div className="mt-0.5 truncate text-xs text-slate-400">{user.email || '—'}</div>
-          <div className="mt-0.5 font-mono text-xs text-slate-500">UID {user.publicUid}</div>
+          {user.profilePending ? (
+            <div className="mt-0.5 text-xs text-slate-500">Will complete on first login{user.attemptDeviceLabel ? ` · ${user.attemptDeviceLabel}` : ''}</div>
+          ) : (
+            <div className="mt-0.5 font-mono text-xs text-slate-500">UID {user.publicUid}</div>
+          )}
         </div>
         <StatusPill online={user.isOnline} />
       </div>
       <div className="mt-3 flex items-center justify-between text-sm">
-        <span className="font-mono font-bold text-white">{formatUsd(user.liveBalanceUsd)}</span>
+        <span className="font-mono font-bold text-white">{user.profilePending ? '—' : formatUsd(user.liveBalanceUsd)}</span>
         <span className="text-xs text-slate-400" title={formatExactTime(user.lastSeenMs)}>
           {user.activeDeviceCount} active device{user.activeDeviceCount === 1 ? '' : 's'} ·
           Last seen {formatRelativeTime(user.lastSeenMs)}
@@ -128,7 +137,12 @@ export default function UserTable({
               >
                 <td className="px-4 py-3">
                   <div className="font-bold text-white">
-                    {user.displayName || '(no name)'}
+                    {user.displayName || (user.profilePending ? 'New account' : '(no name)')}
+                    {user.profilePending && (
+                      <span className="ml-2 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                        Profile pending
+                      </span>
+                    )}
                     {user.role === 'admin' && (
                       <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-accent">
                         Admin
@@ -149,10 +163,14 @@ export default function UserTable({
                     {user.email || '—'}
                     {user.isAnonymous && ' · Anonymous'}
                   </div>
-                  <div className="font-mono text-xs text-slate-500">UID {user.publicUid}</div>
+                  {user.profilePending ? (
+                    <div className="text-xs text-slate-500">Will complete on first login{user.attemptDeviceLabel ? ` · ${user.attemptDeviceLabel}` : ''}</div>
+                  ) : (
+                    <div className="font-mono text-xs text-slate-500">UID {user.publicUid}</div>
+                  )}
                 </td>
                 <td className="px-4 py-3 font-mono font-bold text-white">
-                  {formatUsd(user.liveBalanceUsd)}
+                  {user.profilePending ? '—' : formatUsd(user.liveBalanceUsd)}
                 </td>
                 <td className="px-4 py-3">
                   <StatusPill online={user.isOnline} />

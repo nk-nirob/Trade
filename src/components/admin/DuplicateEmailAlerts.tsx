@@ -13,9 +13,23 @@ import {
   type DuplicateEmailAttempt,
 } from '../../services/duplicateEmailAttempts'
 
-export default function DuplicateEmailAlerts() {
-  const [attempts, setAttempts] = useState<DuplicateEmailAttempt[]>([])
-  useEffect(() => subscribeDuplicateEmailAttempts(setAttempts), [])
+export default function DuplicateEmailAlerts({
+  profileEmails,
+}: {
+  /**
+   * Emails with a real profile. Attempts from emails WITHOUT a
+   * profile are profile-pending account creators — they show in
+   * Registered Users instead (the owner, 2026-12-27), so only
+   * genuine repeat tries by existing users stay here.
+   */
+  profileEmails: string[]
+}) {
+  const [allAttempts, setAllAttempts] = useState<DuplicateEmailAttempt[]>([])
+  useEffect(() => subscribeDuplicateEmailAttempts(setAllAttempts), [])
+  const known = new Set(profileEmails.map((e) => e.trim().toLowerCase()))
+  const attempts = allAttempts.filter((a) =>
+    known.has(a.email.trim().toLowerCase()),
+  )
   if (attempts.length === 0) return null
   const unseen = attempts.filter((a) => !a.seen).length
   return (

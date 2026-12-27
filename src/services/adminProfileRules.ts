@@ -20,3 +20,44 @@ export function isGuestProfileData(data: Record<string, unknown>): boolean {
 export function isRegisteredProfileData(data: Record<string, unknown>): boolean {
   return !isGuestProfileData(data)
 }
+
+/**
+ * Profile-pending account creators (the owner, 2026-12-27): earlier
+ * sign-ups created the Firebase Auth account but the profile doc
+ * never landed, so they are invisible in Registered Users; their
+ * retry was recorded as a duplicate-email attempt. They DID create
+ * accounts, so they must show in Registered Users without logging
+ * in. Merge duplicate-attempt emails that have NO matching profile
+ * as pending creators (no fake balance/UID — profile completes on
+ * first login, then the real profile row replaces the pending one).
+ * Attempts whose email matches a profile are genuine repeat tries
+ * and stay only in the duplicate-attempts section.
+ */
+export interface PendingCreator {
+  email: string
+  attemptedAtMs: number
+  deviceLabel: string
+}
+
+export function pendingCreatorsFromAttempts(
+  attempts: Array<{ email: string; attemptedAtMs: number; deviceLabel: string }>,
+  profileEmails: Iterable<string>,
+): PendingCreator[] {
+  const known = new Set(
+    [...profileEmails].map((e) => e.trim().toLowerCase()).filter(Boolean),
+  )
+  const byEmail = new Map<string, PendingCreator>()
+  for (const a of attempts) {
+    const email = a.email.trim().toLowerCase()
+    if (!email || known.has(email)) continue
+    const prev = byEmail.get(email)
+    if (!prev || a.attemptedAtMs > prev.attemptedAtMs) {
+      byEmail.set(email, {
+        email,
+        attemptedAtMs: a.attemptedAtMs,
+        deviceLabel: a.deviceLabel,
+      })
+    }
+  }
+  return [...byEmail.values()].sort((a, b) => b.attemptedAtMs - a.attemptedAtMs)
+}

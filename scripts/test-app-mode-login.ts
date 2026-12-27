@@ -146,7 +146,7 @@ const appSrc = readFileSync('src/App.tsx', 'utf8')
 check('no install banner in user panel', !appSrc.includes('InstallAppBanner'))
 const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
 check('user panel DownloadButton, no install button', tradeSrc.includes('<DownloadButton') && !tradeSrc.includes('InstallAppButton'))
-check('admin Download Option in Add & Manage', adminSrc.includes('DownloadSettingsControls') && adminSrc.includes('add-download'))
+check('admin App Download menu section', adminSrc.includes('DownloadSettingsControls') && adminSrc.includes("'app-download'" ) && adminSrc.includes('App Download'))
 const rulesSrc = readFileSync('firestore.rules', 'utf8')
 check('rules settings/download admin write', rulesSrc.includes('match /settings/download') && rulesSrc.includes('validDownloadSettings'))
 
@@ -156,3 +156,30 @@ if (failures > 0) {
 } else {
   console.log('all app-mode-login checks passed')
 }
+
+// Profile-pending creators (2026-12-27): account created, profile
+// never landed, retry recorded as duplicate attempt — must show in
+// Registered Users without login, deduped by email, merging away
+// once a real profile exists.
+import { pendingCreatorsFromAttempts } from '../src/services/adminProfileRules.ts'
+const pending = pendingCreatorsFromAttempts(
+  [
+    { email: 'New@Example.com', attemptedAtMs: 100, deviceLabel: 'Android phone' },
+    { email: 'new@example.com', attemptedAtMs: 200, deviceLabel: 'Android phone' },
+    { email: 'existing@example.com', attemptedAtMs: 300, deviceLabel: 'Windows PC' },
+    { email: '', attemptedAtMs: 400, deviceLabel: '' },
+  ],
+  ['existing@example.com'],
+)
+check('pending creator shown once, deduped by email', pending.length === 1 && pending[0].email === 'new@example.com')
+check('pending creator keeps latest attempt', pending[0].attemptedAtMs === 200)
+check('existing profile user not pending (genuine duplicate stays in alerts)',
+  pendingCreatorsFromAttempts(
+    [{ email: 'existing@example.com', attemptedAtMs: 1, deviceLabel: '' }],
+    ['Existing@Example.com'],
+  ).length === 0)
+check('pending merges away when profile appears',
+  pendingCreatorsFromAttempts(
+    [{ email: 'new@example.com', attemptedAtMs: 1, deviceLabel: '' }],
+    ['new@example.com'],
+  ).length === 0)

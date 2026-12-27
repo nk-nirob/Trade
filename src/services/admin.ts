@@ -62,7 +62,11 @@ import {
 export const MAX_ADMIN_BALANCE_USD = 1_000_000
 
 export { isGuestProfileData, isRegisteredProfileData } from './adminProfileRules'
-import { isGuestProfileData, isRegisteredProfileData } from './adminProfileRules'
+import {
+  isGuestProfileData,
+  isRegisteredProfileData,
+  pendingCreatorsFromAttempts,
+} from './adminProfileRules'
 
 export interface AdminGuestRow {
   uid: string
@@ -104,6 +108,10 @@ export interface AdminUserRow {
   /** True when active devices exceed the limit (4) — multiple login. */
   multipleLogin: boolean
   devices: DeviceSession[]
+  /** Auth account created but profile doc never landed (earlier sign-up bug): shown from the duplicate-attempt record, no fake balance/UID; completes on first login. */
+  profilePending?: boolean
+  /** Device from the recorded attempt (profile-pending rows only). */
+  attemptDeviceLabel?: string
 }
 
 export interface UserStats {
@@ -231,6 +239,54 @@ async function readLiveBalance(uid: string): Promise<number | null> {
  * is read first so guests cannot crowd registered users out.
  * Caller must be an admin.
  */
+async function readDuplicateAttempts(): Promise<
+  Array<{ email: string; attemptedAtMs: number; deviceLabel: string }>
+> {
+  try {
+    const { db } = getFirebase()
+    const snap = await getDocs(
+      query(collection(db, 'duplicateEmailAttempts'), limit(200)),
+    )
+    return snap.docs.map((d) => {
+      const data = d.data()
+      return {
+        email: typeof data.email === 'string' ? data.email : '',
+        attemptedAtMs:
+          typeof data.attemptedAtMs === 'number' ? data.attemptedAtMs : 0,
+        deviceLabel:
+          typeof data.deviceLabel === 'string' ? data.deviceLabel : '',
+      }
+    })
+  } catch {
+    return []
+  }
+}
+
+function pendingRow(email: string, attemptedAtMs: number, deviceLabel: string): AdminUserRow {
+  return {
+    uid: `pending:${email}`,
+    displayName: '',
+    email,
+    createdAtMs: attemptedAtMs || null,
+    demoBalanceUsd: 0,
+    liveBalanceUsd: 0,
+    realBalanceUsd: 0,
+    role: 'user',
+    isAnonymous: false,
+    publicUid: '',
+    totalDepositsUsd: 0,
+    lastSeenMs: attemptedAtMs || null,
+    isOnline: false,
+    banned: false,
+    activeDeviceCount: 0,
+    deviceCount: 0,
+    multipleLogin: false,
+    devices: [],
+    profilePending: true,
+    attemptDeviceLabel: deviceLabel,
+  }
+}
+
 export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
   await requireAdmin(adminUid)
   const { db } = getFirebase()
@@ -253,7 +309,17 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
       ),
     ),
   )
-  return rows
+  // Profile-pending creators: Auth account exists, profile never
+  // landed, retry recorded as duplicate attempt. Show them here
+  // now (login or not); once their profile appears the email
+  // matches and the pending row merges away into the real row.
+  const pending = pendingCreatorsFromAttempts(
+    await readDuplicateAttempts(),
+    rows.map((r) => r.email),
+  ).map((c) => pendingRow(c.email, c.attemptedAtMs, c.deviceLabel))
+  return [...rows, ...pending].sort(
+    (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0),
+  )
 }
 
 /**
@@ -303,11 +369,13 @@ export async function getUserStats(adminUid: string): Promise<UserStats> {
   const now = serverNowMs()
   let totalRegistered = 0
   let onlineNow = 0
+  const profileEmails: string[] = []
   snap.forEach((d) => {
     const data = d.data()
     if (!isRegisteredProfileData(data)) {
       return
     }
+    if (typeof data.email === 'string') profileEmails.push(data.email)
     totalRegistered += 1
     const lastSeenMs = timestampToMs(data.lastSeen)
     if (
@@ -318,6 +386,11 @@ export async function getUserStats(adminUid: string): Promise<UserStats> {
       onlineNow += 1
     }
   })
+  // Profile-pending creators count as registered (offline).
+  totalRegistered += pendingCreatorsFromAttempts(
+    await readDuplicateAttempts(),
+    profileEmails,
+  ).length
   return {
     totalRegistered,
     onlineNow,
