@@ -203,6 +203,7 @@ export class DemoTradingService implements TradingService {
       entryAt,
       pendingEntry: pendingEntry || undefined,
       accountMode: mode,
+      localTimeTrade: req.localTimeTrade ?? req.expiresAtMs !== undefined,
     }
     this.positions.set(position.id, position)
     this.history.unshift({
@@ -221,6 +222,7 @@ export class DemoTradingService implements TradingService {
       entryAt,
       pendingEntry: pendingEntry || undefined,
       accountMode: mode,
+      localTimeTrade: position.localTimeTrade,
     })
     return position
   }

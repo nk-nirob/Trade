@@ -297,7 +297,9 @@ function settlementDirectiveForPosition(position: Position) {
   if (!market) return null
   const events = getMarketEventsForSettlement(marketIdOf(market), serverNowMs())
   if (events === null) return null
-  const marker = autoSettlementDirectiveForExpiry(events, position.expiresAt, position.createdAt)
+  const marker = autoSettlementDirectiveForExpiry(
+    events, position.expiresAt, position.createdAt, position.localTimeTrade,
+  )
   if (marker !== null) return marker
   // Auto fallback (the owner, 2026-12-27: equal $1/$1 refunded +
   // profited, then majority side profited in Auto / after opening
@@ -322,7 +324,9 @@ function settlementDirectiveForPosition(position: Position) {
       amountUsd: position.amountUsd, entryPrice: position.entryPriceUsd,
       expiryMs: position.expiresAt, createdAtMs: position.createdAt,
       timeframeSeconds: position.durationSeconds,
+      localTimeTrade: position.localTimeTrade,
     },
+    localTimeTrade: position.localTimeTrade,
   })
 }
 
@@ -1862,6 +1866,7 @@ export default function Trade({
       entryPrice: pos.entryPriceUsd,
       expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
       createdAtMs: pos.createdAt, timeframeSeconds: pos.durationSeconds,
+      localTimeTrade: pos.localTimeTrade,
     })))
     const openIds = new Set(openReal.map((pos) => pos.id))
     for (const id of [...publishedLiveTradeIdsRef.current]) {
@@ -1888,6 +1893,7 @@ export default function Trade({
           expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
           createdAtMs: pos.createdAt,
           timeframeSeconds: pos.durationSeconds,
+          localTimeTrade: pos.localTimeTrade,
         }).then((landed) => {
           if (!landed) publishedLiveTradeIdsRef.current.delete(pos.id)
         })
@@ -3923,6 +3929,7 @@ export default function Trade({
         entryAtMs,
         expiresAtMs,
         accountMode,
+        localTimeTrade: localTimeEnabled,
       })
       // The picked candle close was for this one trade — clear it so
       // the next trade plans from the clock again, and close the

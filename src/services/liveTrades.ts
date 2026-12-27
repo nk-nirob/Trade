@@ -58,6 +58,9 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
         ...(trade.timeframeSeconds
           ? { timeframeSeconds: trade.timeframeSeconds }
           : {}),
+        ...(typeof trade.localTimeTrade === 'boolean'
+          ? { localTimeTrade: trade.localTimeTrade }
+          : {}),
       })
       liveLanded = true
     } catch {
@@ -102,6 +105,9 @@ export function parseLiveTrade(id: string, data: DocumentData): LiveTradeDoc | n
     expiryMs: data.expiryMs,
     createdAtMs: Number.isFinite(data.createdAtMs) ? data.createdAtMs : 0,
     timeframeSeconds: Number.isFinite(data.timeframeSeconds) ? data.timeframeSeconds : undefined,
+    ...(typeof data.localTimeTrade === 'boolean'
+      ? { localTimeTrade: data.localTimeTrade }
+      : {}),
   }
 }
 

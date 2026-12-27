@@ -1626,22 +1626,20 @@ export function autoSettlementDirectiveForClose(
 }
 
 /**
- * Settlement directive for one expiring position: read the marker
- * of the decision close the trade was assigned to, so a short
- * duration trade counted in a minute close's combined total
- * settles by that close's majority/equal marker even when its own
- * expiry is inside (or just after) the last-19s window.
+ * Settlement directive for one expiring Local-time position: read
+ * the marker of its candle close. Duration trades return null and
+ * settle by price (owner, 2026-12-27 late).
  */
 export function autoSettlementDirectiveForExpiry(
   events: readonly MarketEvent[],
   expiryMs: number,
-  createdAtMs?: number,
+  _createdAtMs?: number,
+  localTimeTrade?: boolean,
 ): AutoSettlementDirective | null {
-  const decisionCloseMs = autoDecisionCloseMs({
-    expiryMs,
-    createdAtMs: createdAtMs ?? Number.NaN,
-  })
-  return autoSettlementDirectiveForClose(events, decisionCloseMs)
+  // Duration trades settle by price — never by an Auto marker,
+  // even when their expiry lands on a local candle close.
+  if (!isLocalTimeTrade({ localTimeTrade, expiryMs })) return null
+  return autoSettlementDirectiveForClose(events, expiryMs)
 }
 
 /**
@@ -2386,70 +2384,18 @@ const ADJUSTED_CACHE_MAX = 10000
 const adjustedCache = new Map<string, DeterministicCandle>()
 
 /**
- * Permanent-wick memory (the owner, 2026-12-27): furthest high/low
- * ever computed for a bucket in this session, per applied-event
- * set. Merged into every live/closed rebuild whose event set
- * includes the remembered one (events only ever get added), so a
- * wick can never shrink or disappear on reversal, glide, event
- * snapshot or timeframe switch. Raw extremes are deterministic,
- * so a refresh recomputes the same furthest points from the
- * path/event extremes.
+ * Same-candle-every-device (2026-12-27): adjusted candles are a
+ * PURE function of (symbol, basePrice, uploaded-chart fingerprint,
+ * applied-event set, bucket). There is deliberately NO per-device
+ * wick memory: the old subset-merge memory kept extremes from
+ * event sets this device happened to see earlier, so a desktop
+ * watching since before a pin landed showed different high/low
+ * than a phone that opened after it. Path + event extremes are
+ * recomputed from the shared event list every time, identically
+ * on every device; wicks still never shrink as time advances
+ * inside a bucket because the sampled path window only grows and
+ * extremes are capped from the fixed open.
  */
-const wickMemory = new Map<
-  string,
-  { ids: ReadonlySet<string>; high: number; low: number }[]
->()
-function rememberWick(
-  key: string,
-  candle: DeterministicCandle,
-  events: readonly MarketEvent[],
-  symbol?: string,
-): DeterministicCandle {
-  // Monotonic per event-set lineage (the owner, 2026-12-27: wick
-  // must never move): extremes remembered for any subset of the
-  // current applied events merge in, so adding events (snapshot,
-  // reversal push) can never shrink a formed wick. The old code
-  // capped entries at 8 and shifted the oldest out — on a busy
-  // candle the remembered extreme was dropped and the wick
-  // visibly shrank. Now subset entries are pruned into the current
-  // maximal set instead of being dropped.
-  const ids = new Set(events.filter(isAppliedEvent).map((e) => e.id))
-  const entries = wickMemory.get(key) ?? []
-  let high = candle.high
-  let low = candle.low
-  for (const entry of entries) {
-    let subset = true
-    for (const id of entry.ids) {
-      if (!ids.has(id)) { subset = false; break }
-    }
-    if (subset) {
-      high = Math.max(high, entry.high)
-      low = Math.min(low, entry.low)
-    }
-  }
-  const kept = entries.filter((entry) => {
-    for (const id of entry.ids) {
-      if (!ids.has(id)) return true // different lineage, keep
-    }
-    return false // subset of current: merged above, prune
-  })
-  kept.push({ ids, high, low })
-  if (kept.length > 64) kept.splice(0, kept.length - 64)
-  if (!wickMemory.has(key) && wickMemory.size >= ADJUSTED_CACHE_MAX) {
-    const oldest = wickMemory.keys().next()
-    if (!oldest.done) wickMemory.delete(oldest.value)
-  }
-  wickMemory.set(key, kept)
-  // Re-shape after merging: a remembered extreme from before a
-  // pin landed must not resurrect as a giant wick on the redrawn
-  // candle (detached/glitch screenshot, 2026-12-27). Uploaded
-  // charts exempt: their wicks follow the picture exactly.
-  if (symbol !== undefined && activeUploadedChart(symbol) !== null) {
-    return { ...candle, high, low }
-  }
-  const shaped = shapeWicks({ ...candle, high, low })
-  return { ...candle, high: shaped.high, low: shaped.low }
-}
 
 /**
  * Signature of the applied-event set, cached by array identity:
@@ -2529,12 +2475,6 @@ export function adjustedClosedCandle(
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
 
-  candle = rememberWick(
-    `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
-    candle,
-    events,
-    symbol,
-  )
   if (adjustedCache.size >= ADJUSTED_CACHE_MAX) {
     const oldest = adjustedCache.keys().next()
     if (!oldest.done) adjustedCache.delete(oldest.value)
@@ -2569,12 +2509,7 @@ export function adjustedLiveCandle(
   }
   includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
   shapeRangeWicks(symbol, open, close, range)
-  return rememberWick(
-    `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
-    { time: bucketStartSec, open, high: range.high, low: range.low, close },
-    events,
-    symbol,
-  )
+  return { time: bucketStartSec, open, high: range.high, low: range.low, close }
 }
 
 /** Chart candle array: count-1 closed adjusted candles + the live one. */
@@ -2698,6 +2633,28 @@ export interface LiveTradeDoc {
   createdAtMs: number
   /** Trade timeframe/duration seconds (repeated-candle alerts). */
   timeframeSeconds?: number
+  /**
+   * True only for Local-time trades. Auto totals/decision and the
+   * Admin Live totals count ONLY these (owner, 2026-12-27 late:
+   * duration 5s/10s/1m trades' mot dollar must not show). Absent on
+   * legacy docs — inferred from a candle-close-aligned expiry.
+   */
+  localTimeTrade?: boolean
+}
+
+/**
+ * Is this a Local-time trade (the only kind Auto counts)? Tagged
+ * trades answer directly. Legacy untagged docs/positions infer:
+ * a Local-time expiry lands exactly on a candle-close second
+ * boundary, a duration expiry (created + duration) almost never
+ * does. New duration trades are tagged false, so they never count
+ * even if their expiry happens to align.
+ */
+export function isLocalTimeTrade(
+  trade: Pick<LiveTradeDoc, 'localTimeTrade' | 'expiryMs'>,
+): boolean {
+  if (typeof trade.localTimeTrade === 'boolean') return trade.localTimeTrade
+  return Number.isFinite(trade.expiryMs) && trade.expiryMs % 1000 === 0
 }
 
 export interface DirectionTotals {
@@ -2753,6 +2710,7 @@ export function totalsForCandle(
   const totals = { ...EMPTY_TOTALS }
   for (const trade of trades) {
     if (trade.marketId !== marketId) continue
+    if (!isLocalTimeTrade(trade)) continue
     if (trade.expiryMs <= nowMs) continue
     if (trade.expiryMs <= bucketStartMs || trade.expiryMs > bucketEndMs) continue
     addToTotals(totals, trade)
@@ -2761,57 +2719,33 @@ export function totalsForCandle(
 }
 
 /**
- * The ONE Auto decision close a live trade belongs to (the owner,
- * 2026-12-27: local time + duration-only, mot dollar eksathe).
- * Everybody does not trade local time: a 5s/10s/15s/any-duration
- * trade taken in a 1m candle's last 19s — or expiring inside that
- * last-19s window — counts in THAT minute close's combined total
- * together with the local-time trades expiring at the close, even
- * when its own expiry lands a few seconds after the close. Every
- * other trade decides at its own expiry instant. Each trade is
- * assigned to exactly one close, so totals never double-count and
- * settlement reads that close's marker (see
- * autoSettlementDirectiveForExpiry).
+ * The ONE Auto decision close a Local-time trade belongs to: its
+ * own expiry, which IS a candle close (owner, 2026-12-27 late:
+ * ONLY Local-time mot dollar decides — beshi dik loss, kom side
+ * profit, height candle close; duration 5s/10s/1m trades never
+ * count and settle by price). The earlier local+duration combined
+ * assignment is superseded.
  */
 export function autoDecisionCloseMs(
   trade: Pick<LiveTradeDoc, 'expiryMs' | 'createdAtMs'>,
 ): number {
-  const expiryMs = trade.expiryMs
-  if (!Number.isFinite(expiryMs)) return expiryMs
-  const minuteCloseMs = Math.ceil(expiryMs / 60_000) * 60_000
-  // Expiring inside the minute candle's last 19s (or exactly at its
-  // close): part of that minute's combined total.
-  if (expiryMs >= minuteCloseMs - AUTO_RAMP_WINDOW_MS) return minuteCloseMs
-  // Placed in the last 19s but expiring just after the close
-  // (5s at :58 -> :03): still that minute's combined total.
-  const prevMinuteCloseMs = minuteCloseMs - 60_000
-  if (
-    Number.isFinite(trade.createdAtMs) &&
-    trade.createdAtMs >= prevMinuteCloseMs - AUTO_RAMP_WINDOW_MS &&
-    trade.createdAtMs < prevMinuteCloseMs &&
-    expiryMs - prevMinuteCloseMs <= AUTO_RAMP_WINDOW_MS
-  ) {
-    return prevMinuteCloseMs
-  }
-  return expiryMs
+  return trade.expiryMs
 }
 
-/** True when a trade belongs to this Auto decision close. */
+/** True when a Local-time trade belongs to this Auto decision close. */
 export function tradeCountsForAutoClose(
-  trade: Pick<LiveTradeDoc, 'expiryMs' | 'createdAtMs'>,
+  trade: Pick<LiveTradeDoc, 'expiryMs' | 'createdAtMs' | 'localTimeTrade'>,
   candleCloseMs: number,
 ): boolean {
-  return Math.abs(autoDecisionCloseMs(trade) - candleCloseMs) <= 999
+  return isLocalTimeTrade(trade) && Math.abs(trade.expiryMs - candleCloseMs) <= 999
 }
 
 /**
- * Combined totals for one Auto decision close: local-time trades
- * AND duration-only trades together (UP mot dollar / DOWN mot
- * dollar), assigned by autoDecisionCloseMs. A short trade that
- * already expired inside the last-19s window still counts toward
- * the minute close it was assigned to — dropping it at its expiry
- * would flip the majority mid-window. Stale closes far in the
- * past never count.
+ * Local-time totals for one Auto decision close (UP mot dollar /
+ * DOWN mot dollar). Duration trades are excluded entirely — their
+ * dollars never show and never decide. A Local-time trade that
+ * already expired at this close still counts while the close is
+ * inside the ramp/grace window, so totals never flip mid-window.
  */
 export function totalsExpiringAtClose(
   trades: readonly LiveTradeDoc[],
@@ -2830,13 +2764,11 @@ export function totalsExpiringAtClose(
 }
 
 /**
- * Admin Live-totals DISPLAY totals: every currently-open LIVE trade
- * on the market, local-time + duration-only together, whatever its
- * expiry — a 1m duration trade placed at :10 expires at :10 next
- * minute, so exact-close filtering showed UP/DOWN $0.00 right after
- * trading (the owner, 2026-12-27 screenshot). Retained short trades
- * assigned to this candle close still count after they expire.
- * The Auto DECISION keeps using totalsExpiringAtClose per close.
+ * Admin Live-totals DISPLAY totals: open Local-time LIVE trades on
+ * the market only (any future local close, so a just-placed local
+ * trade shows immediately). Duration trades' mot dollar must NOT
+ * show (owner, 2026-12-27 late). Retained Local-time trades for
+ * this close still count after expiry inside the window.
  */
 export function openLiveTotalsForMarket(
   trades: readonly LiveTradeDoc[],
@@ -2847,6 +2779,7 @@ export function openLiveTotalsForMarket(
   const totals = { ...EMPTY_TOTALS }
   for (const trade of trades) {
     if (trade.marketId !== marketId) continue
+    if (!isLocalTimeTrade(trade)) continue
     const open = trade.expiryMs > nowMs
     const retainedForClose =
       candleCloseMs >= nowMs && tradeCountsForAutoClose(trade, candleCloseMs)
@@ -4261,8 +4194,8 @@ export function localAutoPinEvents(input: {
   const closes = new Set<number>()
   for (const trade of input.trades) {
     if (trade.marketId !== input.marketId) continue
-    // Assigned decision close: last-19s short trades pin with the
-    // minute close they count toward, not their own expiry.
+    // Local-time only: duration trades never pin a height candle.
+    if (!isLocalTimeTrade(trade)) continue
     const decisionCloseMs = autoDecisionCloseMs(trade)
     // Keep the pin through settlement grace after the close.
     if (decisionCloseMs < input.nowMs - 10_000) continue
@@ -4345,7 +4278,7 @@ export function localAutoPinEvents(input: {
 }
 
 /**
- * Settlement-time equal fallback (the owner, 2026-12-27 screenshot:
+ * Settlement-time Auto fallback (the owner, 2026-12-27 screenshot:
  * $1 UP + $1 DOWN, one side refunded and the other PROFITED).
  * When no marker reached this client — sweep missed the last
  * seconds, shared write denied, local pin suppressed/stale — the
@@ -4362,18 +4295,20 @@ export function localAutoPinEvents(input: {
  * outcome is the guarantee. Manual Confirm at the close and
  * unequal totals return null (ordinary/manual settlement).
  */
-export function equalSettlementDirectiveFallback(input: {
+export function autoSettlementDirectiveFallback(input: {
   trades: readonly LiveTradeDoc[]
   events: readonly MarketEvent[]
   marketId: string
   expiryMs: number
   createdAtMs?: number
   projectedClosePrice?: number
+  localTimeTrade?: boolean
 }): AutoSettlementDirective | null {
-  const candleCloseMs = autoDecisionCloseMs({
-    expiryMs: input.expiryMs,
-    createdAtMs: input.createdAtMs ?? Number.NaN,
-  })
+  // Duration trades settle by price, never by Auto fallback.
+  if (!isLocalTimeTrade({ localTimeTrade: input.localTimeTrade, expiryMs: input.expiryMs })) {
+    return null
+  }
+  const candleCloseMs = input.expiryMs
   if (!Number.isFinite(candleCloseMs)) return null
   const sharedEvents = input.events.filter((e) => e.actorUid !== 'local-auto')
   const result = decideAutoForClose({
@@ -4386,10 +4321,37 @@ export function equalSettlementDirectiveFallback(input: {
     thresholdUsd: 0,
     projectedClosePrice: input.projectedClosePrice,
   })
-  if (result === null || result.kind !== 'equal' || result.refundDirection === null) {
-    return null
+  if (result === null) return null
+  if (result.kind === 'equal') {
+    return result.refundDirection === null
+      ? null
+      : { kind: 'equal', refundDirection: result.refundDirection }
   }
-  return { kind: 'equal', refundDirection: result.refundDirection }
+  // Majority / one-sided (the owner, 2026-12-27: "jeidik a beshi
+  // dollar trade kora hoise oidik profit hoitache... auto mode a,
+  // abar candle control a jawar por o"): the equal-only fallback
+  // left majority closes to price whenever the shared marker
+  // never landed (rules denied, sweep missed, local pin stale) —
+  // and price could profit the majority. Re-derive the majority
+  // decision from visible LIVE totals at settlement exactly like
+  // the equal case: larger mot-dollar side LOSS, smaller WIN,
+  // one-sided side LOSS. Manual Confirm (decideAutoForClose null)
+  // and explicit Auto OFF (caller gate) still settle ordinarily.
+  return { kind: 'majority', losingDirection: result.decision.majorityDirection }
+}
+
+/** Equal-only wrapper kept for existing callers/tests. */
+export function equalSettlementDirectiveFallback(input: {
+  trades: readonly LiveTradeDoc[]
+  events: readonly MarketEvent[]
+  marketId: string
+  expiryMs: number
+  createdAtMs?: number
+  projectedClosePrice?: number
+  localTimeTrade?: boolean
+}): AutoSettlementDirective | null {
+  const directive = autoSettlementDirectiveFallback(input)
+  return directive?.kind === 'equal' ? directive : null
 }
 
 /**
@@ -4628,6 +4590,9 @@ export function parseAutoContributionData(id: string, data: Record<string, unkno
     entryPrice: Number.isFinite(data.entryPrice as number) ? (data.entryPrice as number) : 0,
     expiryMs: data.expiryMs as number,
     createdAtMs: Number.isFinite(data.createdAtMs as number) ? (data.createdAtMs as number) : 0,
+    ...(typeof data.localTimeTrade === 'boolean'
+      ? { localTimeTrade: data.localTimeTrade }
+      : {}),
   }
 }
 /** Pure: merge liveTrades + contributions deduped by trade id. */

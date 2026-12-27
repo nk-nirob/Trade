@@ -308,7 +308,7 @@ check('DOWN total $300', totals.downUsd === 300 && totals.downCount === 1)
 const totals5m = totalsForCandle(trades, 'nkb', T, 300, now)
 check('5m candle also includes next-minute expiry', totals5m.upUsd === 2249)
 const atClose = totalsExpiringAtClose(trades, 'nkb', T + 60_000, now)
-check('combined local+duration totals at close (auto input)', atClose.upUsd === 1250 && atClose.downUsd === 300, JSON.stringify(atClose))
+check('local-time-only totals at close (auto input)', atClose.upUsd === 1000 && atClose.downUsd === 300, JSON.stringify(atClose))
 
 console.log('auto mode decision')
 const upMajority = decideAutoMode({ upUsd: 1250, downUsd: 300 }, 1000)
@@ -1285,8 +1285,8 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   const marketAt = candleSrc.indexOf('{/* Market selector */}')
   check('live totals block renders above the market selector', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
   check(
-    'embedded totals show combined local-time + duration mot dollar',
-    candleSrc.includes('local-time trades and duration-only trades together') &&
+    'embedded totals show local-time mot dollar only, duration hidden',
+    candleSrc.includes('Duration trades (5s, 10s, 1m and others) are not counted') &&
       candleSrc.includes('const liveTotals = openLiveTotalsForMarket('),
   )
   // Same trade set, switching the selected market / timeframe

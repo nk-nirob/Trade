@@ -45,6 +45,8 @@ export interface BinaryPositionRequest extends OpenPositionRequest {
    * local time is on. Defaults to now + durationSeconds.
    */
   expiresAtMs?: number
+  /** True only when placed with Local time ON. */
+  localTimeTrade?: boolean
 }
 
 export interface BinarySettlement {

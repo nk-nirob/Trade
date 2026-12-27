@@ -109,6 +109,7 @@ import {
   runningCandleBucket,
   totalsExpiringAtClose,
   autoDecisionCloseMs,
+  isLocalTimeTrade,
   tradeCountsForAutoClose,
   trendSignal,
   runningCandleOpenPrice,
@@ -508,10 +509,10 @@ function sweepAutoMode(): void {
   ) {
     closes.push(close)
   }
-  // Duration-only trades decide at their own expiry instant (or the
-  // minute close they were assigned to in its last 19s): sweep
-  // those assigned closes too, not only aligned candle closes.
+  // Local-time trades only (owner, 2026-12-27 late): duration
+  // trades never decide and their mot dollar never shows.
   for (const trade of autoTrades()) {
+    if (!isLocalTimeTrade(trade)) continue
     const decisionCloseMs = autoDecisionCloseMs(trade)
     if (
       decisionCloseMs >= now - AUTO_POST_CLOSE_GRACE_MS &&

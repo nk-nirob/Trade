@@ -159,6 +159,8 @@ export interface Position {
    * expiry. Absent on records written before mode tagging — treat as 'demo'.
    */
   accountMode?: AccountMode
+  /** True only for Local-time trades (Auto totals/decision scope). */
+  localTimeTrade?: boolean
 }
 
 export interface TradeRecord {
@@ -187,6 +189,8 @@ export interface TradeRecord {
    * against THIS mode's balance. Absent on older records — 'demo'.
    */
   accountMode?: AccountMode
+  /** True only for Local-time trades (Auto totals/decision scope). */
+  localTimeTrade?: boolean
 }
 
 export interface WalletSummary {

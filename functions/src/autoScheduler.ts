@@ -47,6 +47,7 @@ import {
   mergeMarkets,
   nextAutoCloseMs,
   autoDecisionCloseMs,
+  isLocalTimeTrade,
   nextAutoEventIndex,
   mergeAutoTradesPure,
   normalizeMarketSettings,
@@ -96,6 +97,9 @@ export function parseLiveTradeDoc(
     timeframeSeconds: Number.isFinite(data.timeframeSeconds)
       ? (data.timeframeSeconds as number)
       : undefined,
+    ...(typeof data.localTimeTrade === 'boolean'
+      ? { localTimeTrade: data.localTimeTrade }
+      : {}),
   }
 }
 
@@ -165,8 +169,9 @@ export function planAutoWrites(input: {
   ) {
     closes.push(close)
   }
-  // Duration-only assigned closes (own expiry / last-19s minute).
+  // Local-time trades only: duration trades never decide.
   for (const trade of trades) {
+    if (!isLocalTimeTrade(trade)) continue
     const decisionCloseMs = autoDecisionCloseMs(trade)
     if (
       decisionCloseMs >= now - AUTO_POST_CLOSE_GRACE_MS &&

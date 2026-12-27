@@ -32,25 +32,41 @@ export const AUTO_TOTALS_COLLECTION = 'autoTradeTotals'
 
 /** Publish one anonymous totals contribution. Best-effort. */
 export async function publishAutoContribution(trade: LiveTradeDoc): Promise<boolean> {
-  try {
+  const base = {
+    marketId: trade.marketId,
+    symbol: trade.symbol,
+    direction: trade.direction,
+    amountUsd: trade.amountUsd,
+    entryPrice: trade.entryPrice,
+    expiryMs: trade.expiryMs,
+    createdAtMs: trade.createdAtMs,
+  }
+  const attempt = async (payload: Record<string, unknown>): Promise<void> => {
     const { db } = getFirebase()
     const ref = doc(db, AUTO_TOTALS_COLLECTION, trade.id)
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref)
       if (snap.exists()) return // already counted — never double
-      tx.set(ref, {
-        marketId: trade.marketId,
-        symbol: trade.symbol,
-        direction: trade.direction,
-        amountUsd: trade.amountUsd,
-        entryPrice: trade.entryPrice,
-        expiryMs: trade.expiryMs,
-        createdAtMs: trade.createdAtMs,
-      })
+      tx.set(ref, payload)
     })
+  }
+  try {
+    await attempt(
+      typeof trade.localTimeTrade === 'boolean'
+        ? { ...base, localTimeTrade: trade.localTimeTrade }
+        : base,
+    )
     return true
   } catch {
-    return false
+    // Older published rules reject localTimeTrade — retry legacy
+    // shape; readers infer local from the aligned candle-close
+    // expiry, duration expiries stay excluded.
+    try {
+      await attempt(base)
+      return true
+    } catch {
+      return false
+    }
   }
 }
 
@@ -151,6 +167,7 @@ export function autoSettlementFallback(input: {
   events: readonly MarketEvent[]
   projectedClosePrice?: number
   ownTrade?: LiveTradeDoc
+  localTimeTrade?: boolean
 }): AutoSettlementDirective | null {
   if (autoDisabledMarkets.has(input.marketId)) return null
   const visible = mergeAutoTrades(autoTradesSnapshot, ownAutoTrades)
@@ -161,6 +178,7 @@ export function autoSettlementFallback(input: {
     expiryMs: input.expiryMs,
     createdAtMs: input.createdAtMs,
     projectedClosePrice: input.projectedClosePrice,
+    localTimeTrade: input.localTimeTrade ?? input.ownTrade?.localTimeTrade,
   })
 }
 

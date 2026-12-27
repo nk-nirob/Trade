@@ -112,6 +112,8 @@ export interface PlaceTradeInput {
   expiresAtMs?: number
   /** Account mode to trade from — defaults to 'demo'. */
   accountMode?: AccountMode
+  /** True only when placed with Local time ON. */
+  localTimeTrade?: boolean
 }
 
 export interface SettledTrade {

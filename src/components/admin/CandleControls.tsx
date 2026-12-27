@@ -423,11 +423,9 @@ export default function CandleControls() {
   // Open live trades (admin-read only): the live totals above the
   // market selector and the confirm prompt's UP $ / DOWN $ totals.
   const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
-  // Retained anonymous contributions: a short duration trade that
-  // already settled inside the last-19s window is deleted from
-  // liveTrades, but its dollars still belong to the candle-end
-  // combined total (local time + duration together) — merge both,
-  // deduped by trade id, so the display never drops it.
+  // Retained anonymous contributions merged with liveTrades,
+  // deduped by trade id. Totals count Local-time trades only —
+  // duration trades' mot dollar never shows (owner, 2026-12-27).
   const [autoContributions, setAutoContributions] = useState<LiveTradeDoc[]>([])
   const allAutoTrades = mergeAutoTrades(liveTrades, autoContributions)
   const [cleaningStale, setCleaningStale] = useState(false)
@@ -542,13 +540,10 @@ export default function CandleControls() {
   // CURRENT candle of the selected market + selected timeframe.
   // Recomputed on every tick / snapshot / selection change, so it
   // tracks market and timeframe taps and trades opening/settling.
-  // Combined mot dollar: local-time trades + duration-only trades
-  // together for this close (the owner, 2026-12-27) — never separate.
-  // Display: ALL open Live trades on this market (local-time +
-  // duration together, any expiry) so totals show immediately after
-  // a trade — exact-close filtering hid duration trades expiring
-  // after this candle and showed $0.00. Decision totals below stay
-  // exact-close.
+  // Local-time mot dollar only (the owner, 2026-12-27 late):
+  // duration 5s/10s/1m trades never show in totals and never
+  // decide Auto. Display: open Local-time Live trades on this
+  // market; decision totals below stay exact-close.
   const liveTotals = openLiveTotalsForMarket(
     allAutoTrades,
     activeMarketId,
@@ -1084,9 +1079,9 @@ export default function CandleControls() {
           </p>
         </div>
         <p className="mt-1 text-xs text-slate-400">
-          Combined total Live (Real account) dollars on UP vs DOWN for this
-          close — local-time trades and duration-only trades together, never
-          separate. Demo trades are never counted. Pick a market and candle
+          Local-time total Live (Real account) dollars on UP vs DOWN.
+          Duration trades (5s, 10s, 1m and others) are not counted or
+          shown. Demo trades are never counted. Pick a market and candle
           time below and the totals follow your selection.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-2 sm:gap-3">
@@ -1118,7 +1113,7 @@ export default function CandleControls() {
           <strong className="text-white">
             {savedAuto?.enabled !== false ? 'ON' : 'OFF'}
           </strong>
-          {' · '}At this close (local time + duration combined) UP {formatUsd(confirmTotals.upUsd)} vs DOWN{' '}
+          {' · '}At this close (local time only) UP {formatUsd(confirmTotals.upUsd)} vs DOWN{' '}
           {formatUsd(confirmTotals.downUsd)}
           {' · '}
           {savedAuto?.enabled === false
@@ -1133,8 +1128,8 @@ export default function CandleControls() {
         </p>
         {liveTotals.upCount + liveTotals.downCount === 0 && (
           <p className="mt-2.5 text-xs text-slate-500">
-            No open live trades count toward this close. Totals appear here as
-            soon as a Live account trade is placed.
+            No open local-time live trades count toward this close. Totals
+            appear here as soon as a local-time Live account trade is placed.
           </p>
         )}
         {staleLiveCount > 0 && (

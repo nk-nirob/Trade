@@ -937,7 +937,9 @@ service cloud.firestore {
     function validAutoContribution() {
       let d = request.resource.data;
       return d.keys().hasOnly(['marketId', 'symbol', 'direction',
-            'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs'])
+            'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs',
+            'localTimeTrade'])
+        && (!('localTimeTrade' in d) || d.localTimeTrade is bool)
         && d.marketId is string
         && d.marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
         && d.symbol is string && d.symbol.size() > 0 && d.symbol.size() <= 40
@@ -966,7 +968,8 @@ service cloud.firestore {
       return d.uid == request.auth.uid
         && d.keys().hasOnly(['uid', 'marketId', 'symbol', 'direction',
             'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs',
-            'timeframeSeconds'])
+            'timeframeSeconds', 'localTimeTrade'])
+        && (!('localTimeTrade' in d) || d.localTimeTrade is bool)
         && d.keys().hasAll(['uid', 'marketId', 'symbol', 'direction',
             'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs'])
         && d.marketId is string
