@@ -99,7 +99,7 @@ assert(auth.includes("auth/email-already-in-use") && auth.includes('recordDuplic
 assert(auth.includes('auth/credential-already-in-use'), 'guest-link duplicate also caught')
 
 const adminService = readFileSync('src/services/admin.ts', 'utf8')
-assert(adminService.includes('data.isAnonymous !== true'), 'admin users list hides guests')
+assert(adminService.includes('isRegisteredProfileData'), 'admin users list hides guests')
 assert(adminService.includes('EMAIL-REGISTERED accounts only'), 'stats exclude guests')
 
 const tradePanels = readFileSync('src/components/TradePanels.tsx', 'utf8')

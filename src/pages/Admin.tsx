@@ -100,6 +100,7 @@ import SignIn from './SignIn'
 import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
 import RepeatedTradeAlerts from '../components/admin/RepeatedTradeAlerts'
 import GuestCleanupCard from '../components/admin/GuestCleanupCard'
+import DownloadSettingsControls from '../components/admin/DownloadSettingsControls'
 import { subscribeAllLiveTrades } from '../services/liveTrades'
 import { detectRepeatedCandleAlerts } from '../services/repeatedCandleAlerts'
 import {
@@ -1148,7 +1149,7 @@ export default function Admin({
 
               <DuplicateEmailAlerts />
               <RepeatedTradeAlerts />
-              <GuestCleanupCard />
+              <GuestCleanupCard adminUid={user.uid} />
 
               <div className="mt-6">
                 {stats ? (
@@ -1166,7 +1167,7 @@ export default function Admin({
                 <section className="lg:col-span-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <h2 className="text-lg font-bold text-white">
-                      Users{' '}
+                      Registered Users{' '}
                       <span className="text-sm font-semibold text-slate-400">
                         ({filteredUsers.length} of {users.length})
                       </span>
@@ -1308,6 +1309,7 @@ export default function Admin({
                   ['add-deposit-option', 'Add Deposit Option'],
                   ['add-notification', 'Add Notification'],
                   ['add-chart', 'Add Chart'],
+                  ['add-download', 'Download Option'],
                 ].map(([id, label]) => (
                   <button
                     key={id}
@@ -1342,6 +1344,12 @@ export default function Admin({
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Bell className="h-5 w-5 text-accent" /> Add Notification</h2>
                 <p className="mt-1 text-sm text-slate-400">Add an announcement behind the Trade bell, or edit, enable/disable the notifications below.</p>
                 <div className="mt-4"><NotificationControls showAdd /></div>
+              </section>
+
+              <section id="add-download" className="mt-12 scroll-mt-24">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white"><Download className="h-5 w-5 text-accent" /> Download Option</h2>
+                <p className="mt-1 text-sm text-slate-400">Add the Download option to the user panel and save its link below. Pressing Download in the user panel opens that link.</p>
+                <div className="mt-4"><DownloadSettingsControls adminUid={user.uid} /></div>
               </section>
 
               <section id="add-chart" className="mt-12 scroll-mt-24">

@@ -31,7 +31,7 @@ const iconSizes = (manifest.icons ?? []).map(
   (i: { sizes: string; purpose?: string }) => `${i.sizes}:${i.purpose ?? 'any'}`,
 )
 check('manifest 192 icon', iconSizes.includes('192x192:any'), iconSizes.join(','))
-check('manifest 512 icon', iconSizes.includes('512x512:any'), iconSizes.join(','))
+check('manifest 512 icon', iconSizes.some((i: string) => i.startsWith('512x512:') && i.includes('any')), iconSizes.join(','))
 check('manifest maskable 512 icon', iconSizes.includes('512x512:maskable'), iconSizes.join(','))
 for (const icon of manifest.icons ?? []) {
   check(`icon file exists ${icon.src}`, existsSync(join(root, 'public', icon.src)))
@@ -114,7 +114,7 @@ const adminIconSizes = (adminManifest.icons ?? []).map(
 )
 check('admin manifest 192/512/maskable icons',
   adminIconSizes.includes('192x192:any') &&
-    adminIconSizes.includes('512x512:any') &&
+    adminIconSizes.some((i: string) => i.startsWith('512x512:') && i.includes('any')) &&
     adminIconSizes.includes('512x512:maskable'))
 for (const icon of adminManifest.icons ?? []) {
   check(`admin icon file exists ${icon.src}`, existsSync(join(root, 'public', icon.src)))

@@ -84,7 +84,7 @@ check('other errors not already-in-use', !isEmailAlreadyInUse({ code: 'auth/weak
 check('already-in-use message points to sign in',
   err('auth/email-already-in-use').includes('Sign in with your email and password'))
 check('post-creation setup is best-effort (account still created)',
-  auth.includes('post-sign-up setup failed; account still created'))
+  auth.includes('profile write attempt failed'))
 check('created account signs out to login page',
   auth.includes('finishCreatedAccount') && auth.includes('firebaseSignOut(getFirebase().auth)'))
 const signup = readFileSync('src/pages/SignUp.tsx', 'utf8')
@@ -92,6 +92,53 @@ check('signup success passes email to sign-in redirect', signup.includes('onSucc
 check('already-exists shows Go to Sign in button', signup.includes('Go to Sign in'))
 check('app redirects created account to sign in with success banner',
   app.includes('Account created successfully. Sign in with your email and password.'))
+
+if (failures > 0) {
+  console.log(`${failures} failure(s)`)
+  process.exitCode = 1
+} else {
+  console.log('all app-mode-login checks passed')
+}
+
+// Registered vs guest separation (2026-12-27)
+import { isGuestProfileData, isRegisteredProfileData } from '../src/services/adminProfileRules.ts'
+check('registered email profile in Users', isRegisteredProfileData({ email: 'a@b.com', isAnonymous: false }))
+check('registered missing flag in Users', isRegisteredProfileData({ email: 'a@b.com' }))
+check('guest not in Users', !isRegisteredProfileData({ email: '', isAnonymous: true }))
+check('incomplete no-email not in Users', !isRegisteredProfileData({ isAnonymous: false, email: '' }))
+check('guest in Guests section', isGuestProfileData({ isAnonymous: true, email: '' }))
+check('registered never in Guests', !isGuestProfileData({ isAnonymous: false, email: 'a@b.com' }))
+
+// Signup profile lands before sign-out; login repairs profile
+const authSrc = readFileSync('src/services/auth.ts', 'utf8')
+check('signup retries profile write', authSrc.includes('attempt < 4'))
+check('signup verifies stored profile email', authSrc.includes('stored.email'))
+check('profile repair backfills email', authSrc.includes('updates.email = user.email'))
+check('duplicate recorded only on already-in-use', authSrc.includes("code === 'auth/email-already-in-use'") && authSrc.includes("code === 'auth/credential-already-in-use'"))
+
+// Logout confirmation dialog
+const ctxSrc = readFileSync('src/context/AuthContext.tsx', 'utf8')
+check('logout confirm dialog', ctxSrc.includes('Log out?') && ctxSrc.includes('Cancel') && ctxSrc.includes('logoutConfirmOpen'))
+check('auto-logout bypasses confirm', ctxSrc.includes('void authSignOut()'))
+const adminSrc = readFileSync('src/pages/Admin.tsx', 'utf8')
+check('admin Registered Users heading', adminSrc.includes('Registered Users'))
+check('admin guests card gets uid', adminSrc.includes('<GuestCleanupCard adminUid={user.uid} />'))
+
+// Admin-controlled Download option (2026-12-27)
+import { normalizeDownloadSettings, validDownloadUrl } from '../src/services/downloadSettingsRules.ts'
+check('https link valid', validDownloadUrl('https://example.com/app.apk'))
+check('http link rejected', !validDownloadUrl('http://example.com/app.apk'))
+check('junk link rejected', !validDownloadUrl('not a link'))
+check('disabled by default', normalizeDownloadSettings(null).enabled === false)
+check('enabled+link shows', normalizeDownloadSettings({ enabled: true, url: 'https://example.com/a' }).enabled === true)
+check('enabled without link hidden', normalizeDownloadSettings({ enabled: true, url: '' }).enabled === false)
+const appSrc = readFileSync('src/App.tsx', 'utf8')
+check('no install banner in user panel', !appSrc.includes('InstallAppBanner'))
+const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
+check('user panel DownloadButton, no install button', tradeSrc.includes('<DownloadButton') && !tradeSrc.includes('InstallAppButton'))
+check('admin Download Option in Add & Manage', adminSrc.includes('DownloadSettingsControls') && adminSrc.includes('add-download'))
+const rulesSrc = readFileSync('firestore.rules', 'utf8')
+check('rules settings/download admin write', rulesSrc.includes('match /settings/download') && rulesSrc.includes('validDownloadSettings'))
 
 if (failures > 0) {
   console.log(`${failures} failure(s)`)

@@ -244,7 +244,7 @@ function profileCreatedAtMs(data: DocumentData): number {
  *   sign-up NEVER breaks; the UID still displays via the
  *   deterministic derivation and backfills after publishing.
  */
-async function ensureProfile(user: User, anonymous: boolean): Promise<UserProfile> {
+async function ensureProfile(user: User, anonymous: boolean, displayNameOverride?: string): Promise<UserProfile> {
   const { db } = getFirebase()
   const ref = doc(db, PROFILE_COLLECTION, user.uid)
   const candidates = publicUidCandidates(user.uid)
@@ -278,10 +278,21 @@ async function ensureProfile(user: User, anonymous: boolean): Promise<UserProfil
           const referralSnap = applyReferral ? await tx.get(referralRef) : null
           const updates: Record<string, unknown> = {}
           if (isUpgrade) {
-            updates.displayName = user.displayName ?? data.displayName ?? ''
+            updates.displayName = displayNameOverride || user.displayName || data.displayName || ''
             updates.email = user.email ?? data.email ?? ''
             updates.demoBalanceUsd = REGISTERED_STARTING_BALANCE_USD
             updates.isAnonymous = false
+          } else if (!anonymous && !user.isAnonymous) {
+            // Repair an incomplete registered profile (the owner,
+            // 2026-12-27: new account creators were not showing in
+            // the Admin Users list). A profile whose email/name never
+            // landed is invisible to that list, so backfill both
+            // from the Auth account on signup AND every login.
+            if (user.email && data.email !== user.email) updates.email = user.email
+            const wantedName = displayNameOverride || user.displayName || ''
+            if (wantedName && (!data.displayName || data.displayName === 'Guest')) {
+              updates.displayName = wantedName
+            }
           }
           if (!storedCode) updates.publicUid = code
           if (applyReferral && stored) updates.referredByCode = stored.code
@@ -320,7 +331,7 @@ async function ensureProfile(user: User, anonymous: boolean): Promise<UserProfil
         const referralSnap = applyReferral ? await tx.get(referralRef) : null
         const data: Record<string, unknown> = {
           uid: user.uid,
-          displayName: anonymous ? 'Guest' : (user.displayName ?? ''),
+          displayName: anonymous ? 'Guest' : (displayNameOverride || user.displayName || ''),
           email: anonymous ? '' : (user.email ?? ''),
           createdAt: serverTimestamp(),
           demoBalanceUsd: anonymous
@@ -383,8 +394,11 @@ async function ensureProfile(user: User, anonymous: boolean): Promise<UserProfil
  * Also claims/backfills the 8-character public UID and attaches a
  * stored referral code — see `ensureProfile`.
  */
-export async function ensureUserProfile(user: User): Promise<UserProfile> {
-  return ensureProfile(user, false)
+export async function ensureUserProfile(
+  user: User,
+  displayNameOverride?: string,
+): Promise<UserProfile> {
+  return ensureProfile(user, false, displayNameOverride)
 }
 
 /** Legacy registered-profile ensure (pre-UID shape) — rules fallback. */
@@ -510,17 +524,30 @@ async function finishCreatedAccount(
   displayName: string,
   resetTrading: boolean,
 ): Promise<UserProfile> {
-  let profile: UserProfile
-  try {
-    const name = displayName.trim()
-    if (name) await updateProfile(user, { displayName: name })
-    profile = await ensureUserProfile(user)
-    if (resetTrading) {
-      await resetTradingAccount(user.uid, REGISTERED_STARTING_BALANCE_USD)
+  let profile: UserProfile = fallbackProfile(user)
+  const name = displayName.trim()
+  if (name) {
+    try { await updateProfile(user, { displayName: name }) } catch { /* name also stored on profile below */ }
+  }
+  // Profile MUST land before sign-out (the owner, 2026-12-27):
+  // signing out raced the profile write, so new account creators
+  // never appeared in the Admin Users list and their retry was
+  // recorded as a duplicate-email attempt. Retry + verify the
+  // stored profile (email present) before signing out.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      profile = await ensureUserProfile(user, name || undefined)
+      const stored = await getUserProfile(user.uid)
+      if (stored && stored.email) { profile = stored; break }
+    } catch (err) {
+      console.error('[cryptonixx] profile write attempt failed:', err)
     }
-  } catch (err) {
-    console.error('[cryptonixx] post-sign-up setup failed; account still created:', err)
-    profile = fallbackProfile(user)
+    if (attempt < 3) await new Promise((r) => setTimeout(r, 600 * (attempt + 1)))
+  }
+  if (resetTrading) {
+    try {
+      await resetTradingAccount(user.uid, REGISTERED_STARTING_BALANCE_USD)
+    } catch { /* best-effort; seeded on login */ }
   }
   try {
     await firebaseSignOut(getFirebase().auth)

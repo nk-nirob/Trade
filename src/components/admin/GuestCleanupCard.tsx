@@ -10,10 +10,11 @@
  * can never be selected. The same sweep also runs on a
  * schedule every 6 hours once functions are deployed.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import { getFunctions, httpsCallable } from 'firebase/functions'
 import { getFirebase } from '../../config/firebase'
+import { listGuests, type AdminGuestRow } from '../../services/admin'
 
 type State =
   | { kind: 'idle' }
@@ -21,8 +22,20 @@ type State =
   | { kind: 'done'; deleted: number }
   | { kind: 'error'; message: string }
 
-export default function GuestCleanupCard() {
+export default function GuestCleanupCard({ adminUid }: { adminUid: string }) {
   const [state, setState] = useState<State>({ kind: 'idle' })
+  const [guests, setGuests] = useState<AdminGuestRow[] | null>(null)
+
+  // Guests only (the owner, 2026-12-27): this section shows people
+  // who entered WITHOUT an account. Registered account creators
+  // show in the Users list above, never here.
+  useEffect(() => {
+    let cancelled = false
+    listGuests(adminUid)
+      .then((rows) => { if (!cancelled) setGuests(rows) })
+      .catch(() => { if (!cancelled) setGuests([]) })
+    return () => { cancelled = true }
+  }, [adminUid])
 
   async function runCleanup() {
     setState({ kind: 'working' })
@@ -45,13 +58,20 @@ export default function GuestCleanupCard() {
 
   return (
     <section className="mt-6 rounded-2xl border border-white/10 bg-ink-900 p-5">
-      <h2 className="text-base font-bold text-white">Anonymous guest accounts</h2>
+      <h2 className="text-base font-bold text-white">Guests (no account)</h2>
       <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-400">
-        Old guest visits left anonymous accounts in Firebase. New guests no
-        longer create accounts. This deletes anonymous accounts inactive for
-        24+ hours — real email users are never deleted. Once the cleanup
-        server is deployed it also runs automatically every 6 hours.
+        Only guests who entered without creating an account show here.
+        Registered users show in the Users list. New guests no longer
+        create accounts. This deletes anonymous accounts inactive for
+        24+ hours — real email users are never deleted.
       </p>
+      {guests !== null && (
+        <p className="mt-3 text-sm font-semibold text-slate-300">
+          {guests.length === 0
+            ? 'No guest accounts stored.'
+            : `${guests.length} guest${guests.length === 1 ? '' : 's'} stored: ${guests.slice(0, 10).map((g) => `UID ${g.publicUid}${g.isOnline ? ' (online)' : ''}`).join(', ')}${guests.length > 10 ? ', …' : ''}`}
+        </p>
+      )}
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button
           type="button"

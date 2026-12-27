@@ -1024,6 +1024,23 @@ service cloud.firestore {
       allow write: if isAdmin() && validNotificationSettings();
     }
 
+    // ---- Admin-controlled Download option (2026-12-27) ----------
+    // settings/download {enabled, url}: public read (guests see
+    // the button too), admin-only write, https link only.
+    function validDownloadSettings() {
+      let d = request.resource.data;
+      return d.enabled is bool
+        && d.url is string
+        && d.url.size() <= 2048
+        && (d.url == '' || d.url.matches('^https://.+'))
+        && (!d.enabled || d.url.matches('^https://.+'))
+        && d.keys().hasOnly(['enabled', 'url', 'updatedAt']);
+    }
+    match /settings/download {
+      allow read: if true;
+      allow write: if isAdmin() && validDownloadSettings();
+    }
+
     function validSupportCreate() {
       let d = request.resource.data;
       return isSignedIn()

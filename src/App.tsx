@@ -45,9 +45,6 @@ const loadTrade = IS_ADMIN_MODE
   : () => import('./pages/Trade')
 const Trade = IS_ADMIN_MODE ? null : lazy(loadTrade)
 const Home = IS_ADMIN_MODE ? null : lazy(() => import('./pages/Home'))
-const InstallAppBanner = IS_ADMIN_MODE
-  ? null
-  : lazy(() => import('./components/InstallAppBanner'))
 const SignIn = lazy(() => import('./pages/SignIn'))
 const ContentPage = IS_ADMIN_MODE ? null : lazy(() => import('./pages/ContentPage'))
 const SignUp = IS_ADMIN_MODE ? null : lazy(() => import('./pages/SignUp'))
@@ -297,9 +294,6 @@ function AppContent() {
   if (page === 'trade' && Trade) {
     return (
       <Suspense fallback={<PageLoading />}>
-        {InstallAppBanner && (
-          <InstallAppBanner isRegistered={user !== null && !user.isAnonymous} />
-        )}
         <Trade
         onGoHome={() => setPage('home')}
         onGoSignIn={() => setPage('signin')}
@@ -326,9 +320,6 @@ function AppContent() {
   if (!Home) return <PageLoading />
   return (
     <Suspense fallback={<PageLoading />}>
-      {InstallAppBanner && (
-        <InstallAppBanner isRegistered={user !== null && !user.isAnonymous} />
-      )}
       <Home onGoTrade={goTrade} onGoSignIn={() => setPage('signin')} />
     </Suspense>
   )

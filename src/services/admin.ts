@@ -60,6 +60,17 @@ import {
 } from './deviceSessions'
 
 export const MAX_ADMIN_BALANCE_USD = 1_000_000
+
+export { isGuestProfileData, isRegisteredProfileData } from './adminProfileRules'
+import { isGuestProfileData, isRegisteredProfileData } from './adminProfileRules'
+
+export interface AdminGuestRow {
+  uid: string
+  publicUid: string
+  createdAtMs: number | null
+  lastSeenMs: number | null
+  isOnline: boolean
+}
 export const ADMIN_USER_LIST_LIMIT = 100
 
 export interface AdminUserRow {
@@ -224,10 +235,7 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
     query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
   )
   const registered = snap.docs
-    .filter((d) => {
-      const data = d.data()
-      return data.isAnonymous !== true && typeof data.email === 'string' && data.email !== ''
-    })
+    .filter((d) => isRegisteredProfileData(d.data()))
     .slice(0, ADMIN_USER_LIST_LIMIT)
   const rows = await Promise.all(
     registered.map(async (d) =>
@@ -240,6 +248,35 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
     ),
   )
   return rows
+}
+
+/**
+ * List GUESTS only (the owner, 2026-12-27): anonymous profiles
+ * from entering without an account. Registered account creators
+ * NEVER appear here — they are in listUsers. New guests are
+ * local-only, so this is leftover anonymous profiles awaiting
+ * cleanup. Caller must be an admin.
+ */
+export async function listGuests(adminUid: string): Promise<AdminGuestRow[]> {
+  await requireAdmin(adminUid)
+  const { db } = getFirebase()
+  const snap = await getDocs(
+    query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
+  )
+  return snap.docs
+    .filter((d) => isGuestProfileData(d.data()))
+    .slice(0, ADMIN_USER_LIST_LIMIT)
+    .map((d) => {
+      const data = d.data()
+      const lastSeenMs = timestampToMs(data.lastSeen)
+      return {
+        uid: d.id,
+        publicUid: displayPublicUid(d.id, data.publicUid),
+        createdAtMs: timestampToMs(data.createdAt),
+        lastSeenMs,
+        isOnline: data.isOnline === true && isOnlineFromLastSeen(lastSeenMs),
+      }
+    })
 }
 
 /**
@@ -259,7 +296,7 @@ export async function getUserStats(adminUid: string): Promise<UserStats> {
   let onlineNow = 0
   snap.forEach((d) => {
     const data = d.data()
-    if (data.isAnonymous === true || typeof data.email !== 'string' || data.email === '') {
+    if (!isRegisteredProfileData(data)) {
       return
     }
     totalRegistered += 1

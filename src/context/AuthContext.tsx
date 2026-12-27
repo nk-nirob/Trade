@@ -194,6 +194,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading] = useState(false)
   const [authResolved, setAuthResolved] = useState(false)
   const [isLocalGuest, setIsLocalGuest] = useState(true)
+  /** Logout confirmation dialog (the owner, 2026-12-27): tapping
+   * Logout anywhere (user panel + Admin Panel, phone + desktop)
+   * asks Cancel / Log out first. Auto-logout bypasses this. */
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+  const [logoutBusy, setLogoutBusy] = useState(false)
   /** Leftover anonymous user awaiting deletion, for pagehide cleanup. */
   const anonymousUserRef = useRef<User | null>(null)
   /** Set once the Firebase identity is definitive (markResolved is idempotent). */
@@ -441,12 +446,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAnonymous: user?.isAnonymous === true,
         isLocalGuest,
         signOut: async () => {
-          if (user && !user.isAnonymous) clearActivity(user.uid)
-          await authSignOut()
+          // Guests have no account session to confirm; registered
+          // users confirm first (dialog below).
+          if (!user || user.isAnonymous || isLocalGuest) {
+            await authSignOut().catch(() => {})
+            return
+          }
+          setLogoutConfirmOpen(true)
         },
       }}
     >
       {children}
+      {logoutConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm logout"
+          onClick={() => !logoutBusy && setLogoutConfirmOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-white/10 bg-ink-900 p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="text-lg font-bold text-white">Log out?</h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-400">
+              Are you sure you want to log out of your account?
+            </p>
+            <div className="mt-6 flex gap-3">
+              <button
+                type="button"
+                disabled={logoutBusy}
+                onClick={() => setLogoutConfirmOpen(false)}
+                className="flex-1 rounded-xl border border-ink-600 px-4 py-3 text-sm font-bold text-slate-200 transition-colors hover:bg-ink-800 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={logoutBusy}
+                onClick={async () => {
+                  setLogoutBusy(true)
+                  try {
+                    if (user && !user.isAnonymous) clearActivity(user.uid)
+                    await authSignOut()
+                  } finally {
+                    setLogoutBusy(false)
+                    setLogoutConfirmOpen(false)
+                  }
+                }}
+                className="flex-1 rounded-xl bg-down px-4 py-3 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {logoutBusy ? 'Logging out…' : 'Log out'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </AuthContext.Provider>
   )
 }
