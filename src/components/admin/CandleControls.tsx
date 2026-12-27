@@ -997,7 +997,7 @@ export default function CandleControls() {
             ? `Moving ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
               `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
               (drift.capped
-                ? ' (Candle height limit crossed — drift is resting at the 0.10% limit).'
+                ? ' — height limit reached, holding here until you press the opposite direction. It closes at this size; the next candle runs naturally.'
                 : `. Press ${drift.direction} again to stop, or the opposite direction to reverse.`)
             : 'Natural movement. Press UP or DOWN and the price moves that way, a little faster than normal, until you press again.'}
         </p>
@@ -1053,6 +1053,19 @@ export default function CandleControls() {
         </div>
       </div>
 
+      {drift?.capped && (
+        <p
+          aria-live="polite"
+          className={`mt-4 animate-pulse rounded-xl border-2 px-4 py-3 text-sm font-extrabold text-white ${
+            drift.direction === 'UP' ? 'border-up bg-up/20' : 'border-down bg-down/20'
+          }`}
+        >
+          Height limit reached — candle is holding at the maximum size and
+          will not grow bigger. It stays here until you press the opposite
+          direction, closes at this size, and the next candle runs naturally
+          unless you press again.
+        </p>
+      )}
       {heightLimitMessage && (
         <p
           aria-live="polite"

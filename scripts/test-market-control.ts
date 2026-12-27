@@ -1332,6 +1332,7 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
   check('gap % chips drive manual gap size',
     candleSrc2.includes('Gap size (%)') && candleSrc2.includes('handleSelectGap') &&
     candleSrc2.includes('magnitudePct: effectiveGapPct') && candleSrc2.includes('GAP UP {gapPct}%'))
+  check('height limit hold animation + per-candle press', candleSrc2.includes('Height limit reached — candle is holding'))
   check('confirm prompt removed, press UP/DOWN kept', !candleSrc2.includes('Confirm UP') && candleSrc2.includes('Press UP') && candleSrc2.includes('Press DOWN'))
   check('no big-candle remove option; height limit crossed text shown instead',
     !candleSrc2.includes('Remove big candle') &&

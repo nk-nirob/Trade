@@ -669,7 +669,15 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
         direction: event.direction,
         ratePct: driftRateForEvent(event),
         startMs: event.executeAtMs,
-        endMs: null,
+        // Press control is per-candle (owner, 2026-12-28): the move
+        // holds to this candle's close (at the height limit if
+        // reached, never beyond), then the next candle runs
+        // naturally unless pressed again. Dhaka minute boundaries
+        // are UTC minute boundaries (UTC+6 whole hours).
+        endMs:
+          event.executeAtMs >= 1798395000000
+            ? Math.floor(event.executeAtMs / 60_000) * 60_000 + 60_000
+            : null,
         startEventId: event.id,
       }
     }
