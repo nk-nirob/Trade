@@ -1153,7 +1153,7 @@ export default function Admin({
                 </p>
               )}
 
-              <DuplicateEmailAlerts profileEmails={users.filter((u) => !u.profilePending).map((u) => u.email)} />
+              <DuplicateEmailAlerts profileEmails={users.map((u) => u.email)} />
               <RepeatedTradeAlerts />
               <GuestCleanupCard adminUid={user.uid} />
 
@@ -1211,13 +1211,20 @@ export default function Admin({
                 <section className="lg:col-span-2">
                   <h2 className="text-lg font-bold text-white">User details</h2>
                   <div className="mt-3">
-                    {selectedUser?.profilePending ? (
+                    {selectedUser?.profileDocMissing ? (
                       <div className="rounded-2xl border border-ink-700 bg-ink-900 px-4 py-6 text-sm text-slate-300">
-                        <p className="font-bold text-white">{selectedUser.email}</p>
-                        <p className="mt-2 text-slate-400">
-                          This account was created, but its profile has not completed yet.
-                          It will complete automatically on the user&apos;s first login —
-                          then balance, UID and controls will appear here.
+                        <p className="font-bold text-white">{selectedUser.displayName}</p>
+                        <p className="mt-0.5 text-slate-400">{selectedUser.email}</p>
+                        <p className="mt-3">
+                          <span className="rounded-full bg-up/15 px-2.5 py-1 text-xs font-semibold text-up">Active account</span>
+                        </p>
+                        <dl className="mt-4 space-y-2">
+                          <div className="flex justify-between gap-4"><dt className="text-slate-400">Demo balance</dt><dd className="font-mono font-bold text-white">$10,000.00</dd></div>
+                          <div className="flex justify-between gap-4"><dt className="text-slate-400">Live balance</dt><dd className="font-mono font-bold text-white">$0.00</dd></div>
+                        </dl>
+                        <p className="mt-4 text-slate-400">
+                          This account became active as soon as it was created. Its UID and
+                          balance controls will appear here after the profile record syncs.
                         </p>
                       </div>
                     ) : selectedUser ? (

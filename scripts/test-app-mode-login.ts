@@ -157,12 +157,12 @@ if (failures > 0) {
   console.log('all app-mode-login checks passed')
 }
 
-// Profile-pending creators (2026-12-27): account created, profile
-// never landed, retry recorded as duplicate attempt — must show in
-// Registered Users without login, deduped by email, merging away
-// once a real profile exists.
-import { pendingCreatorsFromAttempts } from '../src/services/adminProfileRules.ts'
-const pending = pendingCreatorsFromAttempts(
+// Active creators (2026-12-27): account creation is active
+// immediately — no pending state. A creator whose profile doc has
+// not synced shows in Registered Users without login, deduped by
+// email, merging into the real profile row once it exists.
+import { activeCreatorDisplayName, activeCreatorsFromAttempts } from '../src/services/adminProfileRules.ts'
+const activeCreators = activeCreatorsFromAttempts(
   [
     { email: 'New@Example.com', attemptedAtMs: 100, deviceLabel: 'Android phone' },
     { email: 'new@example.com', attemptedAtMs: 200, deviceLabel: 'Android phone' },
@@ -171,15 +171,24 @@ const pending = pendingCreatorsFromAttempts(
   ],
   ['existing@example.com'],
 )
-check('pending creator shown once, deduped by email', pending.length === 1 && pending[0].email === 'new@example.com')
-check('pending creator keeps latest attempt', pending[0].attemptedAtMs === 200)
-check('existing profile user not pending (genuine duplicate stays in alerts)',
-  pendingCreatorsFromAttempts(
+check('active creator shown once, deduped by email', activeCreators.length === 1 && activeCreators[0].email === 'new@example.com')
+check('active creator keeps latest attempt', activeCreators[0].attemptedAtMs === 200)
+check('active creator name from email prefix', activeCreatorDisplayName('new.user@example.com') === 'new.user')
+check('existing profile user not duplicated (genuine duplicate stays in alerts)',
+  activeCreatorsFromAttempts(
     [{ email: 'existing@example.com', attemptedAtMs: 1, deviceLabel: '' }],
     ['Existing@Example.com'],
   ).length === 0)
-check('pending merges away when profile appears',
-  pendingCreatorsFromAttempts(
+check('active creator merges into profile row when profile appears',
+  activeCreatorsFromAttempts(
     [{ email: 'new@example.com', attemptedAtMs: 1, deviceLabel: '' }],
     ['new@example.com'],
   ).length === 0)
+const userTableSrc = readFileSync('src/components/admin/UserTable.tsx', 'utf8')
+check('no Profile pending label/state in Admin users UI',
+  !userTableSrc.includes('Profile pending') && !userTableSrc.includes('profilePending') &&
+  !adminSrc.includes('profilePending') && !adminServiceSrc.includes('profilePending'))
+check('existing creators shown as Active with starting demo balance',
+  userTableSrc.includes('Account active') && adminServiceSrc.includes('liveBalanceUsd: 10_000'))
+check('login repairs incomplete profile email/name',
+  authSrc.includes('Repair incomplete registered profiles on every login'))

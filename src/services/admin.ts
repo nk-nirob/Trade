@@ -65,7 +65,8 @@ export { isGuestProfileData, isRegisteredProfileData } from './adminProfileRules
 import {
   isGuestProfileData,
   isRegisteredProfileData,
-  pendingCreatorsFromAttempts,
+  activeCreatorDisplayName,
+  activeCreatorsFromAttempts,
 } from './adminProfileRules'
 
 export interface AdminGuestRow {
@@ -108,9 +109,9 @@ export interface AdminUserRow {
   /** True when active devices exceed the limit (4) — multiple login. */
   multipleLogin: boolean
   devices: DeviceSession[]
-  /** Auth account created but profile doc never landed (earlier sign-up bug): shown from the duplicate-attempt record, no fake balance/UID; completes on first login. */
-  profilePending?: boolean
-  /** Device from the recorded attempt (profile-pending rows only). */
+  /** Account is active from creation; true only when its profile doc has not synced yet, so balance controls wait for that record. */
+  profileDocMissing?: boolean
+  /** Device recorded when the active account was created (derived rows only). */
   attemptDeviceLabel?: string
 }
 
@@ -262,14 +263,14 @@ async function readDuplicateAttempts(): Promise<
   }
 }
 
-function pendingRow(email: string, attemptedAtMs: number, deviceLabel: string): AdminUserRow {
+function activeCreatorRow(email: string, attemptedAtMs: number, deviceLabel: string): AdminUserRow {
   return {
-    uid: `pending:${email}`,
-    displayName: '',
+    uid: `active:${email}`,
+    displayName: activeCreatorDisplayName(email),
     email,
     createdAtMs: attemptedAtMs || null,
-    demoBalanceUsd: 0,
-    liveBalanceUsd: 0,
+    demoBalanceUsd: 10_000,
+    liveBalanceUsd: 10_000,
     realBalanceUsd: 0,
     role: 'user',
     isAnonymous: false,
@@ -282,7 +283,7 @@ function pendingRow(email: string, attemptedAtMs: number, deviceLabel: string): 
     deviceCount: 0,
     multipleLogin: false,
     devices: [],
-    profilePending: true,
+    profileDocMissing: true,
     attemptDeviceLabel: deviceLabel,
   }
 }
@@ -309,15 +310,15 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
       ),
     ),
   )
-  // Profile-pending creators: Auth account exists, profile never
-  // landed, retry recorded as duplicate attempt. Show them here
-  // now (login or not); once their profile appears the email
-  // matches and the pending row merges away into the real row.
-  const pending = pendingCreatorsFromAttempts(
+  // Active creators whose profile doc has not synced yet: account
+  // creation is active immediately, never pending. Show them as
+  // normal registered users now; once their profile appears the
+  // email matches and the derived row merges into the real row.
+  const activeCreators = activeCreatorsFromAttempts(
     await readDuplicateAttempts(),
     rows.map((r) => r.email),
-  ).map((c) => pendingRow(c.email, c.attemptedAtMs, c.deviceLabel))
-  return [...rows, ...pending].sort(
+  ).map((c) => activeCreatorRow(c.email, c.attemptedAtMs, c.deviceLabel))
+  return [...rows, ...activeCreators].sort(
     (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0),
   )
 }
@@ -386,8 +387,9 @@ export async function getUserStats(adminUid: string): Promise<UserStats> {
       onlineNow += 1
     }
   })
-  // Profile-pending creators count as registered (offline).
-  totalRegistered += pendingCreatorsFromAttempts(
+  // Active creators count as registered immediately (offline
+  // until a presence heartbeat exists).
+  totalRegistered += activeCreatorsFromAttempts(
     await readDuplicateAttempts(),
     profileEmails,
   ).length

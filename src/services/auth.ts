@@ -289,7 +289,7 @@ async function ensureProfile(user: User, anonymous: boolean, displayNameOverride
             // landed is invisible to that list, so backfill both
             // from the Auth account on signup AND every login.
             if (user.email && data.email !== user.email) updates.email = user.email
-            const wantedName = displayNameOverride || user.displayName || ''
+            const wantedName = displayNameOverride || user.displayName || user.email?.split('@')[0] || ''
             if (wantedName && (!data.displayName || data.displayName === 'Guest')) {
               updates.displayName = wantedName
             }
@@ -331,7 +331,7 @@ async function ensureProfile(user: User, anonymous: boolean, displayNameOverride
         const referralSnap = applyReferral ? await tx.get(referralRef) : null
         const data: Record<string, unknown> = {
           uid: user.uid,
-          displayName: anonymous ? 'Guest' : (displayNameOverride || user.displayName || ''),
+          displayName: anonymous ? 'Guest' : (displayNameOverride || user.displayName || user.email?.split('@')[0] || ''),
           email: anonymous ? '' : (user.email ?? ''),
           createdAt: serverTimestamp(),
           demoBalanceUsd: anonymous
@@ -411,7 +411,7 @@ async function legacyEnsureUserProfile(user: User): Promise<UserProfile> {
       const data = snap.data()
       if (!user.isAnonymous && data.isAnonymous === true) {
         const upgraded = {
-          displayName: user.displayName ?? data.displayName ?? '',
+          displayName: user.displayName || data.displayName || user.email?.split('@')[0] || '',
           email: user.email ?? data.email ?? '',
           demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
           isAnonymous: false,
@@ -419,11 +419,24 @@ async function legacyEnsureUserProfile(user: User): Promise<UserProfile> {
         tx.update(ref, upgraded)
         return toUserProfile(user.uid, { ...data, ...upgraded })
       }
+      if (!user.isAnonymous) {
+        // Repair incomplete registered profiles on every login so
+        // the account is complete/active in Admin immediately.
+        const updates: Record<string, unknown> = {}
+        if (user.email && data.email !== user.email) updates.email = user.email
+        const wantedName = user.displayName || user.email?.split('@')[0] || ''
+        if (wantedName && (!data.displayName || data.displayName === 'Guest')) {
+          updates.displayName = wantedName
+        }
+        if (data.isAnonymous !== false) updates.isAnonymous = false
+        if (Object.keys(updates).length > 0) tx.update(ref, updates)
+        return toUserProfile(user.uid, { ...data, ...updates })
+      }
       return toUserProfile(user.uid, data)
     }
     const data = {
       uid: user.uid,
-      displayName: user.displayName ?? '',
+      displayName: user.displayName || user.email?.split('@')[0] || '',
       email: user.email ?? '',
       createdAt: serverTimestamp(),
       demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,
@@ -632,7 +645,7 @@ export async function signUp(
 function fallbackProfile(user: User): UserProfile {
   return {
     uid: user.uid,
-    displayName: user.displayName ?? '',
+    displayName: user.displayName || user.email?.split('@')[0] || '',
     email: user.email ?? '',
     createdAt: 0,
     demoBalanceUsd: REGISTERED_STARTING_BALANCE_USD,

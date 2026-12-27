@@ -37,10 +37,10 @@ function UserCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="truncate text-sm font-bold text-white">
-            {user.displayName || (user.profilePending ? 'New account' : '(no name)')}
-            {user.profilePending && (
-              <span className="ml-2 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                Profile pending
+            {user.displayName || '(no name)'}
+            {user.profileDocMissing && (
+              <span className="ml-2 rounded-full bg-up/15 px-2 py-0.5 text-[11px] font-semibold text-up">
+                Active
               </span>
             )}
             {user.isAnonymous && (
@@ -65,8 +65,8 @@ function UserCard({
             )}
           </div>
           <div className="mt-0.5 truncate text-xs text-slate-400">{user.email || '—'}</div>
-          {user.profilePending ? (
-            <div className="mt-0.5 text-xs text-slate-500">Will complete on first login{user.attemptDeviceLabel ? ` · ${user.attemptDeviceLabel}` : ''}</div>
+          {user.profileDocMissing ? (
+            <div className="mt-0.5 text-xs text-slate-500">Account active{user.attemptDeviceLabel ? ` · ${user.attemptDeviceLabel}` : ''}</div>
           ) : (
             <div className="mt-0.5 font-mono text-xs text-slate-500">UID {user.publicUid}</div>
           )}
@@ -74,7 +74,7 @@ function UserCard({
         <StatusPill online={user.isOnline} />
       </div>
       <div className="mt-3 flex items-center justify-between text-sm">
-        <span className="font-mono font-bold text-white">{user.profilePending ? '—' : formatUsd(user.liveBalanceUsd)}</span>
+        <span className="font-mono font-bold text-white">{formatUsd(user.liveBalanceUsd)}</span>
         <span className="text-xs text-slate-400" title={formatExactTime(user.lastSeenMs)}>
           {user.activeDeviceCount} active device{user.activeDeviceCount === 1 ? '' : 's'} ·
           Last seen {formatRelativeTime(user.lastSeenMs)}
@@ -137,10 +137,10 @@ export default function UserTable({
               >
                 <td className="px-4 py-3">
                   <div className="font-bold text-white">
-                    {user.displayName || (user.profilePending ? 'New account' : '(no name)')}
-                    {user.profilePending && (
-                      <span className="ml-2 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                        Profile pending
+                    {user.displayName || '(no name)'}
+                    {user.profileDocMissing && (
+                      <span className="ml-2 rounded-full bg-up/15 px-2 py-0.5 text-[11px] font-semibold text-up">
+                        Active
                       </span>
                     )}
                     {user.role === 'admin' && (
@@ -163,14 +163,14 @@ export default function UserTable({
                     {user.email || '—'}
                     {user.isAnonymous && ' · Anonymous'}
                   </div>
-                  {user.profilePending ? (
-                    <div className="text-xs text-slate-500">Will complete on first login{user.attemptDeviceLabel ? ` · ${user.attemptDeviceLabel}` : ''}</div>
+                  {user.profileDocMissing ? (
+                    <div className="text-xs text-slate-500">Account active{user.attemptDeviceLabel ? ` · ${user.attemptDeviceLabel}` : ''}</div>
                   ) : (
                     <div className="font-mono text-xs text-slate-500">UID {user.publicUid}</div>
                   )}
                 </td>
                 <td className="px-4 py-3 font-mono font-bold text-white">
-                  {user.profilePending ? '—' : formatUsd(user.liveBalanceUsd)}
+                  {formatUsd(user.liveBalanceUsd)}
                 </td>
                 <td className="px-4 py-3">
                   <StatusPill online={user.isOnline} />

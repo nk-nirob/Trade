@@ -22,31 +22,31 @@ export function isRegisteredProfileData(data: Record<string, unknown>): boolean 
 }
 
 /**
- * Profile-pending account creators (the owner, 2026-12-27): earlier
- * sign-ups created the Firebase Auth account but the profile doc
- * never landed, so they are invisible in Registered Users; their
- * retry was recorded as a duplicate-email attempt. They DID create
- * accounts, so they must show in Registered Users without logging
- * in. Merge duplicate-attempt emails that have NO matching profile
- * as pending creators (no fake balance/UID — profile completes on
- * first login, then the real profile row replaces the pending one).
- * Attempts whose email matches a profile are genuine repeat tries
- * and stay only in the duplicate-attempts section.
+ * Active account creators whose profile doc has not synced yet
+ * (the owner, 2026-12-27): account creation itself makes the
+ * account active — there is NO pending state. Earlier sign-ups
+ * created the Firebase Auth account but the profile doc never
+ * landed, and their retry was recorded as a duplicate-email
+ * attempt. Merge those emails into Registered Users as normal
+ * active users immediately; when the profile doc appears, the
+ * real profile row replaces the derived row (same email, so no
+ * duplicate row). Attempts whose email matches a profile are
+ * genuine repeat tries and stay only in duplicate alerts.
  */
-export interface PendingCreator {
+export interface ActiveCreator {
   email: string
   attemptedAtMs: number
   deviceLabel: string
 }
 
-export function pendingCreatorsFromAttempts(
+export function activeCreatorsFromAttempts(
   attempts: Array<{ email: string; attemptedAtMs: number; deviceLabel: string }>,
   profileEmails: Iterable<string>,
-): PendingCreator[] {
+): ActiveCreator[] {
   const known = new Set(
     [...profileEmails].map((e) => e.trim().toLowerCase()).filter(Boolean),
   )
-  const byEmail = new Map<string, PendingCreator>()
+  const byEmail = new Map<string, ActiveCreator>()
   for (const a of attempts) {
     const email = a.email.trim().toLowerCase()
     if (!email || known.has(email)) continue
@@ -60,4 +60,10 @@ export function pendingCreatorsFromAttempts(
     }
   }
   return [...byEmail.values()].sort((a, b) => b.attemptedAtMs - a.attemptedAtMs)
+}
+
+/** Display name for an active creator before the profile doc syncs. */
+export function activeCreatorDisplayName(email: string): string {
+  const prefix = email.split('@')[0]?.trim()
+  return prefix || 'Trader'
 }
