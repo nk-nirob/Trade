@@ -85,13 +85,24 @@ function validPersistedAccount(data: unknown, userId: string): PersistedAccount 
   return account
 }
 
-function firestorePayload(account: PersistedAccount): Record<string, unknown> {
-  // Firestore cannot store `undefined`; strip optional fields.
-  const payload: Record<string, unknown> = { ...account }
-  for (const key of Object.keys(payload)) {
-    if (payload[key] === undefined) delete payload[key]
+/** Deep-strip `undefined` (Firestore rejects it anywhere, incl.
+ * nested position/history records — one undefined optional field
+ * failed the WHOLE account save, so balance/history never synced
+ * and showed wrong/missing on other devices, 2026-12-27). */
+export function cleanFirestoreValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cleanFirestoreValue)
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) out[key] = cleanFirestoreValue(v)
+    }
+    return out
   }
-  return payload
+  return value
+}
+
+function firestorePayload(account: PersistedAccount): Record<string, unknown> {
+  return cleanFirestoreValue(account) as Record<string, unknown>
 }
 
 export class FirestoreAccountPersistence implements AccountPersistence {

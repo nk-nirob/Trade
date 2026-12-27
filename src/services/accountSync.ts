@@ -88,7 +88,7 @@ export function mergeConcurrentAccounts(
       historyById.set(record.id, record)
     }
   }
-  const history = [...historyById.values()].sort((a, b) => a.createdAt - b.createdAt)
+  const history = [...historyById.values()].sort((a, b) => b.createdAt - a.createdAt)
   const closedIds = new Set(
     history.filter((h) => h.status === 'CLOSED').map((h) => h.id),
   )

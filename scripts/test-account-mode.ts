@@ -365,6 +365,20 @@ async function main(): Promise<void> {
   e9.syncRealBalanceFromProfile(110)
   assertClose(e9.getRealBalance(), 133.45, 'later deposit delta added exactly once')
 
+  // 9. Trade history showing (2026-12-27): restored oldest-first
+  // history must list newest first, recent trades never hidden.
+  const svc3 = new DemoTradingService(() => 100_000)
+  svc3.restore({
+    positions: [],
+    history: Array.from({ length: 150 }, (_, i) => ({
+      id: `h${i}`, userId: 'u3', symbol: 'NKB', side: 'BUY' as const,
+      direction: 'UP' as const, amountUsd: 1, priceUsd: 100,
+      status: 'CLOSED' as const, createdAt: i, pnlUsd: 0.9, outcome: 'WIN' as const,
+    })),
+  })
+  const hist = await svc3.listTradeHistory('u3', 500)
+  assert(hist.length === 150 && hist[0].id === 'h149' && hist[149].id === 'h0', 'history newest first, all shown')
+
   if (failures > 0) {
     console.error(`\n${failures} account-mode test(s) failed.`)
     process.exitCode = 1

@@ -317,7 +317,13 @@ export class DemoTradingService implements TradingService {
   }
 
   async listTradeHistory(userId: string, limit = 50): Promise<TradeRecord[]> {
-    return this.history.filter((h) => h.userId === userId).slice(0, limit)
+    // Newest first ALWAYS (the owner, 2026-12-27: trade history
+    // not showing). Restored/merged history can be oldest-first;
+    // slicing that hid every recent trade beyond the limit.
+    return this.history
+      .filter((h) => h.userId === userId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limit)
   }
 
   /** Snapshot in-memory state so the persistence layer can save it. */

@@ -442,7 +442,7 @@ export class TradeEngine {
 
   async getSnapshot(): Promise<TradeSnapshot> {
     const openPositions = await this.trading.listOpenPositions(this.userId)
-    const history = await this.trading.listTradeHistory(this.userId, 100)
+    const history = await this.trading.listTradeHistory(this.userId, 500)
     const closed = history.filter((h) => h.status === 'CLOSED')
     return {
       balanceUsd: this.demoBalanceUsd,
