@@ -4488,6 +4488,52 @@ export function mergeLocalAutoPins(
     .slice(-LOCAL_AUTO_PIN_MAX)
 }
 
+/**
+ * Merge the VISIBLE derived Auto pins (owner, 2026-12-27 late:
+ * "candle red colour hoye closing hoy, 1 second por colour + size
+ * change hoye jay — jei candle ekbar jerokom hobe lifetime oirokom
+ * thakbe, sobar kache same candle show korbe").
+ *
+ * Root cause of the 1-second mutation: the derived pin was
+ * replaced wholesale by every scheduler sweep, and its source
+ * trades vanish right after the close (own trades clear on
+ * settle, liveTrades are deleted), so the pin disappeared ~1s
+ * after closing and the bucket recomputed without it — colour
+ * and size changed. The 10-minute retention only helped while a
+ * contribution doc still fed the sweep.
+ *
+ * Rules here:
+ * - A pin whose close has passed is FROZEN forever: an empty
+ *   sweep, changed totals, or a late shared marker can never
+ *   replace or erase it (bounded to the newest pins only).
+ * - A future close's pin follows the latest sweep exactly, so
+ *   genuine totals changes, a manual Confirm, or Auto OFF still
+ *   update/remove it before the close.
+ * - A past-close pin first derived after the close (device opened
+ *   late, contribution landed late) is accepted once, then frozen
+ *   — every device converges on the same deterministic pin.
+ */
+export function mergeDerivedAutoPins(
+  existing: readonly MarketEvent[],
+  incoming: readonly MarketEvent[],
+  nowMs: number,
+): MarketEvent[] {
+  const byClose = new Map<number, MarketEvent>()
+  for (const pin of incoming) {
+    const closeMs = pin.candleCloseMs ?? 0
+    if (closeMs > 0) byClose.set(closeMs, pin)
+  }
+  for (const pin of existing) {
+    const closeMs = pin.candleCloseMs ?? 0
+    if (closeMs <= 0) continue
+    // Frozen after the close; future pins are sweep-owned.
+    if (closeMs <= nowMs) byClose.set(closeMs, pin)
+  }
+  return [...byClose.values()]
+    .sort((a, b) => (a.candleCloseMs ?? 0) - (b.candleCloseMs ?? 0))
+    .slice(-LOCAL_AUTO_PIN_MAX)
+}
+
 /* ------------------------------------------------------------------ */
 /* Last-20-seconds direction confirm prompt                            */
 /* ------------------------------------------------------------------ */

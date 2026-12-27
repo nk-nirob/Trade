@@ -122,6 +122,7 @@ import {
 } from './marketControl'
 import {
   marketEventsCollection,
+  getSharedMarketEvents,
   setDerivedAutoEvents,
   setLocalAutoEvents,
   parseMarketEvent,
@@ -288,14 +289,13 @@ function syncMarketListeners(markets: OtcPair[]): void {
     if (!allEventUnsubs.has(marketId)) {
       allEventUnsubs.set(
         marketId,
-        subscribeMarketEvents(marketId, (events) => {
-          // Decision/write logic reads SHARED events only: the
-          // derived visual pin must never suppress the shared
-          // marker write that makes the pin permanent.
-          allEventsByMarket.set(
-            marketId,
-            events.filter((e) => e.actorUid !== 'shared-auto'),
-          )
+        subscribeMarketEvents(marketId, () => {
+          // Decision/write logic reads the RAW shared snapshot:
+          // the chart publish holds the frozen derived pin for a
+          // closed candle and filters the late shared marker/ramp
+          // out of the chart events, but the scheduler must still
+          // see that marker or it would rewrite it every sweep.
+          allEventsByMarket.set(marketId, getSharedMarketEvents(marketId))
         }),
       )
     }

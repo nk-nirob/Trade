@@ -45,7 +45,9 @@ import {
   buildDriftEventId,
   capAdminMagnitudes,
   clampAdminGapPct,
+  mergeDerivedAutoPins,
   mergeLocalAutoPins,
+  parseAutoRampEventId,
   parseAutoEqualEventId,
   parseAutoMajorityEventId,
   parseMarketEventsCache,
@@ -205,6 +207,52 @@ function saveCachedEvents(marketId: string, events: readonly MarketEvent[]): voi
   }
 }
 
+const derivedPinsKey = (marketId: string) =>
+  `cryptonixx:derived-auto-pins:v1:${marketId}`
+
+/**
+ * Frozen derived Auto pins persist on-device (no TTL): a closed
+ * candle must reproduce its exact colour/size after refresh,
+ * backfill and recompute, forever — the pin that formed it is
+ * part of that candle's history, not a cache that may expire.
+ * The pin itself is deterministic from the shared contributions,
+ * so every device that derives/persists it holds the same pin.
+ */
+function loadPersistedDerivedPins(marketId: string): MarketEvent[] {
+  try {
+    return parseMarketEventsCache(
+      window.localStorage.getItem(derivedPinsKey(marketId)),
+      marketId,
+    ).filter(
+      (e) => e.actorUid === 'shared-auto' && (e.candleCloseMs ?? 0) > 0,
+    )
+  } catch {
+    return []
+  }
+}
+
+function savePersistedDerivedPins(
+  marketId: string,
+  pins: readonly MarketEvent[],
+): void {
+  try {
+    window.localStorage.setItem(
+      derivedPinsKey(marketId),
+      serializeMarketEventsCache(pins, serverNowMs()),
+    )
+  } catch {
+    try {
+      window.localStorage.setItem(
+        derivedPinsKey(marketId),
+        serializeMarketEventsCache(
+          pins.slice(-Math.ceil(pins.length / 2)),
+          serverNowMs(),
+        ),
+      )
+    } catch { /* storage unavailable — in-memory freeze still holds */ }
+  }
+}
+
 function channelFor(marketId: string): MarketEventChannel {
   let channel = channels.get(marketId)
   if (!channel) {
@@ -224,7 +272,7 @@ function channelFor(marketId: string): MarketEventChannel {
       snapshotEvents: cached,
       optimisticEvents: new Map(),
       localAutoEvents: [],
-      derivedAutoEvents: [],
+      derivedAutoEvents: loadPersistedDerivedPins(marketId),
       listeners: new Set(),
       unsub: null,
       loaded: false,
@@ -232,6 +280,9 @@ function channelFor(marketId: string): MarketEventChannel {
       settlementRequestedAtMs: null,
     }
     channels.set(marketId, channel)
+    // First frame already carries the frozen derived pins, so a
+    // refresh never renders the plain bucket then mutates it.
+    publishChannelEvents(channel)
   }
   return channel
 }
@@ -246,17 +297,37 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   // the shared marker write is denied/slow (settlement loss with
   // majority-colour candle was the owner's report). A landed
   // shared marker for the same close supersedes the derived pin.
+  const nowMs = serverNowMs()
   const sharedMarkerCloses = new Set<number>()
   for (const event of channel.snapshotEvents) {
     const marker =
       parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
     if (marker !== null) sharedMarkerCloses.add(marker.candleCloseMs)
   }
+  // Frozen closes: once a derived pin's candle has closed, that
+  // pin IS the candle — a shared marker/ramp landing late (its
+  // target can differ by the totals it saw) must not rewrite the
+  // closed bucket's colour/size on this device. The shared events
+  // stay in snapshotEvents for the scheduler/settlement readers;
+  // only the chart publish holds the frozen pin. Before the close
+  // a landed shared marker still supersedes the derived pin.
+  const frozenCloses = new Set(
+    channel.derivedAutoEvents
+      .filter((e) => (e.candleCloseMs ?? 0) > 0 && (e.candleCloseMs ?? 0) <= nowMs)
+      .map((e) => e.candleCloseMs as number),
+  )
   const merged = [
-    ...channel.snapshotEvents,
+    ...channel.snapshotEvents.filter((event) => {
+      const autoClose =
+        parseAutoMajorityEventId(event.id)?.candleCloseMs ??
+        parseAutoEqualEventId(event.id)?.candleCloseMs ??
+        parseAutoRampEventId(event.id)?.candleCloseMs
+      return autoClose === undefined || !frozenCloses.has(autoClose)
+    }),
     ...channel.derivedAutoEvents.filter((event) => {
       const marker =
         parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
+      if (marker !== null && frozenCloses.has(marker.candleCloseMs)) return true
       return marker === null || !sharedMarkerCloses.has(marker.candleCloseMs)
     }),
   ]
@@ -305,8 +376,28 @@ export function setLocalAutoEvents(marketId: string, events: MarketEvent[]): voi
  */
 export function setDerivedAutoEvents(marketId: string, events: MarketEvent[]): void {
   const channel = channelFor(marketId)
-  channel.derivedAutoEvents = events
+  // Freeze past closes forever (mergeDerivedAutoPins): the sweep
+  // source trades vanish on settle, so replacing wholesale made
+  // the pin — and the closed candle's colour/size — vanish ~1s
+  // after closing. Persisted so refresh/backfill reproduce the
+  // exact closed OHLC.
+  channel.derivedAutoEvents = mergeDerivedAutoPins(
+    channel.derivedAutoEvents,
+    events,
+    serverNowMs(),
+  )
+  savePersistedDerivedPins(marketId, channel.derivedAutoEvents)
   publishChannelEvents(channel)
+}
+
+/**
+ * Raw shared Firestore events (no derived-pin chart filtering) —
+ * for the Auto scheduler's decision/write logic, which must see
+ * a landed shared marker even when the chart publish holds the
+ * frozen derived pin for that closed candle.
+ */
+export function getSharedMarketEvents(marketId: string): MarketEvent[] {
+  return channels.get(marketId)?.snapshotEvents ?? []
 }
 
 /** Latest known SHARED events for one market (empty until first snapshot). */

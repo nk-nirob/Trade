@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, exactAutoMagnitudes, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, mergeDerivedAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, exactAutoMagnitudes, type LiveTradeDoc } from '../src/services/marketControl.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
 const close = 1767000060000
@@ -306,7 +306,7 @@ console.log('majority settlement fallback tests pass')
   assert.ok(schedSrc.includes('setDerivedAutoEvents('), 'derived pin published to chart')
   assert.ok(schedSrc.includes('mergeAutoTrades(autoContributionsCache, liveTradesCache)'), 'derived from shared contributions + own/admin fallback')
   assert.ok(schedSrc.includes('Markers FIRST'), 'marker transaction separate from ramp')
-  assert.ok(schedSrc.includes("e.actorUid !== 'shared-auto'"), 'derived pin never suppresses shared marker write')
+  assert.ok(schedSrc.includes('getSharedMarketEvents(marketId)'), 'derived pin never suppresses shared marker write')
   const eventsSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
   assert.ok(eventsSrc.includes('derivedAutoEvents'), 'chart channel carries derived pin')
 }
@@ -352,3 +352,59 @@ console.log('derived shared visual pin tests pass')
     'contribution failure keeps retrying, never masked')
 }
 console.log('one-sided $0.40 height candle tests pass')
+
+
+// Closed-candle immutability (owner screenshot 2026-12-27 late:
+// red candle closes, 1s later colour + size change; lifetime same,
+// same candle for everyone). Root cause: derived pin replaced
+// wholesale each sweep; source trades vanish on settle, pin
+// vanished, bucket recomputed plain.
+{
+  const setting = autoModeSettingFor(EMPTY_MARKET_SETTINGS, 'usd-bdt')
+  const derived = localAutoPinEvents({
+    trades: shot, events: [], market, marketId: 'usd-bdt', setting,
+    nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000,
+  })
+  assert.equal(derived.length, 1)
+  const bucketStart = (close - 60000) / 1000
+  const atClose = adjustedClosedCandle('USD/BDT', 122.5, derived, bucketStart, 60)
+  assert.ok(atClose.close < atClose.open, 'closed red (minority DOWN)')
+  // 1s after close: trades settled/cleared, sweep returns no pin.
+  const afterSettle = mergeDerivedAutoPins(derived, [], close + 1000)
+  assert.deepEqual(afterSettle, derived, 'pin survives source trades vanishing')
+  assert.deepEqual(
+    adjustedClosedCandle('USD/BDT', 122.5, afterSettle, bucketStart, 60),
+    atClose, 'colour + size identical 1s after close')
+  // Lifetime: empty sweeps a day / a year later erase nothing.
+  assert.deepEqual(mergeDerivedAutoPins(afterSettle, [], close + 86_400_000), derived)
+  assert.deepEqual(mergeDerivedAutoPins(afterSettle, [], close + 31_536_000_000), derived)
+  // Late opposite candidate / late shared marker totals cannot rewrite.
+  const lateOpposite = [{ ...derived[0], direction: 'DOWN' as const, upTotalUsd: 1, downTotalUsd: 9 }]
+  assert.deepEqual(mergeDerivedAutoPins(derived, lateOpposite, close + 5000), derived)
+  // Future close still follows the sweep: genuine update replaces,
+  // manual/Auto-OFF empty sweep removes before the close.
+  const futurePin = [{ ...derived[0], candleCloseMs: close + 60000 }]
+  const futureUpdate = [{ ...futurePin[0], direction: 'DOWN' as const }]
+  assert.equal(mergeDerivedAutoPins(futurePin, futureUpdate, close)[0].direction, 'DOWN')
+  assert.equal(mergeDerivedAutoPins(futurePin, [], close).length, 0)
+  // Late opener: past pin first derived after close accepted once, then frozen.
+  const lateFirst = mergeDerivedAutoPins([], derived, close + 120_000)
+  assert.deepEqual(lateFirst, derived)
+  assert.deepEqual(mergeDerivedAutoPins(lateFirst, lateOpposite, close + 180_000), derived)
+  // Refresh roundtrip: persisted pin (no TTL) reproduces exact OHLC.
+  const restored = parseMarketEventsCache(
+    serializeMarketEventsCache(derived, close), 'usd-bdt')
+  assert.deepEqual(
+    adjustedClosedCandle('USD/BDT', 122.5, restored, bucketStart, 60), atClose)
+  // Source guards: channel freezes + persists, late shared auto
+  // events filtered from chart publish, scheduler reads raw shared.
+  const meSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
+  assert.ok(meSrc.includes('mergeDerivedAutoPins('), 'derived pins merged, not replaced')
+  assert.ok(meSrc.includes('derived-auto-pins:v1'), 'frozen pins persisted')
+  assert.ok(meSrc.includes('frozenCloses'), 'late marker cannot rewrite closed candle')
+  assert.ok(meSrc.includes('getSharedMarketEvents'), 'raw shared reader for scheduler')
+  const schedSrc2 = readFileSync('src/services/nkbScheduler.ts', 'utf8')
+  assert.ok(schedSrc2.includes('getSharedMarketEvents(marketId)'),
+    'scheduler sees landed marker despite chart freeze')
+}
+console.log('closed candle immutability (derived pin freeze) tests pass')
