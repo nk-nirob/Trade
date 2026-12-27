@@ -76,5 +76,10 @@ self.addEventListener('notificationclick', (event) => {
 
 self.addEventListener('fetch', (event) => {
   // Network-only: installability without any stale-shell risk.
+  // Only intercept plain http(s) GETs — POSTs, extension schemes
+  // and opaque requests must go straight to the browser, or a
+  // failed respondWith can break page/manifest/icon loads.
+  if (event.request.method !== 'GET') return
+  if (!event.request.url.startsWith('http')) return
   event.respondWith(fetch(event.request))
 })

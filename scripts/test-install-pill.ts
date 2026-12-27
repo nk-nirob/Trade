@@ -53,7 +53,7 @@ check('main registers SW + captures install prompt early',
 // --- Shared prompt service wiring ---
 const installApp = read('src/services/installApp.ts')
 check('promptInstall fires deferred prompt()',
-  installApp.includes('export async function promptInstall') &&
+  installApp.includes('export function promptInstall') &&
     installApp.includes('promptEvent.prompt()'))
 check('service adopts inline-captured prompt',
   installApp.includes('__nsTraderInstallPrompt'))
@@ -147,10 +147,33 @@ if (failures > 0) {
 check('banner compact top bar on phone (does not cover Buy/Sell)',
   banner.includes('top-[4.25rem]') && !banner.includes('bottom-20'))
 check('banner shows clear guidance when prompt unavailable',
-  banner.includes('installGuidanceText') && banner.includes('showGuidance && !installPrompt'))
+  banner.includes('resolveInstallGuidance') && banner.includes('guidance && !installPrompt'))
 check('SW registered immediately, not on window load',
   main.includes("navigator.serviceWorker") && !main.includes("addEventListener('load'"))
 check('guidance covers Android/desktop/iOS steps',
   installApp.includes('installGuidanceText') &&
     installApp.includes('Add to Home Screen') &&
     installApp.includes('address bar'))
+
+// --- Dialog-not-opening audit (2026-12-27, phone + desktop) ---
+check('prompt() called synchronously in tap handler (no await before)',
+  installApp.includes('promptResult = promptEvent.prompt()') &&
+    !installApp.includes('await promptEvent.prompt()'))
+check('already-installed detection via getInstalledRelatedApps',
+  installApp.includes('getInstalledRelatedApps') &&
+    installApp.includes('already installed on this device'))
+check('guidance resolves real blocker (already installed vs menu steps)',
+  installApp.includes('resolveInstallGuidance') &&
+    banner.includes('resolveInstallGuidance'))
+check('SW fetch only intercepts http GET (manifest/icons never broken)',
+  sw.includes("event.request.method !== 'GET'") &&
+    sw.includes("startsWith('http')"))
+check('manifest screenshots + display_override (richer install dialog)',
+  Array.isArray(manifest.screenshots) &&
+    manifest.screenshots[0].sizes === '1200x630' &&
+    manifest.display_override.includes('standalone'))
+check('admin manifest screenshots + display_override',
+  Array.isArray(adminManifest.screenshots) &&
+    adminManifest.display_override.includes('standalone'))
+check('vercel serves manifests no-cache as manifest+json',
+  read('vercel.json').includes('application/manifest+json'))

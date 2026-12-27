@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Download, X } from 'lucide-react'
 import {
   INSTALL_BANNER_DISMISS_KEY,
-  installGuidanceText,
+  resolveInstallGuidance,
   isInstalledAppDisplay,
   promptInstall,
   shouldShowInstallBanner,
@@ -24,7 +24,7 @@ export default function InstallAppBanner({
   isRegistered: boolean
 }) {
   const [installPrompt, setInstallPrompt] = useState(false)
-  const [showGuidance, setShowGuidance] = useState(false)
+  const [guidance, setGuidance] = useState<string | null>(null)
   const [installed, setInstalled] = useState(isInstalledAppDisplay)
   const [sessionDismissed, setSessionDismissed] = useState<boolean>(() => {
     try {
@@ -76,8 +76,10 @@ export default function InstallAppBanner({
         <button
           type="button"
           onClick={() => {
-            void promptInstall().then((outcome) => {
-              if (outcome === 'unavailable') setShowGuidance(true)
+            void promptInstall().then(async (outcome) => {
+              if (outcome === 'unavailable') {
+                setGuidance(await resolveInstallGuidance('CRYPTONIXX'))
+              }
               if (outcome === 'accepted') dismiss()
             })
           }}
@@ -94,9 +96,9 @@ export default function InstallAppBanner({
           <X className="h-4 w-4" />
         </button>
       </div>
-      {showGuidance && !installPrompt && (
+      {guidance && !installPrompt && (
         <p className="mt-2 rounded-xl bg-ink-800 px-3 py-2 text-xs leading-relaxed text-slate-200">
-          {installGuidanceText('CRYPTONIXX')}
+          {guidance}
         </p>
       )}
       <button

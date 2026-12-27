@@ -165,23 +165,65 @@ export function subscribeInstallPrompt(
  * when the dialog showed, or 'unavailable' when Chrome has not
  * offered a prompt (caller then shows guidance).
  */
-export async function promptInstall(): Promise<
+export function promptInstall(): Promise<
   'accepted' | 'dismissed' | 'unavailable'
 > {
   captureInstallPromptEarly()
   adoptStoredInstallPrompt()
   const promptEvent = deferredInstallPrompt
-  if (!promptEvent) return 'unavailable'
+  if (!promptEvent) return Promise.resolve('unavailable')
   // A prompt event can be used only once.
   deferredInstallPrompt = null
-  notifyInstallPromptListeners()
-  try {
-    await promptEvent.prompt()
-    const choice = await promptEvent.userChoice
-    return choice?.outcome ?? 'accepted'
-  } catch {
-    return 'unavailable'
+  if (typeof window !== 'undefined') {
+    ;(
+      window as unknown as {
+        __nsTraderInstallPrompt?: BeforeInstallPromptEvent | null
+      }
+    ).__nsTraderInstallPrompt = null
   }
+  notifyInstallPromptListeners()
+  // Call prompt() synchronously inside the tap/click handler so
+  // Chrome treats it as the user's own install action and opens
+  // the dialog immediately (no awaited work before it).
+  let promptResult: Promise<void>
+  try {
+    promptResult = promptEvent.prompt()
+  } catch {
+    return Promise.resolve('unavailable')
+  }
+  return promptResult
+    .then(() => promptEvent.userChoice)
+    .then((choice) => choice?.outcome ?? 'accepted')
+    .catch(() => 'unavailable' as const)
+}
+
+/**
+ * True when this app (same manifest identity) is already installed
+ * on the device — e.g. an older CRYPTONIXX/NS Trader install with
+ * the same id/scope. Chrome then never fires beforeinstallprompt
+ * again, so the dialog cannot open until the old app is removed.
+ */
+export async function isAppAlreadyInstalled(): Promise<boolean> {
+  try {
+    const nav = navigator as Navigator & {
+      getInstalledRelatedApps?: () => Promise<unknown[]>
+    }
+    if (!nav.getInstalledRelatedApps) return false
+    const apps = await nav.getInstalledRelatedApps()
+    return Array.isArray(apps) && apps.length > 0
+  } catch {
+    return false
+  }
+}
+
+/** Guidance that names the real blocker when Chrome offers no dialog. */
+export async function resolveInstallGuidance(
+  appName = 'CRYPTONIXX',
+): Promise<string> {
+  if (await isAppAlreadyInstalled()) {
+    return `The ${appName} app is already installed on this device, so Chrome will not show the install dialog again. Open the installed app, or uninstall the old app first and then tap Install again for a fresh install.`
+  }
+  return installGuidanceText(appName)
 }
 
 /** Clear steps when Chrome has not offered an install prompt. */

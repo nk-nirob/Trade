@@ -9,6 +9,19 @@
   ],
   "headers": [
     {
+      "source": "/(manifest.webmanifest|manifest-admin.webmanifest)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/manifest+json"
+        }
+      ]
+    },
+    {
       "source": "/",
       "headers": [
         {

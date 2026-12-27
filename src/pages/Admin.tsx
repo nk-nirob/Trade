@@ -87,7 +87,7 @@ import UserDetailPanel from '../components/admin/UserDetailPanel'
 import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
 import {
-  installGuidanceText,
+  resolveInstallGuidance,
   isInstalledAppDisplay,
   isIosDevice,
   promptInstall,
@@ -506,7 +506,7 @@ export default function Admin({
   // browser install prompt; installed (standalone) app gets the
   // same permission flow, ready for push delivery.
   const [installPrompt, setInstallPrompt] = useState(false)
-  const [installGuidance, setInstallGuidance] = useState(false)
+  const [installGuidance, setInstallGuidance] = useState<string | null>(null)
   const [installDismissed, setInstallDismissed] = useState(false)
   // Same as user panel (the owner, 2026-12-26: "admin panel er o
   // download ta amon kore dew"): pressing Install starts Chrome's
@@ -1102,15 +1102,19 @@ export default function Admin({
                 {isIosDevice()
                   ? ' On iPhone: tap Share, then Add to Home Screen, open the app, sign in to the Admin Panel and allow notifications.'
                   : installGuidance && !installPrompt
-                    ? ` ${installGuidanceText('CRYPTONIXX Admin')}`
+                    ? ` ${installGuidance}`
                     : ''}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    void promptInstall().then((outcome) => {
-                      if (outcome === 'unavailable') setInstallGuidance(true)
+                    void promptInstall().then(async (outcome) => {
+                      if (outcome === 'unavailable') {
+                        setInstallGuidance(
+                          await resolveInstallGuidance('CRYPTONIXX Admin'),
+                        )
+                      }
                     })
                   }}
                   className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90"

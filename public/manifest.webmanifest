@@ -33,5 +33,20 @@
   "categories": [
     "finance",
     "productivity"
+  ],
+  "lang": "en",
+  "dir": "ltr",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "screenshots": [
+    {
+      "src": "/og-image.png",
+      "sizes": "1200x630",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "CRYPTONIXX trading platform"
+    }
   ]
 }

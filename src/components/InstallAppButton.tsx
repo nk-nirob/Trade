@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Download, X } from 'lucide-react'
 import {
   isInstalledAppDisplay,
-  installGuidanceText,
+  resolveInstallGuidance,
   promptInstall,
   shouldShowInstallButton,
   subscribeInstallPrompt,
@@ -26,7 +26,7 @@ export default function InstallAppButton({
 }) {
   const [installPrompt, setInstallPrompt] = useState(false)
   const [installed, setInstalled] = useState(isInstalledAppDisplay)
-  const [showGuidance, setShowGuidance] = useState(false)
+  const [guidance, setGuidance] = useState<string | null>(null)
   const wrapRef = useRef<HTMLSpanElement>(null)
 
   useEffect(() => {
@@ -40,15 +40,15 @@ export default function InstallAppButton({
   }, [])
 
   useEffect(() => {
-    if (!showGuidance) return
+    if (!guidance) return
     const onPointerDown = (event: PointerEvent) => {
       if (!wrapRef.current?.contains(event.target as Node)) {
-        setShowGuidance(false)
+        setGuidance(null)
       }
     }
     document.addEventListener('pointerdown', onPointerDown)
     return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [showGuidance])
+  }, [guidance])
 
   if (!shouldShowInstallButton({ isInstalled: installed })) return null
 
@@ -60,17 +60,20 @@ export default function InstallAppButton({
         title="Install app"
         className={className}
         onClick={() => {
-          if (installPrompt) {
-            // Pressing download starts Chrome's install dialog now.
-            void promptInstall()
-          } else {
-            setShowGuidance((v) => !v)
-          }
+          // Pressing download starts Chrome's install dialog now;
+          // only when Chrome offered none do we explain why.
+          void promptInstall().then(async (outcome) => {
+            if (outcome === 'unavailable') {
+              setGuidance(
+                guidance ? null : await resolveInstallGuidance(appName),
+              )
+            }
+          })
         }}
       >
         <Download className="h-5 w-5" />
       </button>
-      {showGuidance && (
+      {guidance && !installPrompt && (
         <span className="absolute top-full right-0 z-[95] mt-2 block w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-ink-600 bg-ink-900 p-3 shadow-2xl">
           <span className="flex items-start justify-between gap-2">
             <span className="text-sm font-bold text-white">
@@ -79,14 +82,14 @@ export default function InstallAppButton({
             <button
               type="button"
               aria-label="Close install guidance"
-              onClick={() => setShowGuidance(false)}
+              onClick={() => setGuidance(null)}
               className="rounded-lg p-0.5 text-slate-400 hover:bg-ink-800 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
           </span>
           <span className="mt-1 block text-xs text-slate-400">
-            {installGuidanceText(appName)}
+            {guidance}
           </span>
         </span>
       )}
