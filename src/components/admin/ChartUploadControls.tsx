@@ -202,7 +202,7 @@ export default function ChartUploadControls({
   useEffect(() => {
     const setting = settings?.autoMode[selectedId]
     setThreshold(String(setting?.thresholdUsd ?? 100))
-    setAutoEnabled(setting?.enabled === true)
+    setAutoEnabled(setting?.enabled !== false)
   }, [settings, selectedId])
 
   const stats = parsedRows ? uploadedChartStats(parsedRows) : null

@@ -91,6 +91,8 @@ import {
   majorityLosingDirectionForClose,
   majorityPinForClose,
   safetyGapCloseTarget,
+  autoModeSettingFor,
+  localAutoPinEvents,
   buildConfirmGapEventId,
   confirmGapPins,
   isAutoSweepWindow,
@@ -115,13 +117,14 @@ import {
 } from './marketControl'
 import {
   marketEventsCollection,
+  setLocalAutoEvents,
   parseMarketEvent,
   subscribeMarketEvents,
 } from './marketEvents'
 import { subscribeMarketSettings } from './marketSettings'
 import { serverNowMs, subscribeServerClock } from './serverClock'
 import { subscribeAllLiveTrades } from './liveTrades'
-import { mergeAutoTrades, subscribeAutoContributions } from './autoTotals'
+import { getOwnAutoTrades, mergeAutoTrades, subscribeAutoContributions } from './autoTotals'
 import { CHART_TIMEFRAMES } from './otcPairs'
 import { publishSignals } from './signals'
 import { subscribeChartUploads } from './chartUploads'
@@ -168,7 +171,7 @@ let autoContributionsCache: LiveTradeDoc[] = []
 let autoContributionsUnsub: (() => void) | null = null
 /** Trades Auto decides from: admin liveTrades + free contributions. */
 function autoTrades(): LiveTradeDoc[] {
-  return mergeAutoTrades(liveTradesCache, autoContributionsCache)
+  return mergeAutoTrades(mergeAutoTrades(liveTradesCache, autoContributionsCache), getOwnAutoTrades())
 }
 let liveTradesUnsub: (() => void) | null = null
 let latestSettings: MarketSettings | null = null
@@ -485,9 +488,15 @@ function sweepAutoMode(): void {
 
   for (const market of latestMarkets) {
     const marketId = marketIdOf(market)
-    const setting = latestSettings.autoMode[marketId]
-    if (!setting?.enabled) continue
+    const setting = autoModeSettingFor(latestSettings, marketId)
     const events = allEventsByMarket.get(marketId) ?? []
+    // Local height pin first: forms the minority height-limit
+    // candle on this client even when shared Auto writes are
+    // denied (rules unpublished) or no admin is online.
+    setLocalAutoEvents(marketId, localAutoPinEvents({
+      trades: autoTrades(), events, market, marketId, setting, nowMs: now,
+    }))
+    if (!setting.enabled) continue
 
     for (const candleCloseMs of closes) {
       const timeframeSeconds = largestTimeframeClosingAt(candleCloseMs)
@@ -901,7 +910,7 @@ function sweepSignals(): void {
       const signal = decideSignal({
         totals,
         thresholdUsd: setting?.thresholdUsd ?? 100,
-        autoEnabled: setting?.enabled === true,
+        autoEnabled: setting?.enabled !== false,
         trend,
       })
       entries.push({

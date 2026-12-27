@@ -169,6 +169,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
+import { setOwnAutoTrades } from '../services/autoTotals'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
 import {
@@ -1648,6 +1649,13 @@ export default function Trade({
     const openReal = snapshot.openPositions.filter(
       (pos) => (pos.accountMode ?? 'demo') === 'real',
     )
+    setOwnAutoTrades(openReal.map((pos) => ({
+      id: pos.id, uid: user.uid, marketId: marketIdForSymbol(pos.symbol),
+      symbol: pos.symbol, direction: pos.direction, amountUsd: pos.amountUsd,
+      entryPrice: pos.entryPriceUsd,
+      expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
+      createdAtMs: pos.createdAt, timeframeSeconds: pos.durationSeconds,
+    })))
     const openIds = new Set(openReal.map((pos) => pos.id))
     for (const id of [...publishedLiveTradeIdsRef.current]) {
       if (!openIds.has(id)) {

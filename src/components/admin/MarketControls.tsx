@@ -78,7 +78,7 @@ function autoEditsFromSettings(
     const id = marketIdOf(market)
     const setting = settings.autoMode[id]
     edits[id] = {
-      enabled: setting?.enabled === true,
+      enabled: setting?.enabled !== false,
       threshold: String(setting?.thresholdUsd ?? 100),
       gap: String(setting?.gapPct ?? DEFAULT_AUTO_GAP_PCT),
     }

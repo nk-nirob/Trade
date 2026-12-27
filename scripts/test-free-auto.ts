@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { decideAutoForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
 
 const close = 1767000060000
 const mk = (id: string, direction: 'UP' | 'DOWN', amountUsd: number, entryPrice: number): LiveTradeDoc => ({
@@ -30,4 +30,19 @@ assert.ok(sched.includes('subscribeAutoContributions'))
 const rules = readFileSync('firestore.rules', 'utf8')
 assert.ok(rules.includes('validFreeAutoEventCreate') && rules.includes('autoTradeTotals'))
 assert.ok(rules.includes("d.magnitudePct <= 0.100001"))
+// Screenshot scenario: 2x $1 UP vs 1x $1 DOWN, no saved Auto setting,
+// no shared events (rules unpublished) -> local pin forms height candle.
+assert.equal(autoModeSettingFor(EMPTY_MARKET_SETTINGS, 'usd-bdt').enabled, true)
+assert.equal(autoModeSettingFor({customMarkets:[],overrides:{},autoMode:{'usd-bdt':{enabled:false,thresholdUsd:100,gapPct:0.05}}}, 'usd-bdt').enabled, false)
+const shot = [mk('u1','UP',1,122.90), mk('u2','UP',1,122.92), mk('d1','DOWN',1,122.88)]
+const market = { symbol: 'USD/BDT', basePrice: 122.5 } as never
+const pins = localAutoPinEvents({ trades: shot, events: [], market, marketId: 'usd-bdt', setting: autoModeSettingFor(EMPTY_MARKET_SETTINGS,'usd-bdt'), nowMs: close - 3000 })
+assert.equal(pins.length, 1)
+assert.equal(majorityLosingDirectionForClose(pins, close), 'UP')
+const open = adjustedPriceAtMs('USD/BDT', 122.5, [], close - 60000)
+const pinnedClose = adjustedPriceAtMs('USD/BDT', 122.5, pins, close - 1)
+assert.ok(pinnedClose <= open * (1 - 0.001) + 1e-9, `height close ${pinnedClose} vs open ${open}`)
+assert.ok(pinnedClose < 122.88, 'majority UP entries crossed, minority DOWN wins by price')
+// Shared marker wins: no local pin when shared exists
+assert.equal(localAutoPinEvents({ trades: shot, events: pins, market, marketId: 'usd-bdt', setting: autoModeSettingFor(EMPTY_MARKET_SETTINGS,'usd-bdt'), nowMs: close - 3000 }).length, 0)
 console.log('test-free-auto: all checks pass')

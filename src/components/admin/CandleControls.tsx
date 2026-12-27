@@ -447,7 +447,7 @@ export default function CandleControls() {
   useEffect(() => {
     if (autoDirtyRef.current || settings === null) return
     const setting = settings.autoMode[activeMarketId]
-    setAutoEnabled(setting?.enabled === true)
+    setAutoEnabled(setting?.enabled !== false)
     setAutoThreshold(String(setting?.thresholdUsd ?? 100))
     setAutoGap(String(setting?.gapPct ?? DEFAULT_AUTO_GAP_PCT))
   }, [settings, activeMarketId])
@@ -549,7 +549,7 @@ export default function CandleControls() {
   const savedAuto = settings?.autoMode[activeMarketId]
   const fallback = confirmFallback({
     confirmedDirection,
-    autoEnabled: savedAuto?.enabled === true,
+    autoEnabled: savedAuto?.enabled !== false,
     thresholdUsd: savedAuto?.thresholdUsd ?? 100,
     totals: confirmTotals,
   })
@@ -1047,7 +1047,7 @@ export default function CandleControls() {
             }. The next candle returns to Auto Mode unless you control it too.`
           : drift !== null
             ? `Drifting slowly ${drift.direction} by your press. Auto Mode still decides this close unless you confirm UP or DOWN in the last 20 seconds.`
-            : savedAuto?.enabled === true
+            : savedAuto?.enabled !== false
               ? 'Auto Mode active — the larger live-dollar side loses. It stays Auto even while you are in this panel; control a candle (confirm in its last 20 seconds) to take that one candle manually.'
               : 'Auto Mode is OFF for this market (saved setting), so candles close naturally. Turn Auto ON below and Save; manual confirm still works per candle.'}
       </p>
@@ -1099,12 +1099,12 @@ export default function CandleControls() {
         <p className="mt-2.5 rounded-lg border border-ink-600 bg-ink-800/60 px-3 py-2 text-xs text-slate-300">
           Auto Mode (saved):{' '}
           <strong className="text-white">
-            {savedAuto?.enabled === true ? 'ON' : 'OFF'}
+            {savedAuto?.enabled !== false ? 'ON' : 'OFF'}
           </strong>
           {' · '}At this close UP {formatUsd(confirmTotals.upUsd)} vs DOWN{' '}
           {formatUsd(confirmTotals.downUsd)}
           {' · '}
-          {savedAuto?.enabled !== true
+          {savedAuto?.enabled === false
             ? 'Auto is OFF, so the candle closes naturally — turn Auto ON and Save.'
             : confirmTotals.upUsd === 0 && confirmTotals.downUsd === 0
               ? 'no live trades at this close, Auto decides nothing (Demo trades never count).'

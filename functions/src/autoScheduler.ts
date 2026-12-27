@@ -30,6 +30,7 @@ import {
   CANDLE_HEIGHT_LIMIT_PCT,
   EMPTY_MARKET_SETTINGS,
   adjustedPriceAtMs,
+  autoModeSettingFor,
   safetyGapCloseTarget,
   autoRampFactorAt,
   buildAutoEqualEventId,
@@ -164,8 +165,8 @@ export function planAutoWrites(input: {
 
   for (const market of markets) {
     const marketId = marketIdOf(market)
-    const setting = settings.autoMode[marketId]
-    if (!setting?.enabled) continue
+    const setting = autoModeSettingFor(settings, marketId)
+    if (!setting.enabled) continue
     const events = eventsByMarket.get(marketId) ?? []
 
     for (const candleCloseMs of closes) {
@@ -368,7 +369,7 @@ async function loadSweepInputs(db: Firestore, nowMs: number) {
     : EMPTY_MARKET_SETTINGS
   const markets = mergeMarkets(settings)
   const autoMarkets = markets.filter(
-    (m) => settings.autoMode[marketIdOf(m)]?.enabled,
+    (m) => autoModeSettingFor(settings, marketIdOf(m)).enabled,
   )
   if (autoMarkets.length === 0) {
     return { settings, markets, trades: [] as LiveTradeDoc[], eventsByMarket: new Map() }

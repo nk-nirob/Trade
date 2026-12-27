@@ -122,6 +122,26 @@ export const EMPTY_MARKET_SETTINGS: MarketSettings = {
   autoMode: {},
 }
 
+/**
+ * Auto Mode is ON by default for every market (the owner,
+ * 2026-12-27: minority height candle was not forming because a
+ * market with no saved Auto setting was treated as OFF, so no
+ * deciding pin was ever written). Only an explicitly saved
+ * `enabled: false` turns it off.
+ */
+export function autoModeSettingFor(
+  settings: MarketSettings | null | undefined,
+  marketId: string,
+): AutoModeSetting {
+  return (
+    settings?.autoMode[marketId] ?? {
+      enabled: true,
+      thresholdUsd: 100,
+      gapPct: DEFAULT_AUTO_GAP_PCT,
+    }
+  )
+}
+
 export const MAX_CUSTOM_MARKETS = 50
 /**
  * Default Auto deciding margin beyond the losing entry extreme.
@@ -4053,6 +4073,105 @@ export function decideAutoForClose(input: {
     majorityEntryExtreme:
       decision.majorityDirection === 'UP' ? upExtreme : downExtreme,
   }
+}
+
+/**
+ * Local Auto pin overlay (the owner, 2026-12-27 screenshot: 2x $1 UP
+ * vs 1x $1 DOWN, candle went DOWN but never became the height-limit
+ * candle). Shared pin events only exist when a free-Auto/admin write
+ * lands — before the FINAL-free-auto rules are published those
+ * writes are denied, and with no admin online nothing writes them,
+ * so the minority height candle never formed on the trader's own
+ * chart. This pure helper derives the SAME majority/equal pin
+ * marker locally from the totals this client can see (own open LIVE
+ * trades + anonymous aggregate contributions + admin liveTrades),
+ * so the height-limit candle visibly forms in the last 19s and
+ * closes at the height target even before rules publish. When the
+ * shared marker for a close already exists it wins and no local
+ * pin is emitted; manual directives suppress it (decideAutoForClose).
+ * Local pins are never written to Firestore or cached.
+ */
+export function localAutoPinEvents(input: {
+  trades: readonly LiveTradeDoc[]
+  events: readonly MarketEvent[]
+  market: OtcPair
+  marketId: string
+  setting: AutoModeSetting
+  nowMs: number
+}): MarketEvent[] {
+  if (!input.setting.enabled) return []
+  const out: MarketEvent[] = []
+  const closes = new Set<number>()
+  for (const trade of input.trades) {
+    if (trade.marketId !== input.marketId) continue
+    // Keep the pin through settlement grace after the close.
+    if (trade.expiryMs < input.nowMs - 10_000) continue
+    if (trade.expiryMs > input.nowMs + AUTO_RAMP_WINDOW_MS) continue
+    closes.add(trade.expiryMs)
+  }
+  for (const candleCloseMs of closes) {
+    const timeframeSeconds = largestTimeframeClosingAt(candleCloseMs)
+    if (!isAutoSweepWindow(input.nowMs, candleCloseMs, timeframeSeconds) &&
+        input.nowMs < candleCloseMs + 10_000 && input.nowMs >= candleCloseMs) {
+      // post-close settlement window: keep pin below
+    } else if (!isAutoSweepWindow(input.nowMs, candleCloseMs, timeframeSeconds)) {
+      continue
+    }
+    if (
+      majorityLosingDirectionForClose(input.events, candleCloseMs) !== null ||
+      equalRefundDirectionForClose(input.events, candleCloseMs) !== null
+    ) continue
+    const projectedClosePrice = adjustedPriceAtMs(
+      input.market.symbol, input.market.basePrice, input.events, candleCloseMs - 1,
+    )
+    const result = decideAutoForClose({
+      trades: input.trades,
+      events: input.events,
+      marketId: input.marketId,
+      candleCloseMs,
+      nowMs: Math.min(input.nowMs, candleCloseMs - 1),
+      thresholdUsd: input.setting.thresholdUsd,
+      projectedClosePrice,
+    })
+    if (!result) continue
+    const candleOpenPrice = adjustedPriceAtMs(
+      input.market.symbol, input.market.basePrice, input.events,
+      candleCloseMs - Math.min(timeframeSeconds, 60) * 1000,
+    )
+    const index = nextAutoEventIndex(input.events, candleCloseMs) + 1000
+    const base = {
+      magnitudePct: 0.01,
+      executeAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),
+      source: 'auto' as const,
+      actorUid: 'local-auto',
+      status: 'executed' as const,
+      createdAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),
+      executedAtMs: candleCloseMs - autoRampWindowMs(timeframeSeconds),
+      marketId: input.marketId,
+      marketSymbol: input.market.symbol,
+      upTotalUsd: result.decision.upUsd,
+      downTotalUsd: result.decision.downUsd,
+      thresholdUsd: input.setting.thresholdUsd,
+      candleCloseMs,
+    }
+    if (result.kind === 'equal') {
+      out.push({
+        ...base,
+        id: buildAutoEqualEventId(timeframeSeconds, candleCloseMs, index, result.refundDirection, result.refundEntryLevel),
+        direction: result.refundDirection ?? 'UP',
+      })
+    } else {
+      const target = safetyGapCloseTarget(
+        result.decision.gapDirection, result.majorityEntryExtreme, candleOpenPrice,
+      )
+      out.push({
+        ...base,
+        id: buildAutoMajorityEventId(timeframeSeconds, candleCloseMs, index, result.decision.majorityDirection, target),
+        direction: result.decision.majorityDirection,
+      })
+    }
+  }
+  return out
 }
 
 /* ------------------------------------------------------------------ */

@@ -118,6 +118,8 @@ interface MarketEventChannel {
    * fails (the candle then honestly reverts and the panel errors).
    */
   optimisticEvents: Map<string, MarketEvent>
+  /** Local Auto pins (never written/cached): height candle before rules publish. */
+  localAutoEvents: MarketEvent[]
   listeners: Set<(events: MarketEvent[]) => void>
   unsub: (() => void) | null
   /** True once a Firestore snapshot has landed for this channel. */
@@ -191,6 +193,7 @@ function channelFor(marketId: string): MarketEventChannel {
       events: cached,
       snapshotEvents: cached,
       optimisticEvents: new Map(),
+      localAutoEvents: [],
       listeners: new Set(),
       unsub: null,
       loaded: false,
@@ -208,6 +211,9 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   for (const event of channel.optimisticEvents.values()) {
     if (!seen.has(event.id)) merged.push(event)
   }
+  for (const event of channel.localAutoEvents) {
+    if (!seen.has(event.id)) merged.push(event)
+  }
   merged.sort(
     (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
   )
@@ -223,6 +229,19 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   channel.events = merged
   saveCachedEvents(channel.marketId, channel.snapshotEvents)
   channel.listeners.forEach((cb) => cb(merged))
+}
+
+/**
+ * Set this client's local Auto pin overlay for one market. Merged
+ * into every subscriber (chart + settlement) exactly like shared
+ * events, but never written to Firestore or the local cache — it
+ * exists so the minority height-limit candle forms even before the
+ * free-Auto rules are published / with no admin online.
+ */
+export function setLocalAutoEvents(marketId: string, events: MarketEvent[]): void {
+  const channel = channelFor(marketId)
+  channel.localAutoEvents = events
+  publishChannelEvents(channel)
 }
 
 /** Latest known events for one market (empty until first snapshot). */

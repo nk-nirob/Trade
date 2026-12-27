@@ -59,6 +59,17 @@ export function parseAutoContribution(id: string, data: DocumentData): LiveTrade
 
 export const mergeAutoTrades = mergeAutoTradesPure
 
+let ownAutoTrades: LiveTradeDoc[] = []
+/** Trade page registers its own open LIVE trades here so the local
+ * Auto pin can decide even when contribution writes are denied
+ * (rules not published yet). Demo trades are never registered. */
+export function setOwnAutoTrades(trades: LiveTradeDoc[]): void {
+  ownAutoTrades = trades
+}
+export function getOwnAutoTrades(): LiveTradeDoc[] {
+  return ownAutoTrades
+}
+
 /** Subscribe to recent contributions (any client, incl. guest). */
 export function subscribeAutoContributions(
   onChange: (trades: LiveTradeDoc[]) => void,
