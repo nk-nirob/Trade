@@ -2095,6 +2095,20 @@ console.log('one command one candle + gradual movement (2026-12-27)')
     pushedCandle.close / pushedCandle.open <= 1.0025,
     JSON.stringify(pushedCandle))
 
+  // Retroactive: already-stored oversized pushes (the big candles
+  // already in the user panel) render at the small-candle size on
+  // refresh, every device — settled trades stay settled.
+  const oldBig: MarketEvent[] = [0, 1, 2].map((i) =>
+    ev({ id: `old-big-${i}`, direction: i === 1 ? 'DOWN' : 'UP', magnitudePct: 15,
+      executeAtMs: T + i * 60_000 + 30_000, createdAtMs: T + i * 60_000 + 30_000, marketId: 'nkb' }))
+  const oldCandles = [0, 1, 2].map((i) =>
+    adjustedClosedCandle('NKB', 100, oldBig, T / 1000 + i * 60, 60))
+  check('existing big candles shrink to small-candle size retroactively',
+    oldCandles.every((c) =>
+      Math.abs(c.close / c.open - 1) <= 0.003 &&
+      (c.high - c.low) / c.open <= 0.0035),
+    JSON.stringify(oldCandles))
+
   // Source guards: no random-id GAP writes, no chart rebuild on events.
   const eventsSrc2 = readFileSync('src/services/marketEvents.ts', 'utf8')
   check('GAP write is deterministic-id setDoc, never addDoc',
