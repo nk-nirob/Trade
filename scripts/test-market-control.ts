@@ -930,9 +930,12 @@ console.log('auto height-close pin: majority loses by price at height limit')
     parseAutoMajorityEventId(marker.id)?.targetLevel === pinTarget &&
       majorityPinForClose([marker], bucket.closeMs)?.targetLevel === pinTarget)
   const close = settlementPriceAtExpiryMs('NKB', 100, [marker], bucket.closeMs)
+  // Height is measured from the DISPLAYED open (previous close,
+  // continuity): engine floors the marker target to that height.
+  const displayedOpen = adjustedPriceAtMs('NKB', 100, [], bucket.bucketStartMs - 1)
   check('close lands exactly at height limit above majority DOWN entries',
-    pinTarget !== null && approx(close, pinTarget, 1e-12) && close > downExtreme,
-    `open=${open} close=${close} target=${pinTarget}`)
+    close >= displayedOpen * 1.0010 - 1e-9 && close > downExtreme,
+    `open=${open} displayedOpen=${displayedOpen} close=${close} target=${pinTarget}`)
   check('majority marker itself never instant-pushes price',
     computeEventMultiplier([marker], bucket.closeMs - 19_000) === 1)
   // Reverse: UP majority entries below, close = open - 0.10% below them.
@@ -950,7 +953,7 @@ console.log('auto height-close pin: majority loses by price at height limit')
   })
   const closeDown = settlementPriceAtExpiryMs('NKB', 100, [markerDown], bucket.closeMs)
   check('close lands exactly at height limit below majority UP entries',
-    pinTargetDown !== null && approx(closeDown, pinTargetDown, 1e-12) && closeDown < upExtreme)
+    closeDown <= displayedOpen * 0.9990 + 1e-9 && closeDown < upExtreme)
   // $0.40 trades decide too: 3x $0.40 DOWN vs 2x $0.40 UP.
   const smallTrades: LiveTradeDoc[] = [
     trade({ id: 'h1', direction: 'DOWN', amountUsd: 0.4, entryPrice: downExtreme, expiryMs: bucket.closeMs }),

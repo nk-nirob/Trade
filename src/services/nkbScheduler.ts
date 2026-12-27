@@ -694,11 +694,14 @@ function sweepAutoMode(): void {
       // Equal totals close AT the refund side's entry price level
       // (the owner, 2026-12-26 evening); majority/one-sided closes
       // beyond the losing side's entry extreme.
+      // Displayed open = previous candle close (continuity), so
+      // the height target is 0.10% from the open users actually
+      // see, not from the bucket-start price.
       const candleOpenPrice = adjustedPriceAtMs(
         market.symbol,
         market.basePrice,
         events,
-        candleCloseMs - Math.min(timeframeSeconds, 60) * 1000,
+        candleCloseMs - Math.min(timeframeSeconds, 60) * 1000 - 1,
       )
       const move =
         result.kind === 'equal' && result.refundEntryLevel !== null

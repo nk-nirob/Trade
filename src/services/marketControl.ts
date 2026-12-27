@@ -957,6 +957,28 @@ export function autoRampEndMs(startMs: number, candleCloseMs: number): number {
   return candleCloseMs - holdBackMs
 }
 
+/**
+ * Instant a majority height pin completes: a full 2 seconds before
+ * a 1m close (10% of shorter windows), then HOLDS the height target
+ * through the final seconds. The owner screenshot (2026-12-27 late,
+ * $1 DOWN pill, countdown 00:01, small green candle): completing
+ * only 250ms before the close meant the displayed candle spent the
+ * whole final second still growing through the smoothing glide and
+ * never visibly WAS the height candle before it closed. Completing
+ * early keeps the slow last-19s move and makes the full height body
+ * plainly visible at 00:01, identical on every device.
+ */
+export function heightPinEndMs(startMs: number, candleCloseMs: number): number {
+  const durationMs = candleCloseMs - startMs
+  if (durationMs <= 0) return startMs
+  const holdBackMs = Math.min(
+    Math.max(durationMs * 0.1, 250),
+    2000,
+    durationMs * 0.5,
+  )
+  return candleCloseMs - holdBackMs
+}
+
 export interface AutoRampSegment {
   eventId: string
   direction: Direction
@@ -1345,7 +1367,7 @@ function majorityPinFromMarker(
     timeframeSeconds: marker.timeframeSeconds,
     candleCloseMs: marker.candleCloseMs,
     startMs,
-    endMs: autoRampEndMs(startMs, marker.candleCloseMs),
+    endMs: heightPinEndMs(startMs, marker.candleCloseMs),
   }
 }
 
@@ -1388,7 +1410,7 @@ export function majorityClosePins(
       pins[i] = {
         ...pins[i],
         startMs: pins[i - 1].candleCloseMs,
-        endMs: autoRampEndMs(pins[i - 1].candleCloseMs, pins[i].candleCloseMs),
+        endMs: heightPinEndMs(pins[i - 1].candleCloseMs, pins[i].candleCloseMs),
       }
     }
   }
@@ -1572,7 +1594,7 @@ export function confirmGapPins(
       timeframeSeconds: gap.timeframeSeconds,
       candleCloseMs: gap.candleCloseMs,
       startMs,
-      endMs: autoRampEndMs(startMs, gap.candleCloseMs),
+      endMs: heightPinEndMs(startMs, gap.candleCloseMs),
     })
   }
   // Latest gap marker per close wins (late safety trade re-aims).
@@ -1732,7 +1754,7 @@ export function equalClosePins(
       pins[i] = {
         ...pins[i],
         startMs: pins[i - 1].candleCloseMs,
-        endMs: autoRampEndMs(pins[i - 1].candleCloseMs, pins[i].candleCloseMs),
+        endMs: heightPinEndMs(pins[i - 1].candleCloseMs, pins[i].candleCloseMs),
       }
     }
   }
@@ -2055,17 +2077,36 @@ function closePinFactors(
       earlierPinFactor
     let level = pin.level
     if (pin.kind === 'majority' || pin.kind === 'confirm') {
-      // Height + small safety-gap clamp from the (minute) candle
-      // open, computed without this pin so the pin cannot move
-      // its own reference.
+      // Height guarantee from the DISPLAYED candle open (owner
+      // screenshot 2026-12-27 late: $1 DOWN pill, small green
+      // candle at 00:01 — "candle er height size hoy nai"). The
+      // chart enforces continuity: the displayed open is the
+      // PREVIOUS candle's close (price at openMs-1), not the
+      // bucket-start price the marker target was sized from. The
+      // two differ by the natural second-boundary move plus any
+      // earlier pin, so a target exactly 0.10% from the bucket
+      // start rendered as a visibly smaller body from the
+      // displayed open in most minutes. The engine therefore
+      // floors the effective level at displayed-open +/- 0.10%
+      // (and caps it at +0.05% safety gap beyond), whatever
+      // reference the marker/derived target was computed from —
+      // stale targets and reference drift can no longer shrink
+      // the height candle. Computed without this pin so the pin
+      // cannot move its own reference; earlier pins are included
+      // so a previous height close chains exactly.
       const openMs =
         pin.candleCloseMs - Math.min(pin.timeframeSeconds, 60) * 1000
-      const openPrice =
-        basePriceAtMs(symbol, basePrice, openMs) *
-        computeEventMultiplier(events, openMs) *
+      const displayedOpenPrice =
+        basePriceAtMs(symbol, basePrice, openMs - 1) *
+        computeEventMultiplier(events, openMs - 1) *
         earlierPinFactor
       const deciding: Direction = pin.direction ?? 'UP'
-      level = capSafetyGapTarget(deciding, level, openPrice)
+      const height = CANDLE_HEIGHT_LIMIT_PCT / 100
+      level =
+        deciding === 'UP'
+          ? Math.max(level, displayedOpenPrice * (1 + height))
+          : Math.min(level, displayedOpenPrice * (1 - height))
+      level = capSafetyGapTarget(deciding, level, displayedOpenPrice)
     }
     let factor = refPrice > 0 ? level / refPrice : 1
     if (pin.kind === 'equal') {
@@ -2077,10 +2118,19 @@ function closePinFactors(
     }
     if (!Number.isFinite(factor) || factor <= 0) factor = 1
     // Detached-candle guard: a pin factor is a last-19s glide, never
-    // a teleport. Old/stale markers (level from another base price,
-    // far natural run) clamp to +/-0.4%; settlement markers remain
-    // the outcome backstop when the close stops short of target.
-    factor = Math.min(Math.exp(0.004), Math.max(Math.exp(-0.004), factor))
+    // a teleport. Equal pins clamp to +/-0.4% (stale entry levels).
+    // Majority/confirm height pins are anchored to the displayed
+    // open above (level within open +/-0.15%), and the glide
+    // overrides the natural path monotonically, so a wider factor
+    // bound cannot detach the candle — it only lets the close
+    // actually reach the height target when the natural series ran
+    // far opposite inside the minute. The old 0.4% clamp stopped
+    // those closes short of height size.
+    const factorBound = pin.kind === 'equal' ? 0.004 : 0.02
+    factor = Math.min(
+      Math.exp(factorBound),
+      Math.max(Math.exp(-factorBound), factor),
+    )
     // Effective level after every clamp: the monotonic glide below
     // lands exactly here at the close.
     const effectiveLevel = refPrice * factor
@@ -4268,10 +4318,6 @@ export function localAutoPinEvents(input: {
     const sharedEvents = input.events.filter(
       (e) => e.actorUid !== 'local-auto' && e.actorUid !== 'shared-auto',
     )
-    if (
-      majorityLosingDirectionForClose(sharedEvents, candleCloseMs) !== null ||
-      equalRefundDirectionForClose(sharedEvents, candleCloseMs) !== null
-    ) continue
     const projectedClosePrice = adjustedPriceAtMs(
       input.market.symbol, input.market.basePrice, sharedEvents, candleCloseMs - 1,
     )
@@ -4285,9 +4331,36 @@ export function localAutoPinEvents(input: {
       projectedClosePrice,
     })
     if (!result) continue
+    // Only a VALID shared pin suppresses the derived pin: a shared
+    // marker with no target level (legacy id), or one deciding the
+    // opposite side from the current totals, used to suppress the
+    // derived height pin while forming no height candle itself —
+    // the small-candle screenshot. A same-direction shared pin
+    // with a target wins (identical candle everywhere); anything
+    // else and the derived pin forms the height candle, and the
+    // scheduler's marker rewrite converges the shared record.
+    if (result.kind === 'equal') {
+      const sharedEqualPin = equalPinForClose(sharedEvents, candleCloseMs)
+      if (
+        sharedEqualPin !== null &&
+        sharedEqualPin.refundDirection === result.refundDirection
+      ) continue
+    } else {
+      const sharedMajorityPin = majorityPinForClose(
+        sharedEvents,
+        candleCloseMs,
+      )
+      if (
+        sharedMajorityPin !== null &&
+        sharedMajorityPin.losingDirection ===
+          result.decision.majorityDirection
+      ) continue
+    }
+    // Displayed open = previous candle close (continuity), from
+    // the full event set so an earlier derived pin chains exactly.
     const candleOpenPrice = adjustedPriceAtMs(
-      input.market.symbol, input.market.basePrice, sharedEvents,
-      candleCloseMs - Math.min(timeframeSeconds, 60) * 1000,
+      input.market.symbol, input.market.basePrice, input.events,
+      candleCloseMs - Math.min(timeframeSeconds, 60) * 1000 - 1,
     )
     const index = nextAutoEventIndex(input.events, candleCloseMs) + 1000
     const base = {

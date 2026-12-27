@@ -298,11 +298,30 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   // majority-colour candle was the owner's report). A landed
   // shared marker for the same close supersedes the derived pin.
   const nowMs = serverNowMs()
-  const sharedMarkerCloses = new Set<number>()
+  // Only a VALID shared pin supersedes the derived pin: same
+  // direction AND a target/entry level in the id. A legacy marker
+  // with no level, or a stale opposite-direction marker, forms no
+  // height candle — suppressing the derived pin for it left the
+  // small candle in the owner's screenshot. The derived pin's
+  // inflated index wins the price engine while it is published,
+  // and the scheduler rewrite converges the shared record.
+  const sharedValidPins = new Map<string, true>()
   for (const event of channel.snapshotEvents) {
-    const marker =
-      parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
-    if (marker !== null) sharedMarkerCloses.add(marker.candleCloseMs)
+    const majority = parseAutoMajorityEventId(event.id)
+    if (majority?.losingDirection != null && majority.targetLevel !== null) {
+      sharedValidPins.set(
+        `${majority.candleCloseMs}:${majority.losingDirection}`,
+        true,
+      )
+      continue
+    }
+    const equal = parseAutoEqualEventId(event.id)
+    if (equal?.refundDirection != null && equal.refundEntryLevel !== null) {
+      sharedValidPins.set(
+        `${equal.candleCloseMs}:${equal.refundDirection}`,
+        true,
+      )
+    }
   }
   // Frozen closes: once a derived pin's candle has closed, that
   // pin IS the candle — a shared marker/ramp landing late (its
@@ -328,7 +347,10 @@ function publishChannelEvents(channel: MarketEventChannel): void {
       const marker =
         parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
       if (marker !== null && frozenCloses.has(marker.candleCloseMs)) return true
-      return marker === null || !sharedMarkerCloses.has(marker.candleCloseMs)
+      return (
+        marker === null ||
+        !sharedValidPins.has(`${marker.candleCloseMs}:${event.direction}`)
+      )
     }),
   ]
   merged.sort(

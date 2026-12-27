@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, mergeDerivedAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, exactAutoMagnitudes, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, mergeDerivedAutoPins, adjustedClosedCandle, buildAdjustedChartCandles, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, exactAutoMagnitudes, type LiveTradeDoc } from '../src/services/marketControl.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
 const close = 1767000060000
@@ -328,7 +328,10 @@ console.log('derived shared visual pin tests pass')
     })
     assert.equal(pin.length, 1, `one-sided ${side} pin forms`)
     assert.equal(majorityLosingDirectionForClose(pin, close), side)
-    const candle = adjustedClosedCandle('USD/BDT', 122.5, pin, (close - 60000) / 1000, 60)
+    // Displayed candle (continuity open = previous close): the
+    // height body is measured from the open users see.
+    const shown = buildAdjustedChartCandles('USD/BDT', 122.5, pin, 60, (close - 60000) / 1000, close - 1000, 10)
+    const candle = shown[shown.length - 1]
     const body = Math.abs(candle.close - candle.open)
     assert.ok(body >= candle.open * 0.001 - 1e-9, `one-sided ${side} height body ${body}`)
     assert.ok(side === 'DOWN' ? candle.close > candle.open : candle.close < candle.open,
@@ -408,3 +411,90 @@ console.log('one-sided $0.40 height candle tests pass')
     'scheduler sees landed marker despite chart freeze')
 }
 console.log('closed candle immutability (derived pin freeze) tests pass')
+
+
+// Height candle screenshot (owner 2026-12-27 late: $1 DOWN pill,
+// countdown 00:01, small green candle — "candle er height size
+// hoy nai"). Root causes: target sized from bucket-start price
+// while displayed open is previous close (continuity), pin
+// completing only 250ms before close, stale/no-target shared
+// marker suppressing the derived pin.
+{
+  const setting = autoModeSettingFor(EMPTY_MARKET_SETTINGS, 'usd-bdt')
+  // $1 DOWN one-sided, every minute for 200 minutes: displayed
+  // (continuity) body at 00:01 remaining is full height, green.
+  for (let m = 0; m < 200; m++) {
+    const C = close + m * 60_000
+    const trade = { ...mk('shot', 'DOWN', 1, 122.5), expiryMs: C, createdAtMs: C - 30_000, localTimeTrade: true }
+    const pin = localAutoPinEvents({
+      trades: [trade], events: [], market, marketId: 'usd-bdt', setting,
+      nowMs: C - 1000, actorUid: 'shared-auto', retentionMs: 600_000,
+    })
+    assert.equal(pin.length, 1)
+    const candles = buildAdjustedChartCandles(
+      'USD/BDT', 122.5, pin, 60, (C - 60_000) / 1000, C - 1000, 10)
+    const live = candles[candles.length - 1]
+    assert.ok(live.close > live.open, `minute ${m} minority green`)
+    assert.ok(
+      (live.close - live.open) / live.open >= 0.001 - 1e-9,
+      `minute ${m} displayed height body ${(live.close - live.open) / live.open}`)
+    // Full height already held at 00:01: price equals close target.
+    const atOneSec = adjustedPriceAtMs('USD/BDT', 122.5, pin, C - 1000)
+    const atClose = adjustedPriceAtMs('USD/BDT', 122.5, pin, C - 1)
+    assert.ok(Math.abs(atOneSec - atClose) < 1e-9, 'height held through final second')
+  }
+  // Stale shared marker with NO target level must not suppress
+  // the derived height pin; same-direction valid pin does.
+  const trade = { ...mk('shot2', 'DOWN', 1, 122.5), localTimeTrade: true }
+  const legacyMarker: MarketEvent = {
+    id: buildAutoMajorityEventId(60, close, 0, 'DOWN', null),
+    direction: 'DOWN', magnitudePct: 0.01, executeAtMs: close - 19_000,
+    source: 'auto', actorUid: 'admin-uid', status: 'executed',
+    createdAtMs: close - 19_000, marketId: 'usd-bdt', candleCloseMs: close,
+  }
+  assert.equal(localAutoPinEvents({
+    trades: [trade], events: [legacyMarker], market, marketId: 'usd-bdt',
+    setting, nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000,
+  }).length, 1, 'no-target marker does not suppress derived pin')
+  const oppositeMarker: MarketEvent = {
+    ...legacyMarker,
+    id: buildAutoMajorityEventId(60, close, 1, 'UP', 122.4),
+    direction: 'UP',
+  }
+  assert.equal(localAutoPinEvents({
+    trades: [trade], events: [oppositeMarker], market, marketId: 'usd-bdt',
+    setting, nowMs: close - 3000, actorUid: 'shared-auto', retentionMs: 600_000,
+  }).length, 1, 'opposite stale marker does not suppress derived pin')
+  // Engine floors a too-small marker target to displayed-open
+  // height: marker target only +0.02% still closes height size.
+  const smallTarget: MarketEvent = {
+    ...legacyMarker,
+    id: buildAutoMajorityEventId(60, close, 2, 'DOWN', 122.52),
+  }
+  const candles = buildAdjustedChartCandles(
+    'USD/BDT', 122.5, [smallTarget], 60, (close - 60_000) / 1000, close - 1000, 10)
+  const live = candles[candles.length - 1]
+  assert.ok((live.close - live.open) / live.open >= 0.001 - 1e-9,
+    'small marker target floored to height body')
+  // Source guards: publish only valid shared pin supersedes,
+  // live tick preserves continuity open.
+  const meSrc2 = readFileSync('src/services/marketEvents.ts', 'utf8')
+  assert.ok(meSrc2.includes('sharedValidPins'), 'valid-pin publish filter')
+  const tradeSrc2 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  assert.ok(tradeSrc2.includes('updated.open = last.open'), 'tick continuity open')
+}
+console.log('height candle screenshot tests pass')
+
+
+// Local time ONLY (owner: remove 5s/10s/15s duration options,
+// keep only local time frame): no duration chips, no Time SWITCH,
+// every trade localTimeTrade. Chart timeframe selector stays.
+{
+  const tradeSrc3 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  assert.ok(!tradeSrc3.includes('renderDurationChips'), 'duration chips removed')
+  assert.ok(!tradeSrc3.includes('toggleLocalTime'), 'Time SWITCH removed')
+  assert.ok(!tradeSrc3.includes('TRADE_DURATION_CHIPS'), 'duration list removed')
+  assert.ok(tradeSrc3.includes('localTimeTrade: true'), 'all trades local-time')
+  assert.ok(tradeSrc3.includes('CHART_TIMEFRAMES'), 'chart timeframe selector kept')
+}
+console.log('local-time-only trade UI tests pass')

@@ -199,11 +199,7 @@ import {
 import {
   CHART_TIMEFRAMES,
   CHART_TYPES,
-  MAX_TRADE_DURATION_SECONDS,
-  MIN_TRADE_DURATION_SECONDS,
   OTC_PAIRS,
-  TRADE_DURATION_CHIPS,
-  formatDurationMmSs,
   type ChartType,
 } from '../services/otcPairs'
 import { TradeEngine, realBlockedMessage, type SettledTrade, type TradeSnapshot } from '../services/TradeEngine'
@@ -528,15 +524,6 @@ function candleCloseChipPosition(
     containerHeight ?? 0,
     chipWidthPx,
   )
-}
-
-/** Format a trade duration as HH:MM:SS for the mobile Timer box, e.g. 60 -> "00:01:00". */
-function formatDurationHms(totalSeconds: number): string {
-  const total = Math.max(0, Math.floor(totalSeconds))
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
 /**
@@ -1024,82 +1011,21 @@ export default function Trade({
     }
   })
   /**
-   * Selected trade duration (seconds). It STICKS: once the user picks
-   * a duration (e.g. 1m) it stays selected for every following trade
-   * until the user taps a different one — placing a trade never resets
-   * it. It is remembered in localStorage (`nkTraderDurationSeconds`)
-   * so a page refresh keeps the same duration. A stored value outside
-   * the valid range falls back to the 19s default.
+   * Local time ONLY (owner, 2026-12-27 late: "local time rekhe dew,
+   * 5s 10s 15s ba jeigula ache oigula remove kore dew, sudhu local
+   * time frame rakho"). There is no duration mode, no duration
+   * chips (5s/10s/15s/...) and no Time SWITCH anymore: every trade
+   * is a local-time trade expiring at the selected chart
+   * timeframe's candle close (auto-selected, cutoff rule), or at a
+   * candle close picked from the local-times list for one trade.
+   * The chart timeframe selector stays — it chooses which candle
+   * close the local time follows.
    */
-  const [durationSeconds, setDurationSeconds] = useState<number>(() => {
-    try {
-      const raw = localStorage.getItem('nkTraderDurationSeconds')
-      const parsed = raw === null ? NaN : Number(raw)
-      if (
-        Number.isInteger(parsed) &&
-        parsed >= MIN_TRADE_DURATION_SECONDS &&
-        parsed <= MAX_TRADE_DURATION_SECONDS
-      ) {
-        return parsed
-      }
-    } catch {
-      // Storage unavailable — use the default.
-    }
-    return 19
-  })
-
-  // Remember the selected duration so it survives a page refresh and
-  // is still the selected duration for the next trade.
-  useEffect(() => {
-    try {
-      localStorage.setItem('nkTraderDurationSeconds', String(durationSeconds))
-    } catch {
-      // Storage unavailable — the duration still applies for this session.
-    }
-  }, [durationSeconds])
-  /**
-   * Local time switch (below the Time box, like the Investment
-   * SWITCH below its amount box). It toggles between
-   * two mutually exclusive time pickers — only one is ever visible:
-   * - OFF: the Time duration box ("- 00:05 +") and the
-   *   upper duration chips row (5s, 10s, 15s, 30s, 1m, 2m, 5m, 10m,
-   *   15m, 30m, 1h, 2h, 4h, 12h, 1d) show; trades enter immediately
-   *   and expire exactly `durationSeconds` after placement.
-   * - ON (default on open, the owner 2026-12-20): the Time duration box
-   *   AND the duration chips row hide, and
-   *   a Quotex-style Time box shows instead — the auto-selected
-   *   local expiry for the selected chart timeframe, with a dropdown
-   *   arrow that opens the list of upcoming candle closes; the list stays
-   *   hidden until the arrow is tapped. Tapping a time in the list
-   *   makes the trade end exactly at that local time, for the next
-   *   trade only. When ON and no close is picked, expiry follows the
-   *   selected timeframe candle (see planLocalTrade): entry is always
-   *   immediate, expiry is the current candle's close while at least
-   *   the cutoff remains, otherwise the next candle's close. The
-   *   Time box follows the clock and timeframe by itself
-   *   (autoHighlightMs, recomputed on the 500ms tick), so the shown
-   *   expiry keeps advancing without tapping again.
-   */
-  const [localTimeEnabled, setLocalTimeEnabled] = useState(() => {
-    try {
-      // Local time is selected by default when Trade opens (the owner,
-      // 2026-12-20) — ON for guests and registered users alike
-      // unless the user explicitly switched it off before ('0' is
-      // the only persisted value that starts in duration mode; a
-      // manual toggle choice is still persisted and respected).
-      return localStorage.getItem('nkTraderLocalTimeEnabled') !== '0'
-    } catch {
-      return true
-    }
-  })
   /** Exact local expiry (ms epoch) picked from the candle-close list. */
   const [selectedExpiryMs, setSelectedExpiryMs] = useState<number | null>(null)
   /** Whether the Local time list (future candle closes) is open — it only
       opens when the arrow on the Local time box is tapped, never on its own. */
   const [localTimesOpen, setLocalTimesOpen] = useState(false)
-  /** Whether the duration chips row is open — the arrow on the Time
-      box (duration mode) toggles it; it starts open, as before. */
-  const [durationChipsOpen, setDurationChipsOpen] = useState(true)
   const [timeframeSeconds, setTimeframeSeconds] = useState<number>(60)
   const [chartType, setChartType] = useState<ChartType>('Candles')
   const [amount, setAmount] = useState('1')
@@ -1703,12 +1629,6 @@ export default function Trade({
     }
   }
 
-  const stepDuration = (delta: number) => {
-    setDurationSeconds((prev) =>
-      Math.max(MIN_TRADE_DURATION_SECONDS, Math.min(MAX_TRADE_DURATION_SECONDS, prev + delta)),
-    )
-    setError(null)
-  }
 
   const refresh = async () => {
     setSnapshot(await engine.getSnapshot())
@@ -2686,6 +2606,16 @@ export default function Trade({
                   ? adjustedLiveCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, bucket, candleSeconds, tick.timestamp)
                   : liveCandle(livePair.symbol, livePair.basePrice, bucket, candleSeconds, tick.timestamp),
               )
+              // Continuity open (owner screenshot: height candle
+              // rendered small): the displayed open is the previous
+              // candle's close, set when this bucket was seeded /
+              // rolled / recomputed. The tick recompute used the
+              // bucket-start price instead, so the open jumped on
+              // the first tick and the height body shrank from the
+              // displayed open. Preserve it; high/low still cover it.
+              updated.open = last.open
+              updated.high = Math.max(updated.high, updated.open)
+              updated.low = Math.min(updated.low, updated.open)
               candles[candles.length - 1] = updated
               const haUpdated = updateHa(updated, false)
               // Glide the displayed close to this tick (smooth,
@@ -3988,17 +3918,15 @@ export default function Trade({
     // this candle's close while at least the cutoff remains, otherwise
     // the next candle's close.
     const nowMs = serverNowMs()
-    let entryAtMs: number | undefined
-    let expiresAtMs: number | undefined
-    if (localTimeEnabled) {
-      if (selectedExpiryMs !== null && selectedExpiryMs > nowMs) {
-        entryAtMs = nowMs
-        expiresAtMs = selectedExpiryMs
-      } else {
-        const localPlan = planLocalTrade(nowMs, timeframeRef.current)
-        entryAtMs = localPlan.entryAtMs
-        expiresAtMs = localPlan.expiresAtMs
-      }
+    let entryAtMs: number
+    let expiresAtMs: number
+    if (selectedExpiryMs !== null && selectedExpiryMs > nowMs) {
+      entryAtMs = nowMs
+      expiresAtMs = selectedExpiryMs
+    } else {
+      const localPlan = planLocalTrade(nowMs, timeframeRef.current)
+      entryAtMs = localPlan.entryAtMs
+      expiresAtMs = localPlan.expiresAtMs
     }
     try {
       await engine.placeTrade({
@@ -4006,12 +3934,12 @@ export default function Trade({
         direction,
         amountUsd: amountNum,
         entryPriceUsd: entryPrice,
-        durationSeconds,
+        durationSeconds: timeframeRef.current,
         payoutPercent: effectivePayoutPercent(livePair, nowMs),
         entryAtMs,
         expiresAtMs,
         accountMode,
-        localTimeTrade: localTimeEnabled,
+        localTimeTrade: true,
       })
       // The picked candle close was for this one trade — clear it so
       // the next trade plans from the clock again, and close the
@@ -4119,11 +4047,9 @@ export default function Trade({
    * exact expiry.
    */
   const autoHighlightMs =
-    localTimeEnabled && selectedExpiryMs !== null && selectedExpiryMs > now
+    selectedExpiryMs !== null && selectedExpiryMs > now
       ? selectedExpiryMs
-      : localTimeEnabled
-        ? plannedExpiryMs(now, timeframeSeconds)
-        : null
+      : plannedExpiryMs(now, timeframeSeconds)
 
   /**
    * Change chart timeframe. In Local time mode this immediately
@@ -4135,36 +4061,6 @@ export default function Trade({
   const applyTimeframe = (seconds: number) => {
     setTimeframeSeconds(seconds)
     setSelectedExpiryMs(null)
-  }
-
-  /**
-   * Set Local time mode and remember it in localStorage. There is no
-   * ON/OFF toggle pill — the "SWITCH" text button below the Time box
-   * is the only control: tapping it flips the mode.
-   */
-  const applyLocalTime = (enabled: boolean) => {
-    setLocalTimeEnabled(enabled)
-    if (!enabled) {
-      setSelectedExpiryMs(null)
-      setLocalTimesOpen(false)
-    }
-    try {
-      localStorage.setItem('nkTraderLocalTimeEnabled', enabled ? '1' : '0')
-    } catch {
-      // Storage unavailable — the mode still applies for this session.
-    }
-  }
-
-  /**
-   * The Local time SWITCH text button toggles between the two time
-   * pickers. Turning it ON hides the Time duration box and the
-   * duration chips row and shows the local future-times grid;
-   * turning it OFF hides the grid and shows the Time box and the
-   * duration chips row again. The box, the chips and the grid are
-   * never visible together in the wrong combination.
-   */
-  const toggleLocalTime = () => {
-    applyLocalTime(!localTimeEnabled)
   }
 
   /**
@@ -4181,41 +4077,6 @@ export default function Trade({
     const next = base + dir * timeframeSeconds * 1000
     if (next <= now) return
     setSelectedExpiryMs(next)
-  }
-
-  /**
-   * Duration chips row (5s … 1d) — the upper time picker, shown only
-   * when Local time is OFF and the arrow on the Time box has it open.
-   * Shared by the desktop and mobile layouts so both stay identical.
-   */
-  const renderDurationChips = () => {
-    if (localTimeEnabled || !durationChipsOpen) return null
-    return (
-      <div
-        className="mt-2 flex gap-1.5 overflow-x-auto pb-1"
-        role="group"
-        aria-label="Trade duration"
-      >
-        {TRADE_DURATION_CHIPS.map((d) => (
-          <button
-            key={d.seconds}
-            type="button"
-            onClick={() => {
-              setDurationSeconds(d.seconds)
-              setError(null)
-            }}
-            aria-pressed={durationSeconds === d.seconds}
-            className={`shrink-0 min-h-8 rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors ${
-              durationSeconds === d.seconds
-                ? 'bg-white text-ink-950'
-                : 'bg-ink-850 text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            {d.label}
-          </button>
-        ))}
-      </div>
-    )
   }
 
   /**
@@ -4265,9 +4126,9 @@ export default function Trade({
     arrow?: { expanded: boolean; onClick: () => void; label: string }
     /** Left side of the row below the box (e.g. "Ends at HH:MM"). */
     belowLeft?: ReactNode
-    switchPressed: boolean
-    onSwitch: () => void
-    switchLabel: string
+    switchPressed?: boolean
+    onSwitch?: () => void
+    switchLabel?: string
   }
 
   const renderControlBox = (cfg: ControlBoxConfig) => {
@@ -4393,16 +4254,18 @@ export default function Trade({
         )}
         <div className="mt-1 flex items-center justify-between gap-1">
           {cfg.belowLeft ?? <span />}
-          <button
-            type="button"
-            onClick={cfg.onSwitch}
-            aria-pressed={cfg.switchPressed}
-            aria-expanded={cfg.switchPressed}
-            aria-label={cfg.switchLabel}
-            className={switchClass}
-          >
-            SWITCH
-          </button>
+          {cfg.onSwitch && (
+            <button
+              type="button"
+              onClick={cfg.onSwitch}
+              aria-pressed={cfg.switchPressed}
+              aria-expanded={cfg.switchPressed}
+              aria-label={cfg.switchLabel}
+              className={switchClass}
+            >
+              SWITCH
+            </button>
+          )}
         </div>
       </div>
     )
@@ -4428,7 +4291,7 @@ export default function Trade({
    * this grid and brings the duration chips back.
    */
   const renderLocalTimes = () => {
-    if (!localTimeEnabled || !localTimesOpen) return null
+    if (!localTimesOpen) return null
     const marks = nextCandleCloseMarks(now, timeframeSeconds, 12)
     // Keep the highlighted close visible in the grid.
     if (
@@ -4452,7 +4315,7 @@ export default function Trade({
           <span className="text-xs font-bold text-white">Ends at — auto-selected local time</span>
           <button
             type="button"
-            onClick={() => applyLocalTime(false)}
+            onClick={() => setLocalTimesOpen(false)}
             aria-label="Close local time picker"
             className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-white/10 hover:text-white"
           >
@@ -5403,43 +5266,25 @@ export default function Trade({
             <div>
               {renderControlBox({
                 compact: true,
-                label: localTimeEnabled ? 'Time' : 'Timer',
-                value: localTimeEnabled
-                  ? autoHighlightMs !== null
+                label: 'Time',
+                value:
+                  autoHighlightMs !== null
                     ? formatLocalExpiry(autoHighlightMs, timeframeSeconds, now)
-                    : '—'
-                  : formatDurationHms(durationSeconds),
-                onValueClick: localTimeEnabled
-                  ? () => setLocalTimesOpen((open) => !open)
-                  : undefined,
-                valueExpanded: localTimeEnabled ? localTimesOpen : undefined,
+                    : '—',
+                onValueClick: () => setLocalTimesOpen((open) => !open),
+                valueExpanded: localTimesOpen,
                 valueClickLabel:
                   'Local time — tap to show or hide the list of local times',
-                onMinus: localTimeEnabled
-                  ? () => stepLocalTime(-1)
-                  : () => stepDuration(-1),
-                onPlus: localTimeEnabled
-                  ? () => stepLocalTime(1)
-                  : () => stepDuration(1),
-                minusLabel: localTimeEnabled
-                  ? 'Previous local time'
-                  : 'Decrease trade time by one second',
-                plusLabel: localTimeEnabled
-                  ? 'Next local time'
-                  : 'Increase trade time by one second',
-                arrow: localTimeEnabled
-                  ? {
-                      expanded: localTimesOpen,
-                      onClick: () => setLocalTimesOpen((open) => !open),
-                      label:
-                        'Local time — tap the arrow to show or hide the list of local times',
-                    }
-                  : {
-                      expanded: durationChipsOpen,
-                      onClick: () => setDurationChipsOpen((open) => !open),
-                      label:
-                        'Trade duration — tap the arrow to show or hide the duration list',
-                    },
+                onMinus: () => stepLocalTime(-1),
+                onPlus: () => stepLocalTime(1),
+                minusLabel: 'Previous local time',
+                plusLabel: 'Next local time',
+                arrow: {
+                  expanded: localTimesOpen,
+                  onClick: () => setLocalTimesOpen((open) => !open),
+                  label:
+                    'Local time — tap the arrow to show or hide the list of local times',
+                },
                 belowLeft:
                   selectedExpiryMs !== null && selectedExpiryMs > now ? (
                     <span className="min-w-0 flex-1 font-mono text-[11px] font-bold text-accent">
@@ -5452,18 +5297,12 @@ export default function Trade({
                       </span>
                     )
                   ),
-                switchPressed: localTimeEnabled,
-                onSwitch: toggleLocalTime,
-                switchLabel: 'Local time — tap SWITCH to turn local time on or off',
               })}
             </div>
             <div>
               {renderControlBox(investmentBoxConfig(true, 'mobile-amount'))}
             </div>
           </div>
-          {/* Duration chips — shown only when Local time is OFF; the
-              Local time grid replaces them when the switch is ON. */}
-          {renderDurationChips()}
           {renderLocalTimes()}
           {stepNotice && (
             <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 text-xs font-medium text-amber-300">
@@ -5933,49 +5772,25 @@ export default function Trade({
               {renderControlBox({
                 compact: true,
                 label: 'Time',
-                value: localTimeEnabled
-                  ? autoHighlightMs !== null
+                value:
+                  autoHighlightMs !== null
                     ? formatLocalExpiry(autoHighlightMs, timeframeSeconds, now)
-                    : '—'
-                  : formatDurationMmSs(durationSeconds),
-                onValueClick: localTimeEnabled
-                  ? () => setLocalTimesOpen((open) => !open)
-                  : undefined,
-                valueExpanded: localTimeEnabled ? localTimesOpen : undefined,
+                    : '—',
+                onValueClick: () => setLocalTimesOpen((open) => !open),
+                valueExpanded: localTimesOpen,
                 valueClickLabel:
                   'Local time — tap to show or hide the list of local times',
-                onMinus: localTimeEnabled
-                  ? () => stepLocalTime(-1)
-                  : () => stepDuration(-1),
-                onPlus: localTimeEnabled
-                  ? () => stepLocalTime(1)
-                  : () => stepDuration(1),
-                minusLabel: localTimeEnabled
-                  ? 'Previous local time'
-                  : 'Decrease trade time by one second',
-                plusLabel: localTimeEnabled
-                  ? 'Next local time'
-                  : 'Increase trade time by one second',
-                arrow: localTimeEnabled
-                  ? {
-                      expanded: localTimesOpen,
-                      onClick: () => setLocalTimesOpen((open) => !open),
-                      label:
-                        'Local time — tap the arrow to show or hide the list of local times',
-                    }
-                  : {
-                      expanded: durationChipsOpen,
-                      onClick: () => setDurationChipsOpen((open) => !open),
-                      label:
-                        'Trade duration — tap the arrow to show or hide the duration list',
-                    },
-                switchPressed: localTimeEnabled,
-                onSwitch: toggleLocalTime,
-                switchLabel: 'Local time — tap SWITCH to turn local time on or off',
+                onMinus: () => stepLocalTime(-1),
+                onPlus: () => stepLocalTime(1),
+                minusLabel: 'Previous local time',
+                plusLabel: 'Next local time',
+                arrow: {
+                  expanded: localTimesOpen,
+                  onClick: () => setLocalTimesOpen((open) => !open),
+                  label:
+                    'Local time — tap the arrow to show or hide the list of local times',
+                },
               })}
-              {/* Duration chips — shown only when Local time is OFF; the
-                  Local time grid replaces them when the switch is ON. */}
-              {renderDurationChips()}
               {renderLocalTimes()}
               {selectedExpiryMs !== null && selectedExpiryMs > now ? (
                 <p className="mt-2 text-xs text-slate-500">
@@ -5988,7 +5803,7 @@ export default function Trade({
               ) : autoHighlightMs !== null ? (
                 <>
                   <p className="mt-2 text-xs text-slate-500">
-                    Local time — On: the end time is selected automatically.
+                    Local time: the end time is selected automatically.
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     Ends at{' '}
