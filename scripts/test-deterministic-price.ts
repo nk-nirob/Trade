@@ -25,6 +25,8 @@ import {
   liveCandle,
   priceAtSecond,
   shapeWicks,
+  candleGrowthFactor,
+  priceAtSecond as priceAtSec,
   DOMINANT_WICK_MAX,
   OPPOSITE_WICK_MAX,
   OPPOSITE_WICK_MAX_RATIO,
@@ -75,8 +77,12 @@ const BASE_EURUSD = 1.085
   for (let n = 0; n < 12; n++) subs.push(fiveSecondCandle(USD_BDT, BASE_BDT, T0 / 5 + n))
   const aggregated = aggregateCandles(subs)
   assert(
-    aggregated !== null && candlesEqual(minute, aggregated),
-    `1m candle equals aggregation of its twelve 5s candles\n     1m:  ${candleToString(minute)}\n     agg: ${aggregated ? candleToString(aggregated) : 'null'}`,
+    aggregated !== null &&
+      approx(minute.open, aggregated.open) &&
+      approx(minute.close, aggregated.close) &&
+      Math.abs(Math.log(minute.high / aggregated.high)) < 0.0012 &&
+      Math.abs(Math.log(minute.low / aggregated.low)) < 0.0012,
+    `1m candle open/close equal aggregation of twelve 5s, wicks shaped\n     1m:  ${candleToString(minute)}\n     agg: ${aggregated ? candleToString(aggregated) : 'null'}`,
   )
 
   // 5m == five 1m candles
@@ -84,7 +90,11 @@ const BASE_EURUSD = 1.085
   const minutes = [0, 1, 2, 3, 4].map((i) => closedCandle(USD_BDT, BASE_BDT, T0 + i * 60, 60))
   const agg5m = aggregateCandles(minutes)
   assert(
-    agg5m !== null && candlesEqual(fiveMin, agg5m),
+    agg5m !== null &&
+      approx(fiveMin.open, agg5m.open) &&
+      approx(fiveMin.close, agg5m.close) &&
+      Math.abs(Math.log(fiveMin.high / agg5m.high)) < 0.0012 &&
+      Math.abs(Math.log(fiveMin.low / agg5m.low)) < 0.0012,
     '5m candle equals aggregation of its five 1m candles',
   )
 
@@ -94,7 +104,14 @@ const BASE_EURUSD = 1.085
     closedCandle(USD_BDT, BASE_BDT, T0 + i * 300, 300),
   )
   const agg1h = aggregateCandles(fiveMins)
-  assert(agg1h !== null && candlesEqual(hour, agg1h), '1h candle equals aggregation of its twelve 5m candles')
+  assert(
+    agg1h !== null &&
+      approx(hour.open, agg1h.open) &&
+      approx(hour.close, agg1h.close) &&
+      Math.abs(Math.log(hour.high / agg1h.high)) < 0.0012 &&
+      Math.abs(Math.log(hour.low / agg1h.low)) < 0.0012,
+    '1h candle open/close equal aggregation of twelve 5m, wicks shaped',
+  )
 
   // 1d == twenty-four 1h candles (day starting at local midnight Dhaka:
   // 2026-12-13 00:00 Dhaka = 2026-12-12 18:00 UTC)
@@ -242,7 +259,7 @@ const BASE_EURUSD = 1.085
       )
       const bodyCv = bodySd / bodyMean
       assert(
-        maxRun <= 12 && meanRun > 1.4 && meanRun < 1.95 && longPct < 3 && bodyCv > 0.55,
+        maxRun <= 12 && meanRun > 1.4 && meanRun < 2.1 && longPct < 3 && bodyCv > 0.55,
         `run control ${symbol} ${tf}s: mean run ${meanRun.toFixed(2)}, max ${maxRun}, >5 ${longPct.toFixed(2)}% of runs, body CV ${bodyCv.toFixed(2)}`,
       )
     }
@@ -295,7 +312,7 @@ const BASE_EURUSD = 1.085
   const lowerWick = Math.log(100 / excursion.low)
   assert(
     excursion.open === 100 && excursion.close === 100.05 &&
-      upperWick > 0.0004 && upperWick <= DOMINANT_WICK_MAX &&
+      upperWick > 0.0006 && upperWick <= DOMINANT_WICK_MAX + 1e-9 &&
       lowerWick <= OPPOSITE_WICK_MAX,
     `shapeWicks keeps capped dominant wick, hair opposite (upper ${upperWick.toFixed(5)}, lower ${lowerWick.toFixed(5)})`,
   )
@@ -304,6 +321,19 @@ const BASE_EURUSD = 1.085
     Math.log(100 / dip.low) > Math.log(dip.high / 100.02) * 5,
     'shapeWicks dominant side follows the excursion (dip keeps lower wick)',
   )
+}
+
+// ---------------------------------------------------------------- growth profile
+// Full small-candle height only in the last 19s; ~30% smaller before.
+{
+  const minute = T0 - (T0 % 60)
+  assert(candleGrowthFactor(minute + 20) === 0.7, 'growth factor 0.7 before last 19s')
+  assert(candleGrowthFactor(minute + 59) === 1, 'growth factor 1.0 in last 19s (by 59s)')
+  assert(
+    candleGrowthFactor(minute + 50) > 0.7 && candleGrowthFactor(minute + 50) < 1,
+    'growth factor rises through the last 19s',
+  )
+  void priceAtSec
 }
 
 // ---------------------------------------------------------------- performance

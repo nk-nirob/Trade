@@ -99,8 +99,8 @@ export const KNOT_SECONDS = 5
  *
  * So shaping keeps the larger raw wick (the excursion side) up to a
  * cap of ~1.2x the body (plus a small allowance so near-doji candles
- * can still show the wick they earned), never more than 0.12%, and
- * never pushing the whole candle past the 0.2% height cap while the
+ * can still show the wick they earned), never more than 0.07%, and
+ * never pushing the whole candle past the 0.12% height cap while the
  * body itself is under it. The opposite wick is cut to at most 8% of
  * the dominant one (and at most 0.006%) — a hair, not a second wick.
  * Open/close — entry, settlement, colour, runs — stay exact; only
@@ -108,12 +108,12 @@ export const KNOT_SECONDS = 5
  * exempt (they follow the uploaded picture exactly).
  */
 export const DOMINANT_WICK_MAX_BODY_RATIO = 1.2
-export const DOMINANT_WICK_MIN_ALLOWANCE = 0.0004 // 0.04% log allowance
-export const DOMINANT_WICK_MAX = 0.0012 // 0.12% log cap
+export const DOMINANT_WICK_MIN_ALLOWANCE = 0.00025 // 0.025% log allowance
+export const DOMINANT_WICK_MAX = 0.0007 // 0.07% log cap
 export const OPPOSITE_WICK_MAX_RATIO = 0.08
 export const OPPOSITE_WICK_MAX = 0.00006 // 0.006% log cap
-/** Whole-candle height cap the shaped wick must respect (0.2%). */
-export const WICK_TOTAL_HEIGHT_CAP = 0.002
+/** Whole-candle height cap the shaped wick must respect (0.12%). */
+export const WICK_TOTAL_HEIGHT_CAP = 0.0012
 
 /** Shape a candle's wicks: one dominant side, opposite side a hair. */
 export function shapeWicks(candle: DeterministicCandle): DeterministicCandle {
@@ -295,7 +295,11 @@ function baseKnotLogPrice(symbol: string, knotIndex: number): number {
     const u1 = hash01(scaleSeed, block + 1) * 2 - 1
     w += NOISE_SCALES[i].amp * (u0 + (u1 - u0) * smooth)
   }
-  return w
+  // Small-candle scale (the owner, 2026-12-27 second screenshot):
+  // natural bodies scaled to 75% so the marked small candle is the
+  // maximum height and Admin/Auto pushes can still flip colour
+  // inside the 0.12% cap.
+  return w * 0.75
 }
 
 
@@ -685,9 +689,42 @@ export function correctedKnotRange(
   return { wMax, wMin }
 }
 
-/** Price of one 5-second knot (its opening second). */
-function knotPrice(symbol: string, basePrice: number, knotIndex: number): number {
-  return basePrice * Math.exp(knotLogPrice(symbol, knotIndex))
+/**
+ * Candle growth profile (the owner, 2026-12-27): the marked small
+ * candle is the maximum height, "tao abar last 19 second a, er age
+ * ato boro candle hobe na, er age iktu choto hobe" — that height
+ * only in the last 19 seconds, a bit smaller before. Inside every
+ * minute the price's deviation from the minute open is scaled by
+ * this factor: 0.7 before the last 19s, rising to 1.0 at the close,
+ * so the candle is ~30% smaller early and reaches its full (small)
+ * height only in the last 19s. Direction/colour are untouched
+ * (positive scale), minute opens and closes are the unscaled
+ * prices, and shorter timeframes inherit the profile inside their
+ * minute. Admin/Auto pushes get the matching envelope in
+ * marketControl (candleGrowthEnvelope).
+ */
+export const CANDLE_GROWTH_FULL_SECONDS = 19
+export const CANDLE_GROWTH_EARLY_FACTOR = 0.7
+
+/** Growth factor at an epoch second (see above). */
+export function candleGrowthFactor(secondEpoch: number): number {
+  const elapsed = secondEpoch - Math.floor(secondEpoch / 60) * 60
+  const earlySpan = 60 - CANDLE_GROWTH_FULL_SECONDS
+  if (elapsed <= earlySpan) return CANDLE_GROWTH_EARLY_FACTOR
+  return (
+    CANDLE_GROWTH_EARLY_FACTOR +
+    ((1 - CANDLE_GROWTH_EARLY_FACTOR) * Math.min(CANDLE_GROWTH_FULL_SECONDS - 1, elapsed - earlySpan)) /
+      (CANDLE_GROWTH_FULL_SECONDS - 1)
+  )
+}
+
+/** Unscaled log-price (relative to log basePrice) at a second. */
+function rawLogPriceAtSecond(symbol: string, secondEpoch: number): number {
+  const n = Math.floor(secondEpoch / KNOT_SECONDS)
+  const frac = (secondEpoch - n * KNOT_SECONDS) / KNOT_SECONDS
+  const w0 = baseKnotLogPrice(symbol, n)
+  const w1 = baseKnotLogPrice(symbol, n + 1)
+  return w0 + (w1 - w0) * frac + runCorrectionOffsetAtSecond(symbol, secondEpoch)
 }
 
 /**
@@ -697,14 +734,11 @@ function knotPrice(symbol: string, basePrice: number, knotIndex: number): number
  * live candle will not match the history.
  */
 export function priceAtSecond(symbol: string, basePrice: number, secondEpoch: number): number {
-  const n = Math.floor(secondEpoch / KNOT_SECONDS)
-  const frac = (secondEpoch - n * KNOT_SECONDS) / KNOT_SECONDS
-  const w0 = baseKnotLogPrice(symbol, n)
-  const w1 = baseKnotLogPrice(symbol, n + 1)
-  return (
-    basePrice *
-    Math.exp(w0 + (w1 - w0) * frac + runCorrectionOffsetAtSecond(symbol, secondEpoch))
-  )
+  const minuteStart = Math.floor(secondEpoch / 60) * 60
+  const openLog = rawLogPriceAtSecond(symbol, minuteStart)
+  const rawLog = rawLogPriceAtSecond(symbol, secondEpoch)
+  const log = openLog + (rawLog - openLog) * candleGrowthFactor(secondEpoch)
+  return basePrice * Math.exp(log)
 }
 
 /**
@@ -718,7 +752,7 @@ export function fiveSecondCandle(
   knotIndex: number,
 ): DeterministicCandle {
   const time = knotIndex * KNOT_SECONDS
-  const open = knotPrice(symbol, basePrice, knotIndex)
+  const open = priceAtSecond(symbol, basePrice, time)
   const close = priceAtSecond(symbol, basePrice, time + KNOT_SECONDS - 1)
   return {
     time,
@@ -809,11 +843,16 @@ export function closedCandle(
     // candle control targets (adjustedPriceAtMs at bucket start).
     const open = priceAtSecond(symbol, basePrice, bucketStartSec)
     const close = priceAtSecond(symbol, basePrice, bucketStartSec + bucketSeconds - 1)
+    // Growth profile: scale the raw range around the open by the
+    // factor at the close, matching the scaled body/wicks.
+    const g = candleGrowthFactor(bucketStartSec + bucketSeconds - 1)
+    const rawHigh = Math.max(basePrice * Math.exp(wMax), open, close)
+    const rawLow = Math.min(basePrice * Math.exp(wMin), open, close)
     candle = shapeWicks({
       time: bucketStartSec,
       open,
-      high: Math.max(basePrice * Math.exp(wMax), open, close),
-      low: Math.min(basePrice * Math.exp(wMin), open, close),
+      high: Math.max(open * Math.exp(Math.log(rawHigh / open) * g), open, close),
+      low: Math.min(open * Math.exp(Math.log(rawLow / open) * g), open, close),
       close,
     })
   }
@@ -850,11 +889,16 @@ export function liveCandle(
   const { wMax, wMin } = correctedKnotRange(symbol, a, m + 1)
   const open = priceAtSecond(symbol, basePrice, bucketStartSec)
   const close = priceAtSecond(symbol, basePrice, nowSec)
+  // Scale the raw range around the open by the growth factor so the
+  // live candle is smaller before the last 19s (profile above).
+  const g = candleGrowthFactor(nowSec)
+  const rawHigh = Math.max(basePrice * Math.exp(wMax), open, close)
+  const rawLow = Math.min(basePrice * Math.exp(wMin), open, close)
   return shapeWicks({
     time: bucketStartSec,
     open,
-    high: Math.max(basePrice * Math.exp(wMax), open, close),
-    low: Math.min(basePrice * Math.exp(wMin), open, close),
+    high: Math.max(open * Math.exp(Math.log(rawHigh / open) * g), open, close),
+    low: Math.min(open * Math.exp(Math.log(rawLow / open) * g), open, close),
     close,
   })
 }
