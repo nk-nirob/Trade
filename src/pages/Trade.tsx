@@ -46,8 +46,8 @@
  *   vertical line at the expiry time. A small chip shows the countdown
  *   until the current candle closes. No emoji anywhere in the UI —
  *   every icon is a lucide-react SVG.
- * - Open positions show entry price, direction, live countdown and live
- *   projected P&L. At expiry the live simulated price is compared with the
+ * - Open positions show in the right-panel Trades list and Trade
+ *   History (never as a strip below the chart). At expiry the live simulated price is compared with the
  *   entry price: win = stake + payout% credited, loss = stake lost,
  *   tie = stake refunded. Balance, positions and history are persisted
  *   in Firestore via `TradeEngine` (with a localStorage mirror), so a
@@ -240,7 +240,7 @@ import type {
   OtcPair,
   Position,
 } from '../types'
-import { formatClock, formatCountdown, formatDateTime, formatUsd } from '../lib/format'
+import { formatClock, formatCountdown, formatUsd } from '../lib/format'
 
 /**
  * Candles kept per timeframe (seeded + live ticks). 2000 gives a long
@@ -1522,12 +1522,6 @@ export default function Trade({
       Math.max(MIN_TRADE_DURATION_SECONDS, Math.min(MAX_TRADE_DURATION_SECONDS, prev + delta)),
     )
     setError(null)
-  }
-
-  const expiryClock = (createdAt: number, expiresAt?: number, durationSeconds?: number): string => {
-    if (expiresAt !== undefined) return formatDateTime(expiresAt)
-    if (durationSeconds !== undefined) return formatDateTime(createdAt + durationSeconds * 1000)
-    return '—'
   }
 
   const refresh = async () => {
@@ -5639,83 +5633,6 @@ export default function Trade({
               </p>
             </section>
 
-            {/* Open positions — only while one is open: a short strip
-                under the chart with its own scroll, so the chart keeps
-                all remaining height when nothing is open. (The "No open
-                positions" empty text is dropped here — the Trades list
-                in the right panel already says "No trades yet".) */}
-            {openPositions.length > 0 && (
-            <section className="mt-3 max-h-44 shrink-0 overflow-y-auto rounded-2xl border border-white/10 bg-ink-900 p-4">
-              <h2 className="text-lg font-bold text-white">
-                Open positions{' '}
-                <span className="ml-1 rounded-full bg-white/10 px-2 py-0.5 text-xs font-semibold text-slate-300">
-                  {openPositions.length}
-                </span>
-              </h2>
-              <ul className="mt-4 space-y-3">
-                  {openPositions.map((pos) => {
-                    const live = priceMapRef.current.get(pos.symbol) ?? pos.entryPriceUsd
-                    const winning =
-                      pos.direction === 'UP' ? live > pos.entryPriceUsd : live < pos.entryPriceUsd
-                    const tied = live === pos.entryPriceUsd
-                    const projected =
-                      tied || pos.payoutPercent === undefined
-                        ? 0
-                        : winning
-                          ? (pos.amountUsd * pos.payoutPercent) / 100
-                          : -pos.amountUsd
-                    return (
-                      <li
-                        key={pos.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-ink-850 px-4 py-3"
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
-                          <span
-                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-                              pos.direction === 'UP' ? 'bg-up/15 text-up' : 'bg-down/15 text-down'
-                            }`}
-                          >
-                            {pos.direction === 'UP' ? (
-                              <TrendingUp className="h-5 w-5" />
-                            ) : (
-                              <TrendingDown className="h-5 w-5" />
-                            )}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="flex items-center gap-1.5 truncate text-sm font-bold text-white">
-                              {pos.symbol} · {pos.direction}
-                              <AccountModeTag mode={pos.accountMode ?? 'demo'} />
-                            </p>
-                            <p className="text-xs break-words text-slate-400">
-                              Entry{' '}
-                              <span className="font-mono text-slate-200">
-                                {pos.entryPriceUsd.toFixed(pair?.decimals ?? 5)}
-                              </span>{' '}
-                              · Live <span className="font-mono text-slate-200">{live.toFixed(pair?.decimals ?? 5)}</span>{' '}
-                              · {formatUsd(pos.amountUsd)} · {formatDurationHms(pos.durationSeconds ?? 0)}
-                            </p>
-                            <p className="mt-0.5 font-mono text-xs break-words text-slate-500">
-                              Placed {formatDateTime(pos.createdAt)} · Expires{' '}
-                              {expiryClock(pos.createdAt, pos.expiresAt, pos.durationSeconds)}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <p className="font-mono text-lg font-bold text-white">
-                            {formatCountdown((pos.expiresAt ?? now) - now)}
-                          </p>
-                          <p className={`text-xs font-semibold ${projected >= 0 ? 'text-up' : 'text-down'}`}>
-                            {tied ? 'TIE — stake refunded' : winning ? 'WINNING' : 'LOSING'} ·{' '}
-                            {projected >= 0 ? '+' : ''}
-                            {formatUsd(projected)}
-                          </p>
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
-            </section>
-            )}
           </main>
 
           {/* Trade panel — fixed width, full height, own column. It
