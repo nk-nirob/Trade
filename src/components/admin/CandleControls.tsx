@@ -55,6 +55,7 @@ import {
   runningCandleBucket,
   runningCandleOpenPrice,
   safetyGapCloseTarget,
+  openLiveTotalsForMarket,
   totalsExpiringAtClose,
   tradeCountsForAutoClose,
   type LiveTradeDoc,
@@ -543,7 +544,12 @@ export default function CandleControls() {
   // tracks market and timeframe taps and trades opening/settling.
   // Combined mot dollar: local-time trades + duration-only trades
   // together for this close (the owner, 2026-12-27) — never separate.
-  const liveTotals = totalsExpiringAtClose(
+  // Display: ALL open Live trades on this market (local-time +
+  // duration together, any expiry) so totals show immediately after
+  // a trade — exact-close filtering hid duration trades expiring
+  // after this candle and showed $0.00. Decision totals below stay
+  // exact-close.
+  const liveTotals = openLiveTotalsForMarket(
     allAutoTrades,
     activeMarketId,
     candleCloseMs,

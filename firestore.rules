@@ -935,10 +935,10 @@ service cloud.firestore {
         && d.marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
         && d.symbol is string && d.symbol.size() > 0 && d.symbol.size() <= 40
         && (d.direction == 'UP' || d.direction == 'DOWN')
-        && d.amountUsd is number && d.amountUsd >= 0.4 && d.amountUsd <= 25000
+        && d.amountUsd is number && d.amountUsd > 0 && d.amountUsd <= 25000
         && d.entryPrice is number && d.entryPrice > 0
         && d.expiryMs is number
-        && d.expiryMs > request.time.toMillis() - 60000
+        && d.expiryMs > request.time.toMillis() - 600000
         && d.expiryMs < request.time.toMillis() + 7 * 24 * 3600 * 1000
         && d.createdAtMs is number;
     }

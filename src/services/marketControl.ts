@@ -2814,6 +2814,33 @@ export function totalsExpiringAtClose(
   return roundTotals(totals)
 }
 
+/**
+ * Admin Live-totals DISPLAY totals: every currently-open LIVE trade
+ * on the market, local-time + duration-only together, whatever its
+ * expiry — a 1m duration trade placed at :10 expires at :10 next
+ * minute, so exact-close filtering showed UP/DOWN $0.00 right after
+ * trading (the owner, 2026-12-27 screenshot). Retained short trades
+ * assigned to this candle close still count after they expire.
+ * The Auto DECISION keeps using totalsExpiringAtClose per close.
+ */
+export function openLiveTotalsForMarket(
+  trades: readonly LiveTradeDoc[],
+  marketId: string,
+  candleCloseMs: number,
+  nowMs: number,
+): DirectionTotals {
+  const totals = { ...EMPTY_TOTALS }
+  for (const trade of trades) {
+    if (trade.marketId !== marketId) continue
+    const open = trade.expiryMs > nowMs
+    const retainedForClose =
+      candleCloseMs >= nowMs && tradeCountsForAutoClose(trade, candleCloseMs)
+    if (!open && !retainedForClose) continue
+    addToTotals(totals, trade)
+  }
+  return roundTotals(totals)
+}
+
 export interface AutoModeDecision {
   /** Direction of the deciding move (opposite the losing side). */
   gapDirection: Direction

@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
 
 const close = 1767000060000
 const mk = (id: string, direction: 'UP' | 'DOWN', amountUsd: number, entryPrice: number): LiveTradeDoc => ({
@@ -185,3 +185,19 @@ console.log('test-free-auto: all checks pass')
   const me = readFileSync('src/services/marketEvents.ts', 'utf8')
   assert.ok(me.includes('local-auto-pins:v1') && me.includes('mergeLocalAutoPins'))
 }
+
+// Live totals display (screenshot 2026-12-27): duration trade placed
+// mid-candle expiring AFTER this close must show immediately, not $0.
+{
+  const C = close
+  const dur = { id:'dur', uid:'u', marketId:'usd-bdt', symbol:'USD/BDT', direction:'UP' as const, amountUsd:1, entryPrice:122.5, expiryMs:C+10000, createdAtMs:C-50000 }
+  const local = { ...dur, id:'loc', direction:'DOWN' as const, amountUsd:2, expiryMs:C }
+  const shown = openLiveTotalsForMarket([dur, local], 'usd-bdt', C, C-40000)
+  assert.equal(shown.upUsd, 1); assert.equal(shown.downUsd, 2)
+  assert.equal(shown.upCount, 1); assert.equal(shown.downCount, 1)
+  // Exact-close decision totals unchanged (duration not in this close).
+  assert.equal(totalsExpiringAtClose([dur], 'usd-bdt', C, C-40000).upUsd, 0)
+  const candleSrc = readFileSync('src/components/admin/CandleControls.tsx','utf8')
+  assert.ok(candleSrc.includes('openLiveTotalsForMarket('))
+}
+console.log('free-auto live totals display ok')

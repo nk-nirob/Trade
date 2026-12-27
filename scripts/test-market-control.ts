@@ -1287,7 +1287,7 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   check(
     'embedded totals show combined local-time + duration mot dollar',
     candleSrc.includes('local-time trades and duration-only trades together') &&
-      candleSrc.includes('const liveTotals = totalsExpiringAtClose('),
+      candleSrc.includes('const liveTotals = openLiveTotalsForMarket('),
   )
   // Same trade set, switching the selected market / timeframe
   // changes the totals exactly as the embedded block recomputes.

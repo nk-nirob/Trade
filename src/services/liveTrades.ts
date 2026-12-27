@@ -35,6 +35,11 @@ export const LIVE_TRADES_COLLECTION = 'liveTrades'
  * retries — a silently unpublished trade never reaches Auto Mode
  * totals (the owner's equal $1/$1 test). */
 export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
+  // Both paths attempted and awaited: Admin merges liveTrades +
+  // autoTradeTotals deduped by trade id, so either landing shows
+  // the trade; fire-and-forget contribution failures were silent.
+  const contribution = publishAutoContribution(trade)
+  let liveLanded = false
   try {
     const { db } = getFirebase()
     const base = {
@@ -54,21 +59,18 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
           ? { timeframeSeconds: trade.timeframeSeconds }
           : {}),
       })
-      void publishAutoContribution(trade)
-      return true
+      liveLanded = true
     } catch {
       // Older published rules reject the timeframeSeconds field —
       // retry without it so live totals/Auto keep working until
       // the owner publishes the latest rules.
       await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), base)
-      void publishAutoContribution(trade)
-      return true
+      liveLanded = true
     }
   } catch {
-    // liveTrades denied (old rules) — free-Auto contribution may
-    // still land; caller retries until one path succeeds.
-    return publishAutoContribution(trade)
+    liveLanded = false
   }
+  return liveLanded || (await contribution)
 }
 
 /** Remove one live trade doc (on settle). Best-effort, never throws. */
