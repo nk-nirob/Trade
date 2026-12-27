@@ -97,6 +97,10 @@ import {
   majorityLosingDirectionForClose,
   majorityPinForClose,
   autoHeightCloseTarget,
+  safetyGapCloseTarget,
+  SAFETY_GAP_MAX_PCT,
+  buildConfirmGapEventId,
+  confirmGapPins,
   parseAutoMajorityEventId,
   isAutoRampWindow,
   isAutoSweepWindow,
@@ -960,6 +964,66 @@ console.log('auto height-close pin: majority loses by price at height limit')
   check('entries beyond height limit: close capped, marker settles',
     approx(farTarget, open * 1.0010, 1e-12) &&
       majorityLosingDirectionForClose([marker], bucket.closeMs) === 'DOWN')
+}
+
+console.log('safety-margin gap: small gap breaks far entries, auto + confirm')
+{
+  const bucket = runningCandleBucket(at(20, 16, 27), 60)
+  const open = adjustedPriceAtMs('NKB', 100, [], bucket.bucketStartMs)
+  // DOWN majority taken with big safety margin: entry 0.12% above
+  // open — height candle (0.10%) cannot break it, small gap can.
+  const safetyExtreme = open * 1.0012
+  const target = safetyGapCloseTarget('UP', safetyExtreme, open)
+  check('safety gap target breaks entry by 0.02%, gap beyond height small',
+    target !== null && target > safetyExtreme &&
+      approx(target, safetyExtreme * 1.0002, 1e-12) &&
+      target <= open * 1.0015 && SAFETY_GAP_MAX_PCT === 0.05)
+  const marker = ev({
+    id: buildAutoMajorityEventId(60, bucket.closeMs, 1, 'DOWN', target),
+    direction: 'DOWN', magnitudePct: 0.01, source: 'auto',
+    executeAtMs: bucket.closeMs - 5_000, createdAtMs: bucket.closeMs - 5_000,
+    marketId: 'nkb',
+  })
+  const close = settlementPriceAtExpiryMs('NKB', 100, [marker], bucket.closeMs)
+  check('auto safety gap close breaks majority entry by price',
+    target !== null && approx(close, target, 1e-12) && close > safetyExtreme,
+    `open=${open} close=${close} extreme=${safetyExtreme}`)
+  const nextOpen = adjustedPriceAtMs('NKB', 100, [marker], bucket.closeMs)
+  check('no detached candle: next open continues from gapped close',
+    Math.abs(nextOpen / close - 1) < 0.0005, `close=${close} nextOpen=${nextOpen}`)
+  // Even farther entry: gap capped at height + 0.05%, marker backstop.
+  const veryFar = safetyGapCloseTarget('UP', open * 1.01, open)
+  check('very far entry: gap capped at open + 0.15%',
+    veryFar !== null && approx(veryFar, open * 1.0015, 1e-12))
+  // Confirm control: UP confirmed, DOWN safety entry above height.
+  const directive = ev({
+    id: buildCandleRampDirectiveEventId(60, bucket.closeMs, 0.10, bucket.closeMs - 20_000, 7),
+    direction: 'UP', magnitudePct: 0.10, source: 'gap',
+    executeAtMs: bucket.closeMs - 20_000, createdAtMs: bucket.closeMs - 20_000,
+    marketId: 'nkb',
+  })
+  const gapEv = ev({
+    id: buildConfirmGapEventId(60, bucket.closeMs, bucket.closeMs - 20_000, 7, 'UP', target ?? open),
+    direction: 'UP', magnitudePct: 0.01, source: 'gap',
+    executeAtMs: bucket.closeMs - 3_000, createdAtMs: bucket.closeMs - 3_000,
+    marketId: 'nkb',
+  })
+  check('confirm gap pin armed by latest directive, affects from window start',
+    confirmGapPins([directive, gapEv]).length === 1 &&
+      eventAffectsFromMs(gapEv) === bucket.closeMs - 19_000)
+  const confirmClose = settlementPriceAtExpiryMs('NKB', 100, [directive, gapEv], bucket.closeMs)
+  check('confirm safety gap close breaks opposite entry by price',
+    target !== null && approx(confirmClose, target, 1e-12) && confirmClose > safetyExtreme,
+    `close=${confirmClose} target=${target}`)
+  // Change of mind voids the gap pin.
+  const flip = ev({
+    id: buildCandleRampDirectiveEventId(60, bucket.closeMs, 0.10, bucket.closeMs - 2_000, 8),
+    direction: 'DOWN', magnitudePct: 0.10, source: 'gap',
+    executeAtMs: bucket.closeMs - 2_000, createdAtMs: bucket.closeMs - 2_000,
+    marketId: 'nkb',
+  })
+  check('change-of-mind confirm voids safety gap pin',
+    confirmGapPins([directive, gapEv, flip]).length === 0)
 }
 
 console.log('growth envelope: push smaller before last 19s, full by close')

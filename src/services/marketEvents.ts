@@ -41,6 +41,7 @@ import {
   CandleCommandGate,
   DRIFT_RATE_PCT_PER_10S,
   buildCandleRampDirectiveEventId,
+  buildConfirmGapEventId,
   buildDriftEventId,
   capAdminMagnitudes,
   clampAdminGapPct,
@@ -379,6 +380,8 @@ export async function candleDirectionEvent(input: {
    * pre-close timestamp even if the write commits after the close. */
   executeAtMs?: number
   actorUid: string
+  /** Safety-margin gap close target beyond opposite entries. */
+  safetyGapTargetLevel?: number | null
 }): Promise<number> {
   const { db } = getFirebase()
   const now = input.executeAtMs ?? serverNowMs()
@@ -424,6 +427,34 @@ export async function candleDirectionEvent(input: {
     marketSymbol: input.marketSymbol,
     candleCloseMs: input.candleCloseMs,
   }))
+  if (
+    input.safetyGapTargetLevel !== null &&
+    input.safetyGapTargetLevel !== undefined &&
+    Number.isFinite(input.safetyGapTargetLevel) &&
+    input.safetyGapTargetLevel > 0
+  ) {
+    events.push({
+      id: buildConfirmGapEventId(
+        input.timeframeSeconds,
+        input.candleCloseMs,
+        now,
+        sequence,
+        input.direction,
+        input.safetyGapTargetLevel,
+      ),
+      direction: input.direction,
+      magnitudePct: 0.01,
+      executeAtMs: now,
+      source: 'gap',
+      actorUid: input.actorUid,
+      status: 'executed',
+      createdAtMs: now,
+      executedAtMs: now,
+      marketId: input.marketId,
+      marketSymbol: input.marketSymbol,
+      candleCloseMs: input.candleCloseMs,
+    })
+  }
   // Optimistic local publish: this browser's Admin status and Trade
   // chart flip the instant the owner taps, before the Firestore writes
   // are acknowledged. Other clients flip on snapshot delivery
@@ -482,6 +513,8 @@ export async function driftEvent(input: {
   /** Exact tap instant; defaults to now. */
   executeAtMs?: number
   actorUid: string
+  /** Safety-margin gap close target beyond opposite entries. */
+  safetyGapTargetLevel?: number | null
 }): Promise<number> {
   const { db } = getFirebase()
   const now = input.executeAtMs ?? serverNowMs()

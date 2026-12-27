@@ -90,7 +90,9 @@ import {
   equalRefundDirectionForClose,
   majorityLosingDirectionForClose,
   majorityPinForClose,
-  autoHeightCloseTarget,
+  safetyGapCloseTarget,
+  buildConfirmGapEventId,
+  confirmGapPins,
   isAutoSweepWindow,
   AUTO_POST_CLOSE_GRACE_MS,
   largestTimeframeClosingAt,
@@ -582,12 +584,14 @@ function sweepAutoMode(): void {
       // limit from the open so the body never exceeds it. The pin
       // (not the push-capped ramp) guarantees the close lands there
       // even when the natural series ran opposite first.
+      // Safety-margin gap: height candle first, then a small gap
+      // (max +0.05%) beyond it to break far safety entries.
       const pinTargetLevel =
         result.kind === 'equal' || move === null
           ? null
-          : autoHeightCloseTarget(
+          : safetyGapCloseTarget(
               result.decision.gapDirection,
-              move.targetPrice,
+              result.majorityEntryExtreme,
               candleOpenPrice,
             )
       const majorityPinNow = majorityPinForClose(events, candleCloseMs)
@@ -710,6 +714,42 @@ async function fireCandleHoldEvent(input: {
   })
 }
 
+async function fireConfirmGapEvent(input: {
+  market: OtcPair
+  directive: CandleDirective
+  targetLevel: number
+}): Promise<void> {
+  const db = getFirestore()
+  const { directive } = input
+  const id = buildConfirmGapEventId(
+    directive.timeframeSeconds,
+    directive.candleCloseMs,
+    directive.createdAtMs,
+    directive.sequence,
+    directive.direction,
+    input.targetLevel,
+  )
+  const now = serverNowMs()
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, marketEventsCollection(directive.marketId), id)
+    const snap = await tx.get(ref)
+    if (snap.exists()) return
+    tx.set(ref, {
+      direction: directive.direction,
+      magnitudePct: 0.01,
+      executeAtMs: now,
+      source: 'gap',
+      actorUid: clientUid(),
+      status: 'executed',
+      createdAtMs: now,
+      executedAtMs: now,
+      marketId: directive.marketId,
+      marketSymbol: input.market.symbol,
+      candleCloseMs: directive.candleCloseMs,
+    })
+  })
+}
+
 /**
  * Running-candle hold check (admin clients only, fast sweep): inside
  * the pre-close window of a candle the owner directed UP/DOWN, if price
@@ -753,6 +793,67 @@ function sweepCandleHolds(): void {
         currentPrice,
         directive.marginPct,
       )
+      // Safety-margin gap under Admin control: opposite-side entries
+      // beyond the height-limit candle get a small gap (max +0.05%)
+      // so the confirmed close breaks them by price.
+      const oppositeExtreme = autoTrades()
+        .filter(
+          (t) =>
+            t.marketId === marketId &&
+            t.direction !== directive.direction &&
+            Math.abs(t.expiryMs - directive.candleCloseMs) <= 999 &&
+            Number.isFinite(t.entryPrice) &&
+            t.entryPrice > 0,
+        )
+        .reduce<number | null>(
+          (acc, t) =>
+            acc === null
+              ? t.entryPrice
+              : directive.direction === 'UP'
+                ? Math.max(acc, t.entryPrice)
+                : Math.min(acc, t.entryPrice),
+          null,
+        )
+      const minuteOpenPrice = runningCandleOpenPrice(
+        market.symbol,
+        market.basePrice,
+        events,
+        directive.candleCloseMs -
+          Math.min(directive.timeframeSeconds, 60) * 1000,
+      )
+      const gapTarget =
+        oppositeExtreme === null
+          ? null
+          : safetyGapCloseTarget(
+              directive.direction,
+              oppositeExtreme,
+              minuteOpenPrice,
+            )
+      const projectedClose = adjustedPriceAtMs(
+        market.symbol,
+        market.basePrice,
+        events,
+        directive.candleCloseMs - 1,
+      )
+      const gapNeeded =
+        gapTarget !== null &&
+        (directive.direction === 'UP'
+          ? projectedClose < gapTarget - 1e-12
+          : projectedClose > gapTarget + 1e-12) &&
+        !confirmGapPins(events).some(
+          (pin) =>
+            pin.candleCloseMs === directive.candleCloseMs &&
+            pin.targetLevel === gapTarget,
+        )
+      if (gapNeeded && gapTarget !== null) {
+        void fireConfirmGapEvent({ market, directive, targetLevel: gapTarget }).catch(
+          () => {
+            const attempts = (candleHoldAttempts.get(directive.eventId) ?? 0) + 1
+            candleHoldAttempts.set(directive.eventId, attempts)
+            if (attempts < 5) candleHoldHandled.delete(directive.eventId)
+          },
+        )
+      }
       if (move === null) continue // direction already holds at the margin
       void fireCandleHoldEvent({ market, directive, magnitudesPct: move.magnitudesPct }).catch(
         () => {

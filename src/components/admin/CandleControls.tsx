@@ -54,6 +54,7 @@ import {
   parseDriftEventId,
   runningCandleBucket,
   runningCandleOpenPrice,
+  safetyGapCloseTarget,
   totalsExpiringAtClose,
   totalsForCandle,
   type LiveTradeDoc,
@@ -894,6 +895,33 @@ export default function CandleControls() {
           actorUid: user.uid,
         })
       }
+      // Safety-margin entries on the opposite side: arm the small
+      // gap (max +0.05% beyond height) at confirm time too, so it
+      // works even if the panel closes right after the press.
+      const oppositeExtreme = liveTrades
+        .filter(
+          (t) =>
+            t.marketId === activeMarketId &&
+            t.direction !== candleDirection &&
+            Math.abs(t.expiryMs - tapBucket.closeMs) <= 999 &&
+            Number.isFinite(t.entryPrice) &&
+            t.entryPrice > 0,
+        )
+        .reduce<number | null>(
+          (acc, t) =>
+            acc === null
+              ? t.entryPrice
+              : candleDirection === 'UP'
+                ? Math.max(acc, t.entryPrice)
+                : Math.min(acc, t.entryPrice),
+          null,
+        )
+      const minuteOpenPrice = runningCandleOpenPrice(
+        market.symbol,
+        market.basePrice,
+        sizingEvents,
+        tapBucket.closeMs - Math.min(candleTimeframe, 60) * 1000,
+      )
       await candleDirectionEvent({
         marketId: activeMarketId,
         marketSymbol: market.symbol,
@@ -904,6 +932,14 @@ export default function CandleControls() {
         candleCloseMs: tapBucket.closeMs,
         executeAtMs: tapMs,
         actorUid: user.uid,
+        safetyGapTargetLevel:
+          oppositeExtreme === null
+            ? null
+            : safetyGapCloseTarget(
+                candleDirection,
+                oppositeExtreme,
+                minuteOpenPrice,
+              ),
       })
       if (candleTapRef.current !== tapSequence) return
       const colour = candleDirection === 'UP' ? 'green (UP)' : 'red (DOWN)'
@@ -1076,7 +1112,7 @@ export default function CandleControls() {
                 ? 'equal totals — one side refunded, the other loses.'
                 : `the larger side (${
                     confirmTotals.upUsd > confirmTotals.downUsd ? 'UP' : 'DOWN'
-                  }) loses in the last 19 seconds, even at $0.40 — the candle closes as the height-limit candle beyond the larger side's entries. Free Auto Mode fires this even with the panel offline (any online user executes it).`}
+                  }) loses in the last 19 seconds, even at $0.40 — the candle closes as the height-limit candle, plus a small gap (max +0.05%) if safety-margin entries sit beyond it. Free Auto Mode fires this even with the panel offline (any online user executes it).`}
         </p>
         {liveTotals.upCount + liveTotals.downCount === 0 && (
           <p className="mt-2.5 text-xs text-slate-500">

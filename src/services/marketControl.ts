@@ -532,6 +532,19 @@ export function driftRateForEvent(event: MarketEvent): number {
  */
 export const CANDLE_HEIGHT_LIMIT_PCT = 0.10
 export const MAX_ADMIN_CANDLE_MOVE_PCT = CANDLE_HEIGHT_LIMIT_PCT
+/**
+ * Safety-margin gap (the owner, 2026-12-27): when a trade was taken
+ * with so much safety margin that even the height-limit candle
+ * cannot break its entry, a SMALL gap up/down at the close breaks
+ * it instead — in Auto Mode and under Admin Confirm control alike.
+ * The gap beyond the height limit is capped at 0.05% (close at
+ * most open +/- 0.15%) and lands only 0.02% beyond the entry
+ * extreme, gliding over the last-19s window (no jump, no detached
+ * candle; next open = gapped close). Entries even farther keep
+ * the settlement-marker guarantee instead of a bigger gap.
+ */
+export const SAFETY_GAP_MAX_PCT = 0.05
+export const SAFETY_GAP_MARGIN_PCT = 0.02
 
 /** Clamp one pushed factor to the 0.10% candle-height limit. */
 export function clampCandleHeightFactor(
@@ -1381,6 +1394,164 @@ export function autoHeightCloseTarget(
     : Math.max(targetPrice, candleOpenPrice * (1 - limit))
 }
 
+/** Cap a close target at height limit + small safety gap from open. */
+export function capSafetyGapTarget(
+  direction: Direction,
+  targetPrice: number,
+  candleOpenPrice: number | null | undefined,
+): number {
+  if (
+    candleOpenPrice === null || candleOpenPrice === undefined ||
+    !Number.isFinite(candleOpenPrice) || candleOpenPrice <= 0 ||
+    !Number.isFinite(targetPrice) || targetPrice <= 0
+  ) return targetPrice
+  const limit = (CANDLE_HEIGHT_LIMIT_PCT + SAFETY_GAP_MAX_PCT) / 100
+  return direction === 'UP'
+    ? Math.min(targetPrice, candleOpenPrice * (1 + limit))
+    : Math.max(targetPrice, candleOpenPrice * (1 - limit))
+}
+
+/**
+ * Safety-margin close target: farther of the height-limit candle
+ * and entry extreme + 0.02% margin, capped at height + 0.05% gap.
+ */
+export function safetyGapCloseTarget(
+  direction: Direction,
+  entryExtreme: number | null | undefined,
+  candleOpenPrice: number | null | undefined,
+): number | null {
+  const open =
+    candleOpenPrice !== null && candleOpenPrice !== undefined &&
+    Number.isFinite(candleOpenPrice) && candleOpenPrice > 0
+      ? candleOpenPrice : null
+  const extreme =
+    entryExtreme !== null && entryExtreme !== undefined &&
+    Number.isFinite(entryExtreme) && entryExtreme > 0 ? entryExtreme : null
+  if (open === null && extreme === null) return null
+  const margin = SAFETY_GAP_MARGIN_PCT / 100
+  const height = CANDLE_HEIGHT_LIMIT_PCT / 100
+  const cross = extreme === null ? null
+    : direction === 'UP' ? extreme * (1 + margin) : extreme * (1 - margin)
+  const heightTarget = open === null ? null
+    : direction === 'UP' ? open * (1 + height) : open * (1 - height)
+  const target = direction === 'UP'
+    ? Math.max(cross ?? 0, heightTarget ?? 0)
+    : Math.min(cross ?? Infinity, heightTarget ?? Infinity)
+  return capSafetyGapTarget(direction, target, open)
+}
+
+/* ------------------------------------------------------------------ */
+/* Confirm safety-gap pin (Admin control, safety-margin entries)       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Admin Confirm counterpart of the majority pin: when the
+ * confirmed height-limit candle still cannot break the opposite
+ * side's safety-margin entries, the hold scheduler writes this
+ * marker carrying the exact safety-gap close target bit-exact.
+ * The engine glides to it over the last-19s window — small gap,
+ * smooth, next open = gapped close. It only applies while its
+ * directive is still the latest confirm for that close, so a
+ * change-of-mind confirm voids it automatically.
+ *   candle-gap-{tf}-{closeMs}-{directiveCreatedMs}-{seq}-{up|down}-{targetHex}
+ */
+export function buildConfirmGapEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  directiveCreatedAtMs: number,
+  directiveSequence: number,
+  direction: Direction,
+  targetLevel: number,
+): string {
+  return `candle-gap-${timeframeSeconds}-${candleCloseMs}-${directiveCreatedAtMs}-${directiveSequence}-${direction.toLowerCase()}-${encodeEntryLevelHex(targetLevel)}`
+}
+
+const CONFIRM_GAP_ID_RE =
+  /^candle-gap-(\d+)-(\d+)-(\d+)-(\d+)-(up|down)-([0-9a-f]{16})$/
+
+export function parseConfirmGapEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  directiveCreatedAtMs: number
+  directiveSequence: number
+  direction: Direction
+  targetLevel: number
+} | null {
+  const match = CONFIRM_GAP_ID_RE.exec(eventId)
+  if (!match) return null
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  const targetLevel = decodeEntryLevelHex(match[6])
+  if (timeframeSeconds <= 0 || candleCloseMs <= 0 || targetLevel === null) return null
+  return {
+    timeframeSeconds,
+    candleCloseMs,
+    directiveCreatedAtMs: Number(match[3]),
+    directiveSequence: Number(match[4]),
+    direction: match[5] === 'up' ? 'UP' : 'DOWN',
+    targetLevel,
+  }
+}
+
+export function isConfirmGapEvent(e: MarketEvent): boolean {
+  return parseConfirmGapEventId(e.id) !== null
+}
+
+export interface ConfirmGapPin {
+  direction: Direction
+  targetLevel: number
+  timeframeSeconds: number
+  candleCloseMs: number
+  startMs: number
+  endMs: number
+}
+
+/** Confirm safety-gap pins still owned by the latest directive. */
+export function confirmGapPins(
+  events: readonly MarketEvent[],
+): ConfirmGapPin[] {
+  const pins: ConfirmGapPin[] = []
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const gap = parseConfirmGapEventId(event.id)
+    if (gap === null) continue
+    // Latest directive for this close must be the one that armed
+    // the gap; a later confirm (either direction) voids it.
+    let latest: { createdAtMs: number; sequence: number; direction: Direction } | null = null
+    for (const e of events) {
+      if (!isAppliedEvent(e)) continue
+      const d = parseCandleDirectiveEventId(e.id)
+      if (d === null || Math.abs(d.candleCloseMs - gap.candleCloseMs) > 999) continue
+      if (
+        latest === null ||
+        d.createdAtMs > latest.createdAtMs ||
+        (d.createdAtMs === latest.createdAtMs && d.sequence > latest.sequence)
+      ) {
+        latest = { createdAtMs: d.createdAtMs, sequence: d.sequence, direction: e.direction }
+      }
+    }
+    if (
+      latest === null ||
+      latest.createdAtMs !== gap.directiveCreatedAtMs ||
+      latest.sequence !== gap.directiveSequence ||
+      latest.direction !== gap.direction
+    ) continue
+    const startMs = gap.candleCloseMs - autoRampWindowMs(gap.timeframeSeconds)
+    pins.push({
+      direction: gap.direction,
+      targetLevel: gap.targetLevel,
+      timeframeSeconds: gap.timeframeSeconds,
+      candleCloseMs: gap.candleCloseMs,
+      startMs,
+      endMs: autoRampEndMs(startMs, gap.candleCloseMs),
+    })
+  }
+  // Latest gap marker per close wins (late safety trade re-aims).
+  const byClose = new Map<number, ConfirmGapPin>()
+  for (const pin of pins) byClose.set(pin.candleCloseMs, pin)
+  return [...byClose.values()].sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+}
+
 /**
  * The Auto settlement directive in force for one close — equal
  * refund or majority-loses, whichever marker is latest (index,
@@ -1562,7 +1733,8 @@ export function cappedInstantGroups(
       isConfirmRampEvent(e) ||
       isAutoRampEvent(e) ||
       isAutoEqualEvent(e) ||
-      isAutoMajorityEvent(e)
+      isAutoMajorityEvent(e) ||
+      isConfirmGapEvent(e)
     ) {
       continue
     }
@@ -1745,9 +1917,11 @@ export function basePriceAtMs(symbol: string, basePrice: number, atMs: number): 
  * building calls adjustedPriceAtMs thousands of times per build.
  */
 interface ClosePin {
-  kind: 'equal' | 'majority'
+  kind: 'equal' | 'majority' | 'confirm'
   level: number
   losingDirection: Direction | null
+  /** Deciding direction for majority/confirm pins. */
+  direction: Direction | null
   timeframeSeconds: number
   candleCloseMs: number
   startMs: number
@@ -1765,6 +1939,7 @@ function closePins(events: readonly MarketEvent[]): ClosePin[] {
       kind: 'equal' as const,
       level: pin.entryLevel,
       losingDirection: null,
+      direction: null,
       timeframeSeconds: pin.timeframeSeconds,
       candleCloseMs: pin.candleCloseMs,
       startMs: pin.startMs,
@@ -1774,6 +1949,17 @@ function closePins(events: readonly MarketEvent[]): ClosePin[] {
       kind: 'majority' as const,
       level: pin.targetLevel,
       losingDirection: pin.losingDirection,
+      direction: (pin.losingDirection === 'DOWN' ? 'UP' : 'DOWN') as Direction,
+      timeframeSeconds: pin.timeframeSeconds,
+      candleCloseMs: pin.candleCloseMs,
+      startMs: pin.startMs,
+      endMs: pin.endMs,
+    })),
+    ...confirmGapPins(events).map((pin) => ({
+      kind: 'confirm' as const,
+      level: pin.targetLevel,
+      losingDirection: null,
+      direction: pin.direction,
       timeframeSeconds: pin.timeframeSeconds,
       candleCloseMs: pin.candleCloseMs,
       startMs: pin.startMs,
@@ -1807,18 +1993,18 @@ function closePinFactors(
       computeEventMultiplier(events, refMs) *
       earlierPinFactor
     let level = pin.level
-    if (pin.kind === 'majority') {
-      // Body-height clamp from the (minute) candle open, computed
-      // without this pin so the pin cannot move its own reference.
+    if (pin.kind === 'majority' || pin.kind === 'confirm') {
+      // Height + small safety-gap clamp from the (minute) candle
+      // open, computed without this pin so the pin cannot move
+      // its own reference.
       const openMs =
         pin.candleCloseMs - Math.min(pin.timeframeSeconds, 60) * 1000
       const openPrice =
         basePriceAtMs(symbol, basePrice, openMs) *
         computeEventMultiplier(events, openMs) *
         earlierPinFactor
-      const deciding: Direction =
-        pin.losingDirection === 'DOWN' ? 'UP' : 'DOWN'
-      level = autoHeightCloseTarget(deciding, level, openPrice)
+      const deciding: Direction = pin.direction ?? 'UP'
+      level = capSafetyGapTarget(deciding, level, openPrice)
     }
     let factor = refPrice > 0 ? level / refPrice : 1
     if (pin.kind === 'equal') {
@@ -1866,7 +2052,9 @@ export function adjustedPriceAtMs(
  */
 export function eventAffectsFromMs(event: MarketEvent): number {
   const marker =
-    parseAutoMajorityEventId(event.id) ?? parseAutoEqualEventId(event.id)
+    parseAutoMajorityEventId(event.id) ??
+    parseAutoEqualEventId(event.id) ??
+    parseConfirmGapEventId(event.id)
   if (marker !== null) {
     return Math.min(
       event.executeAtMs,

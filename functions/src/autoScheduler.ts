@@ -30,7 +30,7 @@ import {
   CANDLE_HEIGHT_LIMIT_PCT,
   EMPTY_MARKET_SETTINGS,
   adjustedPriceAtMs,
-  autoHeightCloseTarget,
+  safetyGapCloseTarget,
   autoRampFactorAt,
   buildAutoEqualEventId,
   buildAutoMajorityEventId,
@@ -306,7 +306,7 @@ export function planAutoWrites(input: {
       const pinTargetLevel =
         result.kind === 'equal' || move === null
           ? null
-          : autoHeightCloseTarget(result.decision.gapDirection, move.targetPrice, candleOpenPrice)
+          : safetyGapCloseTarget(result.decision.gapDirection, result.majorityEntryExtreme, candleOpenPrice)
       const majorityPinNow = majorityPinForClose(events, candleCloseMs)
       const pinNow = equalPinForClose(events, candleCloseMs)
       const markerNeeded =
