@@ -34,7 +34,8 @@ import {
 
 export const CHART_UPLOADS_COLLECTION = 'chartUploads'
 
-const UPLOADS_CACHE_KEY = 'cryptonixx:chart-uploads:v1'
+const UPLOADS_CACHE_KEY = 'cryptonixx:chart-uploads:v2'
+const UPLOADS_CACHE_TTL_MS = 120_000
 let cacheSeeded = false
 
 /** Seed registry synchronously from last snapshot (refresh glitch). */
@@ -42,10 +43,21 @@ function seedUploadsFromCache(): void {
   if (cacheSeeded) return
   cacheSeeded = true
   try {
+    window.localStorage.removeItem('cryptonixx:chart-uploads:v1')
     const raw = window.localStorage.getItem(UPLOADS_CACHE_KEY)
     if (!raw) return
-    const docs = JSON.parse(raw) as Array<Record<string, unknown>>
-    if (!Array.isArray(docs)) return
+    const parsed = JSON.parse(raw) as { savedAtMs?: unknown; docs?: unknown }
+    // A stale uploaded-chart cache made this device follow a series
+    // other devices no longer had (or vice versa): TTL it.
+    if (
+      !Number.isFinite(parsed.savedAtMs) ||
+      Date.now() - (parsed.savedAtMs as number) > UPLOADS_CACHE_TTL_MS ||
+      (parsed.savedAtMs as number) > Date.now() ||
+      !Array.isArray(parsed.docs)
+    ) {
+      return
+    }
+    const docs = parsed.docs as Array<Record<string, unknown>>
     const charts: UploadedChart[] = []
     for (const d of docs) {
       const parsed = normalizeUploadedChart(String(d.id ?? ''), d)
@@ -59,7 +71,10 @@ function saveUploadsCache(charts: readonly UploadedChart[]): void {
   try {
     window.localStorage.setItem(
       UPLOADS_CACHE_KEY,
-      JSON.stringify(charts.map((c) => ({ id: c.marketId, ...uploadedChartToDoc(c) }))),
+      JSON.stringify({
+        savedAtMs: Date.now(),
+        docs: charts.map((c) => ({ id: c.marketId, ...uploadedChartToDoc(c) })),
+      }),
     )
   } catch { /* quota/unavailable */ }
 }

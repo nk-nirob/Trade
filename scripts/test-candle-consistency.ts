@@ -4,11 +4,20 @@
 // subsets it saw on the way.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { liveCandle, closedCandle } from '../src/services/deterministicPrice.ts'
+import {
+  liveCandle,
+  closedCandle,
+  buildChartCandles,
+  computeHeikenAshiCandles,
+  enforceCandleContinuity,
+} from '../src/services/deterministicPrice.ts'
 import {
   adjustedLiveCandle,
   adjustedClosedCandle,
+  buildAdjustedChartCandles,
   buildAutoMajorityEventId,
+  serializeMarketEventsCache,
+  parseMarketEventsCache,
 } from '../src/services/marketControl.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
@@ -71,11 +80,67 @@ assert.ok(!mc.includes('wickMemory') && !mc.includes('rememberWick'), 'no adjust
 const me = readFileSync('src/services/marketEvents.ts', 'utf8')
 const publishBody = me.slice(me.indexOf('function publishChannelEvents'), me.indexOf('export function setLocalAutoEvents'))
 assert.ok(!publishBody.includes('channel.localAutoEvents) {\n    if (!seen.has'), 'local pins not merged into chart events')
-assert.ok(me.includes('market-events:v2'), 'events cache v2')
+assert.ok(me.includes('market-events:v3'), 'events cache v3')
+assert.ok(me.includes('market-events:v2:${marketId}`)'), 'legacy v2 cache purged')
 assert.ok(me.includes("removeItem(`cryptonixx:local-auto-pins:v1:"), 'legacy local pin cache purged')
 assert.ok(me.includes('withLocalPins'), 'settlement still reads local pins')
 const trade = readFileSync('src/pages/Trade.tsx', 'utf8')
 assert.ok(trade.includes('DEFAULT_VISIBLE_BARS = 64'), 'same default visible bars')
 assert.ok(trade.includes('barSpacing: defaultBarSpacing'), 'bar spacing from container width')
+
+
+// 4. Two-client simulation: phone seeds 160, desktop 240, desktop
+// backfills to 2000 — every shared bucket identical, incl. first
+// open (canonical previous close) and Heiken Ashi (canonical
+// 128-candle warm-up, not window length).
+const nowMs = (bucket + 37) * 1000
+const phone = buildChartCandles('USD/BDT (OTC)', 122.5, 60, bucket, nowMs, 160)
+const desktop = buildChartCandles('USD/BDT (OTC)', 122.5, 60, bucket, nowMs, 240)
+const backfilled = buildChartCandles('USD/BDT (OTC)', 122.5, 60, bucket, nowMs, 2000)
+assert.deepEqual(phone, desktop.slice(-160), 'phone 160 == desktop 240 shared buckets')
+assert.deepEqual(phone, backfilled.slice(-160), 'phone 160 == backfilled 2000 shared buckets')
+const warmupFor = (firstTime: number) =>
+  buildChartCandles('USD/BDT (OTC)', 122.5, 60, firstTime - 60, firstTime * 1000, 128)
+const phoneHa = computeHeikenAshiCandles(phone, warmupFor(phone[0].time))
+const desktopHa = computeHeikenAshiCandles(desktop, warmupFor(desktop[0].time))
+assert.deepEqual(phoneHa, desktopHa.slice(-160), 'HA identical phone vs desktop')
+const adjPhone = buildAdjustedChartCandles('USD/BDT (OTC)', 122.5, [gap, pin], 60, bucket, nowMs, 160)
+const adjDesktop = buildAdjustedChartCandles('USD/BDT (OTC)', 122.5, [pin, gap], 60, bucket, nowMs, 240)
+assert.deepEqual(adjPhone, adjDesktop.slice(-160), 'adjusted phone == desktop (event order-free)')
+assert.equal(
+  enforceCandleContinuity([{ open: 1, high: 2, low: 0.5, close: 1.5 }], 1.25)[0].open,
+  1.25,
+  'continuity chains first open to canonical previous close',
+)
+
+// 5. Stale shared cache never seeds: fresh envelope parses, old /
+// future / legacy bare-array caches are rejected.
+const cacheNow = bucket * 1000
+const freshCache = serializeMarketEventsCache([gap], cacheNow - 1000)
+assert.equal(parseMarketEventsCache(freshCache, 'usd-bdt', cacheNow).length, 1, 'fresh cache seeds')
+assert.equal(
+  parseMarketEventsCache(serializeMarketEventsCache([gap], cacheNow - 121_000), 'usd-bdt', cacheNow).length,
+  0, 'stale cache rejected',
+)
+assert.equal(
+  parseMarketEventsCache(serializeMarketEventsCache([gap], cacheNow + 5000), 'usd-bdt', cacheNow).length,
+  0, 'future cache rejected',
+)
+assert.equal(parseMarketEventsCache(JSON.stringify([gap]), 'usd-bdt', cacheNow).length, 0, 'legacy cache rejected')
+
+// 6. Source guards for the remaining per-device sources.
+const publishFn = me.slice(me.indexOf('function publishChannelEvents'), me.indexOf('export function setLocalAutoEvents'))
+assert.ok(!publishFn.includes('optimisticEvents.values'), 'optimistic taps never published to chart')
+assert.ok(me.includes('getMarketEventsForAdminTap'), 'admin tap sizing keeps optimistic list')
+assert.ok(!trade.includes('shownHigh') && !trade.includes('shownLow'), 'no glide session wick memory')
+assert.ok(trade.includes('haWarmupCandles'), 'canonical HA warm-up wired')
+assert.ok(trade.includes('adjustedNow'), 'backfill re-evaluates adjusted series')
+assert.ok(!trade.includes('Math.min(24, containerWidth'), 'default bar spacing unclamped')
+const settings = readFileSync('src/services/marketSettings.ts', 'utf8')
+assert.ok(settings.includes('market-settings:v2') && settings.includes('SETTINGS_CACHE_TTL_MS'), 'settings cache TTL')
+const uploads = readFileSync('src/services/chartUploads.ts', 'utf8')
+assert.ok(uploads.includes('chart-uploads:v2') && uploads.includes('UPLOADS_CACHE_TTL_MS'), 'uploads cache TTL')
+const main = readFileSync('src/main.tsx', 'utf8')
+assert.ok(main.includes('controllerchange') && main.includes('registration.update'), 'stale bundle update reload')
 
 console.log('candle-consistency: all checks passed')

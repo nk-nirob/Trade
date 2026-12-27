@@ -32,9 +32,31 @@ if ('serviceWorker' in navigator) {
   // Register on window load: registering during first paint
   // competes for network/CPU on refresh (glitch/slow), and load
   // still lands early enough for Chrome installability.
+  // Stale-bundle convergence (2026-12-27 candle mismatch): a device
+  // left on an old bundle computes old candles. Check for a worker
+  // update on load / return to tab, and reload ONCE when a NEW
+  // worker takes control of a page that already had one.
+  const hadController = navigator.serviceWorker.controller !== null
+  let reloadingForUpdate = false
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloadingForUpdate) return
+    try {
+      const last = Number(sessionStorage.getItem('cryptonixx:sw-reload') ?? 0)
+      if (Date.now() - last < 60_000) return
+      sessionStorage.setItem('cryptonixx:sw-reload', String(Date.now()))
+    } catch { /* storage unavailable — reload guard below still applies */ }
+    reloadingForUpdate = true
+    window.location.reload()
+  })
   const register = () =>
     void navigator.serviceWorker
       .register('/firebase-messaging-sw.js', { scope: '/' })
+      .then((registration) => {
+        void registration.update().catch(() => {})
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) void registration.update().catch(() => {})
+        })
+      })
       .catch(() => {})
   if (document.readyState === 'complete') register()
   else window.addEventListener('load', register, { once: true })

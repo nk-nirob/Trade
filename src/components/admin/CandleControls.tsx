@@ -70,7 +70,7 @@ import {
   deleteMarketEvent,
   driftEvent,
   gapMarketEvent,
-  getLatestMarketEvents,
+  getMarketEventsForAdminTap,
   subscribeMarketEvents,
 } from '../../services/marketEvents'
 import { saveMarketSettings, subscribeMarketSettings } from '../../services/marketSettings'
@@ -644,7 +644,7 @@ export default function CandleControls() {
     // optimistic price move, write in the background, button never
     // disabled while writing — no second click ever needed.
     const gapTapMs = serverNowMs()
-    const gapEvents = getLatestMarketEvents(activeMarketId)
+    const gapEvents = getMarketEventsForAdminTap(activeMarketId)
     const gapSizingEvents = gapEvents.length > 0 ? gapEvents : events
     if (heightLimitBlock(gapDirection, gapSizingEvents, gapTapMs) !== null) return
     // Clamp this tap to the height remaining in this candle, so
@@ -767,7 +767,7 @@ export default function CandleControls() {
       return
     }
     const tapMs = serverNowMs()
-    const tapEvents = getLatestMarketEvents(activeMarketId)
+    const tapEvents = getMarketEventsForAdminTap(activeMarketId)
     const running = activeDrift(tapEvents.length > 0 ? tapEvents : events, tapMs)
     const action = running?.direction === driftDirection ? 'stop' : 'start'
     if (
@@ -851,7 +851,7 @@ export default function CandleControls() {
     // Size from the freshest event list (including this client's
     // optimistic previous tap), so a rapid opposite tap flips from
     // the price the last tap just created — never from stale state.
-    const tapEvents = getLatestMarketEvents(activeMarketId)
+    const tapEvents = getMarketEventsForAdminTap(activeMarketId)
     const sizingEvents = tapEvents.length > 0 ? tapEvents : events
     if (heightLimitBlock(candleDirection, sizingEvents, tapMs) !== null) return
     const tapOpenPrice = runningCandleOpenPrice(

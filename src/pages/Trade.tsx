@@ -137,6 +137,7 @@ import { demoPriceProvider } from '../services/DemoPriceProvider'
 import {
   buildChartCandles,
   closedCandle,
+  computeHeikenAshiCandles,
   enforceCandleContinuity,
   liveCandle,
   type DeterministicCandle,
@@ -380,25 +381,59 @@ function toChartCandle(c: DeterministicCandle): Candle {
 }
 
 /**
- * Heiken Ashi candles computed from regular candles:
- * HA close = (O+H+L+C)/4, HA open = (prev HA open + prev HA close)/2,
- * HA high = max(H, HA open, HA close), HA low = min(L, HA open, HA close).
+ * Heiken Ashi with a CANONICAL warm-up (2026-12-27 candle mismatch):
+ * the recursion seeds from 128 regular candles immediately before
+ * the displayed window — built by the caller from the same shared
+ * series — never from however many candles this device seeded
+ * (phone 160 / desktop 240 / backfilled 2000 gave different HA
+ * opens). Same market + timeframe = identical HA OHLC everywhere.
  */
-function computeHeikenAshi(candles: Candle[]): Candle[] {
-  const out: Candle[] = []
-  for (let i = 0; i < candles.length; i++) {
-    const c = candles[i]
-    const haClose = (c.open + c.high + c.low + c.close) / 4
-    const haOpen = i === 0 ? (c.open + c.close) / 2 : (out[i - 1].open + out[i - 1].close) / 2
-    out.push({
-      time: c.time,
-      open: haOpen,
-      high: Math.max(c.high, haOpen, haClose),
-      low: Math.min(c.low, haOpen, haClose),
-      close: haClose,
-    })
-  }
-  return out
+const HA_WARMUP_CANDLES = 128
+function computeHeikenAshi(
+  candles: Candle[],
+  warmup: Candle[] = [],
+): Candle[] {
+  return computeHeikenAshiCandles(candles, warmup)
+}
+
+/** Canonical HA warm-up window ending just before `firstTimeSec`. */
+function haWarmupCandles(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  timeframeSeconds: number,
+  firstTimeSec: number,
+): Candle[] {
+  const adjusted =
+    hasAppliedEvents(events) || activeUploadedChart(symbol) !== null
+  const lastWarmupBucket = firstTimeSec - timeframeSeconds
+  return (
+    adjusted
+      ? buildAdjustedChartCandles(
+          symbol, basePrice, events, timeframeSeconds,
+          lastWarmupBucket, firstTimeSec * 1000, HA_WARMUP_CANDLES,
+        )
+      : buildChartCandles(
+          symbol, basePrice, timeframeSeconds,
+          lastWarmupBucket, firstTimeSec * 1000, HA_WARMUP_CANDLES,
+        )
+  ).map(toChartCandle)
+}
+
+/** Close of the bucket before `firstTimeSec` (canonical first open). */
+function previousBucketClose(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  timeframeSeconds: number,
+  firstTimeSec: number,
+): number {
+  const adjusted =
+    hasAppliedEvents(events) || activeUploadedChart(symbol) !== null
+  const bucket = firstTimeSec - timeframeSeconds
+  return adjusted
+    ? adjustedClosedCandle(symbol, basePrice, events, bucket, timeframeSeconds).close
+    : closedCandle(symbol, basePrice, bucket, timeframeSeconds).close
 }
 
 /** Push one (possibly updated) candle to the series in its current style. */
@@ -523,7 +558,9 @@ const DEFAULT_VISIBLE_BARS = 64
 /** Bar spacing that fits DEFAULT_VISIBLE_BARS in the container. */
 function defaultBarSpacing(containerWidth: number): number {
   if (containerWidth <= 0) return 6
-  return Math.max(3, Math.min(24, containerWidth / DEFAULT_VISIBLE_BARS))
+  // No clamp: a clamp made wide desktops show fewer, bigger candles
+  // than phones at the same default view.
+  return containerWidth / DEFAULT_VISIBLE_BARS
 }
 
 /** One oscillator sub-pane (RSI or MACD) on one chart instance. */
@@ -1616,9 +1653,6 @@ export default function Trade({
     exact: Candle
     haExact: Candle | undefined
     displayed: number
-    /** Furthest displayed extremes this bucket — wick never moves. */
-    shownHigh?: number
-    shownLow?: number
   } | null>(null)
 
   pairRef.current = pair
@@ -1992,15 +2026,17 @@ export default function Trade({
       if (displayed === smooth.displayed) return
       smooth.displayed = displayed
       const exact = smooth.exact
-      // Wick extremes are monotonic: once shown, they never move
-      // back (the owner: wick must not shift up/down).
-      smooth.shownHigh = Math.max(smooth.shownHigh ?? exact.high, exact.high, displayed)
-      smooth.shownLow = Math.min(smooth.shownLow ?? exact.low, exact.low, displayed)
+      // NO session wick memory (2026-12-27 candle mismatch): the
+      // furthest displayed extreme depended on when this device
+      // opened the chart and its frame rate, so watching desktop
+      // and fresh phone kept different wicks. High/low are the
+      // exact pure-function extremes, expanded only by the current
+      // displayed close (itself a pure function of server now).
       const displayCandle: Candle = {
         ...exact,
         close: displayed,
-        high: smooth.shownHigh,
-        low: smooth.shownLow,
+        high: Math.max(exact.high, displayed),
+        low: Math.min(exact.low, displayed),
       }
       let displayHa: Candle | undefined
       if (smooth.haExact) {
@@ -2084,7 +2120,16 @@ export default function Trade({
     chartSymbolRef.current = pair.symbol
     smoothRef.current = null
     seriesBarCountRef.current = candles.length
-    const haCandles = computeHeikenAshi(candlesRef.current)
+    const haCandles =
+      chartType === 'Heiken Ashi'
+        ? computeHeikenAshi(
+            candlesRef.current,
+            haWarmupCandles(
+              pair.symbol, pair.basePrice, seedEvents, timeframeSeconds,
+              candlesRef.current[0].time as number,
+            ),
+          )
+        : computeHeikenAshi(candlesRef.current)
     haCandlesRef.current = haCandles
     setSessionOpen(candlesRef.current[0].open)
     setLastCandle(candlesRef.current[candlesRef.current.length - 1])
@@ -2350,10 +2395,17 @@ export default function Trade({
           built = 0
         }
         const sliceStart = performance.now()
+        // Re-evaluate per slice: events/upload may have landed after
+        // seeding — backfilling plain history beside adjusted recent
+        // candles made this device's history differ from a device
+        // that seeded after the snapshot.
+        const adjustedNow =
+          hasAppliedEvents(marketEventsRef.current) ||
+          activeUploadedChart(pair.symbol) !== null
         while (built < remaining) {
           const bucketStart = oldestInitial - (built + 1) * timeframeSeconds
           older[remaining - 1 - built] = toChartCandle(
-            adjusted
+            adjustedNow
               ? adjustedClosedCandle(
                   pair.symbol,
                   pair.basePrice,
@@ -2375,11 +2427,25 @@ export default function Trade({
         const firstCurrent = current[0].time as number
         const prepend = older.filter((c) => (c.time as number) < firstCurrent)
         if (prepend.length === 0) return
+        const mergedRaw = dedupeCandlesByTime([...prepend, ...current])
         const merged = enforceCandleContinuity(
-          dedupeCandlesByTime([...prepend, ...current]),
+          mergedRaw,
+          previousBucketClose(
+            pair.symbol, pair.basePrice, marketEventsRef.current,
+            timeframeSeconds, mergedRaw[0].time as number,
+          ),
         )
         candlesRef.current = merged
-        haCandlesRef.current = computeHeikenAshi(merged)
+        haCandlesRef.current =
+          chartTypeRef.current === 'Heiken Ashi'
+            ? computeHeikenAshi(
+                merged,
+                haWarmupCandles(
+                  pair.symbol, pair.basePrice, marketEventsRef.current,
+                  timeframeSeconds, merged[0].time as number,
+                ),
+              )
+            : computeHeikenAshi(merged)
         seriesBarCountRef.current = merged.length
         setSessionOpen(merged[0].open)
         const type = chartTypeRef.current
@@ -2494,9 +2560,25 @@ export default function Trade({
       )
     })
     if (!changed) return
-    const deduped = enforceCandleContinuity(dedupeCandlesByTime(next))
+    const dedupedRaw = dedupeCandlesByTime(next)
+    const deduped = enforceCandleContinuity(
+      dedupedRaw,
+      previousBucketClose(
+        livePair.symbol, livePair.basePrice, marketEvents, tf,
+        dedupedRaw[0].time as number,
+      ),
+    )
     candlesRef.current = deduped
-    haCandlesRef.current = computeHeikenAshi(deduped)
+    haCandlesRef.current =
+      chartTypeRef.current === 'Heiken Ashi'
+        ? computeHeikenAshi(
+            deduped,
+            haWarmupCandles(
+              livePair.symbol, livePair.basePrice, marketEvents, tf,
+              deduped[0].time as number,
+            ),
+          )
+        : computeHeikenAshi(deduped)
     smoothRef.current = null
     setLastCandle(deduped[deduped.length - 1])
     const type = chartTypeRef.current

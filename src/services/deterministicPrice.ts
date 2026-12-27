@@ -958,11 +958,16 @@ export function enforceCandleContinuity<
   T extends { open: number; high: number; low: number; close: number },
 >(
   candles: readonly T[],
+  previousClose?: number,
 ): T[] {
   const out: T[] = []
   for (const candle of candles) {
-    if (out.length === 0) { out.push(candle); continue }
-    const prevClose = out[out.length - 1].close
+    if (out.length === 0 && previousClose === undefined) {
+      out.push(candle)
+      continue
+    }
+    const prevClose =
+      out.length === 0 ? previousClose! : out[out.length - 1].close
     out.push({
       ...candle,
       open: prevClose,
@@ -989,5 +994,49 @@ export function buildChartCandles(
     count - 1,
   )
   candles.push(liveCandle(symbol, basePrice, lastBucketStartSec, bucketSeconds, nowMs))
-  return enforceCandleContinuity(candles)
+  // Canonical first open: chain from the close of the bucket BEFORE
+  // the window, so a 160-candle phone seed and a 240-candle desktop
+  // seed give the identical open for every shared bucket (the old
+  // window-start open depended on how much history this device had).
+  const previousClose = closedCandle(
+    symbol,
+    basePrice,
+    lastBucketStartSec - count * bucketSeconds,
+    bucketSeconds,
+  ).close
+  return enforceCandleContinuity(candles, previousClose)
+}
+
+/**
+ * Heiken Ashi from regular candles with a canonical warm-up: the
+ * recursion is seeded by `warmup` candles immediately before
+ * `candles`, never by however many candles this device happened to
+ * seed/backfill, so phone (160) and desktop (240) compute the
+ * identical HA OHLC for every shared bucket.
+ */
+export function computeHeikenAshiCandles<
+  T extends { open: number; high: number; low: number; close: number },
+>(candles: readonly T[], warmup: readonly T[] = []): T[] {
+  const out: T[] = []
+  let prevHaOpen: number | null = null
+  let prevHaClose: number | null = null
+  const step = (c: T): T => {
+    const haClose = (c.open + c.high + c.low + c.close) / 4
+    const haOpen =
+      prevHaOpen === null || prevHaClose === null
+        ? (c.open + c.close) / 2
+        : (prevHaOpen + prevHaClose) / 2
+    prevHaOpen = haOpen
+    prevHaClose = haClose
+    return {
+      ...c,
+      open: haOpen,
+      high: Math.max(c.high, haOpen, haClose),
+      low: Math.min(c.low, haOpen, haClose),
+      close: haClose,
+    }
+  }
+  for (const c of warmup) step(c)
+  for (const c of candles) out.push(step(c))
+  return out
 }

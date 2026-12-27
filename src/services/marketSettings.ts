@@ -29,13 +29,25 @@ export { findLatestMarket } from './marketControl'
 
 const MARKETS_DOC = ['settings', 'markets'] as const
 
-const SETTINGS_CACHE_KEY = 'cryptonixx:market-settings:v1'
+const SETTINGS_CACHE_KEY = 'cryptonixx:market-settings:v2'
+const SETTINGS_CACHE_TTL_MS = 120_000
 
 function loadCachedSettings(): MarketSettings {
   try {
+    window.localStorage.removeItem('cryptonixx:market-settings:v1')
     const raw = window.localStorage.getItem(SETTINGS_CACHE_KEY)
     if (!raw) return EMPTY_MARKET_SETTINGS
-    return normalizeMarketSettings(JSON.parse(raw))
+    const parsed = JSON.parse(raw) as { savedAtMs?: unknown; settings?: unknown }
+    // Stale settings (old base price / custom market) seeded one
+    // device with different candles than a fresh device: TTL it.
+    if (
+      !Number.isFinite(parsed.savedAtMs) ||
+      Date.now() - (parsed.savedAtMs as number) > SETTINGS_CACHE_TTL_MS ||
+      (parsed.savedAtMs as number) > Date.now()
+    ) {
+      return EMPTY_MARKET_SETTINGS
+    }
+    return normalizeMarketSettings(parsed.settings)
   } catch {
     return EMPTY_MARKET_SETTINGS
   }
@@ -78,7 +90,10 @@ function publish(settings: MarketSettings): void {
   cachedSettings = settings
   setCachedMarkets(mergeMarkets(settings))
   try {
-    window.localStorage.setItem(SETTINGS_CACHE_KEY, fingerprint)
+    window.localStorage.setItem(
+      SETTINGS_CACHE_KEY,
+      JSON.stringify({ savedAtMs: Date.now(), settings }),
+    )
   } catch { /* storage unavailable */ }
   listeners.forEach((cb) => cb(cachedSettings, getCachedMarkets()))
 }

@@ -2535,7 +2535,14 @@ export function buildAdjustedChartCandles(
   candles.push(
     adjustedLiveCandle(symbol, basePrice, events, lastBucketStartSec, bucketSeconds, nowMs),
   )
-  return enforceCandleContinuity(candles)
+  const previousClose = adjustedClosedCandle(
+    symbol,
+    basePrice,
+    events,
+    lastBucketStartSec - count * bucketSeconds,
+    bucketSeconds,
+  ).close
+  return enforceCandleContinuity(candles, previousClose)
 }
 
 /* ------------------------------------------------------------------ */
@@ -2550,9 +2557,14 @@ export function buildAdjustedChartCandles(
 /* ------------------------------------------------------------------ */
 
 export const MARKET_EVENTS_CACHE_MAX = 3000
+/** Cached shared state older than this is never seeded (stale-cache
+ * divergence: one device rendering yesterday's events/settings
+ * while another renders the live snapshot). */
+export const SHARED_CACHE_TTL_MS = 120_000
 
 export function serializeMarketEventsCache(
   events: readonly MarketEvent[],
+  savedAtMs = 0,
 ): string {
   const kept = events.slice(-MARKET_EVENTS_CACHE_MAX).map((e) => ({
     id: e.id,
@@ -2571,19 +2583,33 @@ export function serializeMarketEventsCache(
     ...(e.downTotalUsd !== undefined ? { downTotalUsd: e.downTotalUsd } : {}),
     ...(e.thresholdUsd !== undefined ? { thresholdUsd: e.thresholdUsd } : {}),
   }))
-  return JSON.stringify(kept)
+  return JSON.stringify({ savedAtMs, events: kept })
 }
 
 export function parseMarketEventsCache(
   raw: string | null,
   marketId: string,
+  nowMs?: number,
 ): MarketEvent[] {
   if (!raw) return []
   let parsed: unknown
   try { parsed = JSON.parse(raw) } catch { return [] }
-  if (!Array.isArray(parsed)) return []
+  // Legacy bare-array caches carry no timestamp: never seed them.
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+  const envelope = parsed as { savedAtMs?: unknown; events?: unknown }
+  if (!Array.isArray(envelope.events)) return []
+  if (nowMs !== undefined) {
+    const savedAtMs = envelope.savedAtMs
+    if (
+      !Number.isFinite(savedAtMs) ||
+      (savedAtMs as number) > nowMs ||
+      nowMs - (savedAtMs as number) > SHARED_CACHE_TTL_MS
+    ) {
+      return []
+    }
+  }
   const out: MarketEvent[] = []
-  for (const item of parsed.slice(-MARKET_EVENTS_CACHE_MAX)) {
+  for (const item of envelope.events.slice(-MARKET_EVENTS_CACHE_MAX)) {
     if (!item || typeof item !== 'object') continue
     const d = item as Record<string, unknown>
     if (typeof d.id !== 'string' || d.id === '') continue

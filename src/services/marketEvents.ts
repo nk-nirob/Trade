@@ -155,7 +155,7 @@ function eventsFingerprint(events: readonly MarketEvent[]): string {
 }
 
 const eventsCacheKey = (marketId: string) =>
-  `cryptonixx:market-events:v2:${marketId}`
+  `cryptonixx:market-events:v3:${marketId}`
 
 function loadCachedEvents(marketId: string): MarketEvent[] {
   try {
@@ -164,10 +164,14 @@ function loadCachedEvents(marketId: string): MarketEvent[] {
     // purged, so a device that stored local pins can never seed a
     // candle another device does not have.
     window.localStorage.removeItem(`cryptonixx:market-events:v1:${marketId}`)
+    window.localStorage.removeItem(`cryptonixx:market-events:v2:${marketId}`)
     window.localStorage.removeItem(`cryptonixx:local-auto-pins:v1:${marketId}`)
+    // TTL-checked: a stale cached snapshot must never seed a candle
+    // another device (fresh snapshot) does not have.
     return parseMarketEventsCache(
       window.localStorage.getItem(eventsCacheKey(marketId)),
       marketId,
+      serverNowMs(),
     ).filter((e) => e.actorUid !== 'local-auto')
   } catch {
     return []
@@ -178,14 +182,17 @@ function saveCachedEvents(marketId: string, events: readonly MarketEvent[]): voi
   try {
     window.localStorage.setItem(
       eventsCacheKey(marketId),
-      serializeMarketEventsCache(events),
+      serializeMarketEventsCache(events, serverNowMs()),
     )
   } catch {
     // Quota: keep the newest half and retry once.
     try {
       window.localStorage.setItem(
         eventsCacheKey(marketId),
-        serializeMarketEventsCache(events.slice(-Math.ceil(events.length / 2))),
+        serializeMarketEventsCache(
+          events.slice(-Math.ceil(events.length / 2)),
+          serverNowMs(),
+        ),
       )
     } catch { /* storage unavailable — snapshot path still works */ }
   }
@@ -222,15 +229,16 @@ function channelFor(marketId: string): MarketEventChannel {
 }
 
 function publishChannelEvents(channel: MarketEventChannel): void {
+  // SHARED EVENTS ONLY (2026-12-27, candle mismatch again): neither
+  // this client's optimistic Admin taps nor its local Auto pins are
+  // merged here. An optimistic tap used to move THIS device's
+  // candle before the Firestore snapshot reached every other
+  // device, so admin desktop and user phone showed different
+  // candles. Chart listeners see exactly the shared snapshot set;
+  // tap sizing reads optimistic taps via
+  // getMarketEventsForAdminTap, settlement reads local pins via
+  // getMarketEventsForSettlement.
   const merged = [...channel.snapshotEvents]
-  const seen = new Set(merged.map((event) => event.id))
-  for (const event of channel.optimisticEvents.values()) {
-    if (!seen.has(event.id)) merged.push(event)
-  }
-  // Local Auto pins are NOT merged here: chart listeners must see
-  // only the shared event set every device receives, or candles
-  // diverge per device (2026-12-27). Settlement reads them via
-  // getMarketEventsForSettlement below.
   merged.sort(
     (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
   )
@@ -268,9 +276,30 @@ export function setLocalAutoEvents(marketId: string, events: MarketEvent[]): voi
   )
 }
 
-/** Latest known events for one market (empty until first snapshot). */
+/** Latest known SHARED events for one market (empty until first snapshot). */
 export function getLatestMarketEvents(marketId: string): MarketEvent[] {
   return channels.get(marketId)?.events ?? []
+}
+
+/**
+ * Shared events + this client's optimistic Admin taps — for Admin
+ * tap SIZING only (rapid opposite tap flips from the price the
+ * last tap created). Never feed this to a chart: the visible
+ * candle moves only when the shared snapshot lands, identically
+ * on every device.
+ */
+export function getMarketEventsForAdminTap(marketId: string): MarketEvent[] {
+  const channel = channels.get(marketId)
+  if (!channel) return []
+  const merged = [...channel.snapshotEvents]
+  const seen = new Set(merged.map((event) => event.id))
+  for (const event of channel.optimisticEvents.values()) {
+    if (!seen.has(event.id)) merged.push(event)
+  }
+  merged.sort(
+    (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
+  )
+  return merged
 }
 
 /**
