@@ -24,7 +24,7 @@ import {
   type DocumentData,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
-import { equalSettlementDirectiveFallback, mergeAutoTradesPure, parseAutoContributionData, type AutoSettlementDirective, type LiveTradeDoc } from './marketControl'
+import { autoSettlementDirectiveFallback, mergeAutoTradesPure, parseAutoContributionData, type AutoSettlementDirective, type LiveTradeDoc } from './marketControl'
 import type { MarketEvent } from '../types'
 import { serverNowMs } from './serverClock'
 
@@ -122,7 +122,7 @@ export function subscribeAutoContributions(
 
 /* Settlement fallback context, registered by the scheduler sweep:
  * latest merged Auto trades (admin liveTrades + contributions +
- * own) and explicit Auto OFF markets. Auto is ON by default, so a
+ * own) and explicit Auto OFF markets. Majority fallback uses it too. Auto is ON by default, so a
  * market only blocks the fallback when the scheduler registered an
  * explicit saved OFF for it. */
 let autoTradesSnapshot: LiveTradeDoc[] = []
@@ -136,20 +136,26 @@ export function setAutoSettlementContext(
 }
 
 /**
- * Equal-totals settlement fallback for one expiring LIVE position:
- * refund side REFUND, other side LOSS, even when no marker landed
- * on this client. Null = not equal / Auto OFF / manual close.
+ * Auto settlement fallback for one expiring LIVE position: equal
+ * totals refund/lose, majority mot-dollar side LOSS / minority
+ * WIN, one-sided side LOSS — even when no shared marker landed on
+ * this client (rules denied / sweep missed / Admin in Candle
+ * Control). Null = Auto OFF / manual Confirm close / no totals.
+ * The settling position itself is always merged in, so its own
+ * dollars count even if the own-trades snapshot already cleared.
  */
-export function equalSettlementFallback(input: {
+export function autoSettlementFallback(input: {
   marketId: string
   expiryMs: number
   createdAtMs?: number
   events: readonly MarketEvent[]
   projectedClosePrice?: number
+  ownTrade?: LiveTradeDoc
 }): AutoSettlementDirective | null {
   if (autoDisabledMarkets.has(input.marketId)) return null
-  return equalSettlementDirectiveFallback({
-    trades: mergeAutoTrades(autoTradesSnapshot, ownAutoTrades),
+  const visible = mergeAutoTrades(autoTradesSnapshot, ownAutoTrades)
+  return autoSettlementDirectiveFallback({
+    trades: input.ownTrade ? mergeAutoTrades(visible, [input.ownTrade]) : visible,
     events: input.events,
     marketId: input.marketId,
     expiryMs: input.expiryMs,
@@ -157,3 +163,6 @@ export function equalSettlementFallback(input: {
     projectedClosePrice: input.projectedClosePrice,
   })
 }
+
+/** Equal-only alias kept for existing callers. */
+export const equalSettlementFallback = autoSettlementFallback

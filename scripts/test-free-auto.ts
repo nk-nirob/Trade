@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, equalRefundDirectionForClose, equalSettlementDirectiveFallback, autoSettlementDirectiveFallback, autoSettlementDirectiveForClose, buildAutoEqualEventId, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, openLiveTotalsForMarket, totalsExpiringAtClose, autoDecisionCloseMs, autoSettlementDirectiveForExpiry, buildAutoMajorityEventId, buildCandleRampDirectiveEventId, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
 const close = 1767000060000
@@ -256,3 +256,54 @@ console.log('free-auto live totals display ok')
     { kind: 'equal', refundDirection: 'DOWN' })
 }
 console.log('equal refund/loss guarantee tests pass')
+
+// Majority settlement fallback (owner 2026-12-27: majority side
+// profited in Auto, also after opening Candle Control): no shared
+// marker -> majority LOSS / minority WIN re-derived at settlement.
+{
+  const outcome = (dir: string, fb: ReturnType<typeof autoSettlementDirectiveFallback>) =>
+    fb?.kind === 'majority' ? (dir === fb.losingDirection ? 'LOSS' : 'WIN')
+    : fb?.kind === 'equal' ? (dir === fb.refundDirection ? 'REFUND' : 'LOSS') : 'PRICE'
+  // $2 UP vs $1 DOWN, no marker: UP majority loses, DOWN wins.
+  const maj = [mk('m1','UP',2,122.5), mk('m2','DOWN',1,122.5)]
+  const fbMaj = autoSettlementDirectiveFallback({ trades: maj, events: [], marketId: 'usd-bdt', expiryMs: close, createdAtMs: close - 30000 })
+  assert.deepEqual(fbMaj, { kind: 'majority', losingDirection: 'UP' })
+  assert.equal(outcome('UP', fbMaj), 'LOSS'); assert.equal(outcome('DOWN', fbMaj), 'WIN')
+  // Reverse: $0.40 UP vs $3 DOWN -> DOWN loses even at small amounts.
+  const rev = [mk('r1','UP',0.4,122.5), mk('r2','DOWN',3,122.5)]
+  assert.deepEqual(autoSettlementDirectiveFallback({ trades: rev, events: [], marketId: 'usd-bdt', expiryMs: close, createdAtMs: close - 30000 }),
+    { kind: 'majority', losingDirection: 'DOWN' })
+  // One-sided: only UP traded -> UP loses (candle toward $0 side).
+  assert.deepEqual(autoSettlementDirectiveFallback({ trades: [mk('o1','UP',1,122.5)], events: [], marketId: 'usd-bdt', expiryMs: close, createdAtMs: close - 30000 }),
+    { kind: 'majority', losingDirection: 'UP' })
+  // Equal still refund/loss through the generalized fallback.
+  const eqFb = autoSettlementDirectiveFallback({ trades: [mk('e1','UP',1,122.5), mk('e2','DOWN',1,122.5)], events: [], marketId: 'usd-bdt', expiryMs: close, createdAtMs: close - 30000, projectedClosePrice: 122.5 })
+  assert.equal(eqFb?.kind, 'equal')
+  assert.deepEqual([outcome('UP', eqFb), outcome('DOWN', eqFb)].sort(), ['LOSS','REFUND'])
+  // Duration trade assigned to minute close counts in combined total:
+  // $2 duration UP expiring in last 19s + $1 local DOWN at close.
+  const durMaj: LiveTradeDoc[] = [
+    { ...mk('dm1','UP',2,122.5), expiryMs: close - 5000, createdAtMs: close - 15000 },
+    mk('dm2','DOWN',1,122.5),
+  ]
+  assert.deepEqual(autoSettlementDirectiveFallback({ trades: durMaj, events: [], marketId: 'usd-bdt', expiryMs: close - 5000, createdAtMs: close - 15000 }),
+    { kind: 'majority', losingDirection: 'UP' })
+  // Manual Confirm directive at the close: fallback stays out.
+  const manual: MarketEvent = {
+    id: buildCandleRampDirectiveEventId(60, close, 0.5, close - 10000, 1), direction: 'UP',
+    magnitudePct: 0.01, executeAtMs: close - 10000, source: 'manual', actorUid: 'admin-uid',
+    status: 'executed', createdAtMs: close - 10000, marketId: 'usd-bdt', candleCloseMs: close,
+  }
+  assert.equal(autoSettlementDirectiveFallback({ trades: maj, events: [manual], marketId: 'usd-bdt', expiryMs: close, createdAtMs: close - 30000 }), null)
+  // Source guards: Trade settlement uses generalized fallback with
+  // own position merged; scheduler registers context before the
+  // settings early-return (Admin in Candle Control / offline).
+  const tradeSrc = readFileSync('src/pages/Trade.tsx','utf8')
+  assert.ok(tradeSrc.includes('autoSettlementFallback({'))
+  assert.ok(tradeSrc.includes('ownTrade: {'))
+  const schedSrc = readFileSync('src/services/nkbScheduler.ts','utf8')
+  const sweep = schedSrc.slice(schedSrc.indexOf('function sweepAutoMode'), schedSrc.indexOf('function sweepCandleHolds'))
+  assert.ok(sweep.indexOf('setAutoSettlementContext(') < sweep.indexOf('if (latestSettings === null) return'))
+  assert.ok(!sweep.includes('isAdminClient'), 'Auto sweep must not be admin-gated')
+}
+console.log('majority settlement fallback tests pass')

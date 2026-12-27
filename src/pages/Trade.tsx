@@ -169,7 +169,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
-import { equalSettlementFallback, setOwnAutoTrades } from '../services/autoTotals'
+import { autoSettlementFallback, setOwnAutoTrades } from '../services/autoTotals'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
 import {
@@ -299,13 +299,16 @@ function settlementDirectiveForPosition(position: Position) {
   if (events === null) return null
   const marker = autoSettlementDirectiveForExpiry(events, position.expiresAt, position.createdAt)
   if (marker !== null) return marker
-  // Equal fallback (the owner, 2026-12-27: $1 UP + $1 DOWN, one
-  // refunded, the other profited): no marker landed, so re-derive
-  // the equal decision from visible LIVE totals at settlement —
-  // refund side REFUND, other side LOSS, never profit. LIVE only;
-  // Demo trades never count in Auto and settle by price.
+  // Auto fallback (the owner, 2026-12-27: equal $1/$1 refunded +
+  // profited, then majority side profited in Auto / after opening
+  // Candle Control): no shared marker landed, so re-derive the
+  // decision from visible LIVE totals at settlement — majority
+  // mot-dollar side LOSS, minority WIN; equal refund/loss;
+  // one-sided LOSS. Never profit for the majority by price.
+  // LIVE only; Demo never counts in Auto and settles by price.
+  // Manual Confirm / explicit Auto OFF return null inside.
   if ((position.accountMode ?? 'demo') !== 'real') return null
-  return equalSettlementFallback({
+  return autoSettlementFallback({
     marketId: marketIdOf(market),
     expiryMs: position.expiresAt,
     createdAtMs: position.createdAt,
@@ -313,6 +316,13 @@ function settlementDirectiveForPosition(position: Position) {
     projectedClosePrice: settlementPriceAtExpiryMs(
       position.symbol, market.basePrice, events, position.expiresAt,
     ),
+    ownTrade: {
+      id: position.id, uid: '', marketId: marketIdOf(market),
+      symbol: position.symbol, direction: position.direction,
+      amountUsd: position.amountUsd, entryPrice: position.entryPriceUsd,
+      expiryMs: position.expiresAt, createdAtMs: position.createdAt,
+      timeframeSeconds: position.durationSeconds,
+    },
   })
 }
 

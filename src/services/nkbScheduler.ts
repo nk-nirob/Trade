@@ -477,16 +477,21 @@ function sweepAutoMode(): void {
   // so it works with the Admin Panel offline. Deterministic
   // event ids + create-if-absent transactions mean many clients
   // racing write exactly one decision; admin/server are fallback.
-  if (latestSettings === null) return
   const now = serverNowMs()
-  // Settlement fallback context: equal totals must refund/lose at
-  // settlement even if this sweep's marker never landed.
+  // Settlement fallback context FIRST, even before settings land:
+  // majority/equal totals must decide at settlement even if this
+  // sweep's shared marker never landed (rules denied, Admin
+  // sitting in Candle Control, sweep missed). Auto is ON by
+  // default, so no settings = no explicit OFF markets yet.
   setAutoSettlementContext(
     autoTrades(),
-    latestMarkets
-      .map((m) => marketIdOf(m))
-      .filter((id) => !autoModeSettingFor(latestSettings!, id).enabled),
+    latestSettings === null
+      ? []
+      : latestMarkets
+          .map((m) => marketIdOf(m))
+          .filter((id) => !autoModeSettingFor(latestSettings!, id).enabled),
   )
+  if (latestSettings === null) return
   // the owner's corrected rule (2026-12-21): Auto is the default even
   // while he sits in the Admin Panel / Candle Control. Only a
   // candle he actively controls (manual directive for that close,

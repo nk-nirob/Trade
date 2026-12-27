@@ -4280,7 +4280,7 @@ export function localAutoPinEvents(input: {
 }
 
 /**
- * Settlement-time equal fallback (the owner, 2026-12-27 screenshot:
+ * Settlement-time Auto fallback (the owner, 2026-12-27 screenshot:
  * $1 UP + $1 DOWN, one side refunded and the other PROFITED).
  * When no marker reached this client — sweep missed the last
  * seconds, shared write denied, local pin suppressed/stale — the
@@ -4297,7 +4297,7 @@ export function localAutoPinEvents(input: {
  * outcome is the guarantee. Manual Confirm at the close and
  * unequal totals return null (ordinary/manual settlement).
  */
-export function equalSettlementDirectiveFallback(input: {
+export function autoSettlementDirectiveFallback(input: {
   trades: readonly LiveTradeDoc[]
   events: readonly MarketEvent[]
   marketId: string
@@ -4321,10 +4321,36 @@ export function equalSettlementDirectiveFallback(input: {
     thresholdUsd: 0,
     projectedClosePrice: input.projectedClosePrice,
   })
-  if (result === null || result.kind !== 'equal' || result.refundDirection === null) {
-    return null
+  if (result === null) return null
+  if (result.kind === 'equal') {
+    return result.refundDirection === null
+      ? null
+      : { kind: 'equal', refundDirection: result.refundDirection }
   }
-  return { kind: 'equal', refundDirection: result.refundDirection }
+  // Majority / one-sided (the owner, 2026-12-27: "jeidik a beshi
+  // dollar trade kora hoise oidik profit hoitache... auto mode a,
+  // abar candle control a jawar por o"): the equal-only fallback
+  // left majority closes to price whenever the shared marker
+  // never landed (rules denied, sweep missed, local pin stale) —
+  // and price could profit the majority. Re-derive the majority
+  // decision from visible LIVE totals at settlement exactly like
+  // the equal case: larger mot-dollar side LOSS, smaller WIN,
+  // one-sided side LOSS. Manual Confirm (decideAutoForClose null)
+  // and explicit Auto OFF (caller gate) still settle ordinarily.
+  return { kind: 'majority', losingDirection: result.decision.majorityDirection }
+}
+
+/** Equal-only wrapper kept for existing callers/tests. */
+export function equalSettlementDirectiveFallback(input: {
+  trades: readonly LiveTradeDoc[]
+  events: readonly MarketEvent[]
+  marketId: string
+  expiryMs: number
+  createdAtMs?: number
+  projectedClosePrice?: number
+}): AutoSettlementDirective | null {
+  const directive = autoSettlementDirectiveFallback(input)
+  return directive?.kind === 'equal' ? directive : null
 }
 
 /**
