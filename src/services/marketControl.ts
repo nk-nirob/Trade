@@ -2384,70 +2384,18 @@ const ADJUSTED_CACHE_MAX = 10000
 const adjustedCache = new Map<string, DeterministicCandle>()
 
 /**
- * Permanent-wick memory (the owner, 2026-12-27): furthest high/low
- * ever computed for a bucket in this session, per applied-event
- * set. Merged into every live/closed rebuild whose event set
- * includes the remembered one (events only ever get added), so a
- * wick can never shrink or disappear on reversal, glide, event
- * snapshot or timeframe switch. Raw extremes are deterministic,
- * so a refresh recomputes the same furthest points from the
- * path/event extremes.
+ * Same-candle-every-device (2026-12-27): adjusted candles are a
+ * PURE function of (symbol, basePrice, uploaded-chart fingerprint,
+ * applied-event set, bucket). There is deliberately NO per-device
+ * wick memory: the old subset-merge memory kept extremes from
+ * event sets this device happened to see earlier, so a desktop
+ * watching since before a pin landed showed different high/low
+ * than a phone that opened after it. Path + event extremes are
+ * recomputed from the shared event list every time, identically
+ * on every device; wicks still never shrink as time advances
+ * inside a bucket because the sampled path window only grows and
+ * extremes are capped from the fixed open.
  */
-const wickMemory = new Map<
-  string,
-  { ids: ReadonlySet<string>; high: number; low: number }[]
->()
-function rememberWick(
-  key: string,
-  candle: DeterministicCandle,
-  events: readonly MarketEvent[],
-  symbol?: string,
-): DeterministicCandle {
-  // Monotonic per event-set lineage (the owner, 2026-12-27: wick
-  // must never move): extremes remembered for any subset of the
-  // current applied events merge in, so adding events (snapshot,
-  // reversal push) can never shrink a formed wick. The old code
-  // capped entries at 8 and shifted the oldest out — on a busy
-  // candle the remembered extreme was dropped and the wick
-  // visibly shrank. Now subset entries are pruned into the current
-  // maximal set instead of being dropped.
-  const ids = new Set(events.filter(isAppliedEvent).map((e) => e.id))
-  const entries = wickMemory.get(key) ?? []
-  let high = candle.high
-  let low = candle.low
-  for (const entry of entries) {
-    let subset = true
-    for (const id of entry.ids) {
-      if (!ids.has(id)) { subset = false; break }
-    }
-    if (subset) {
-      high = Math.max(high, entry.high)
-      low = Math.min(low, entry.low)
-    }
-  }
-  const kept = entries.filter((entry) => {
-    for (const id of entry.ids) {
-      if (!ids.has(id)) return true // different lineage, keep
-    }
-    return false // subset of current: merged above, prune
-  })
-  kept.push({ ids, high, low })
-  if (kept.length > 64) kept.splice(0, kept.length - 64)
-  if (!wickMemory.has(key) && wickMemory.size >= ADJUSTED_CACHE_MAX) {
-    const oldest = wickMemory.keys().next()
-    if (!oldest.done) wickMemory.delete(oldest.value)
-  }
-  wickMemory.set(key, kept)
-  // Re-shape after merging: a remembered extreme from before a
-  // pin landed must not resurrect as a giant wick on the redrawn
-  // candle (detached/glitch screenshot, 2026-12-27). Uploaded
-  // charts exempt: their wicks follow the picture exactly.
-  if (symbol !== undefined && activeUploadedChart(symbol) !== null) {
-    return { ...candle, high, low }
-  }
-  const shaped = shapeWicks({ ...candle, high, low })
-  return { ...candle, high: shaped.high, low: shaped.low }
-}
 
 /**
  * Signature of the applied-event set, cached by array identity:
@@ -2527,12 +2475,6 @@ export function adjustedClosedCandle(
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
 
-  candle = rememberWick(
-    `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
-    candle,
-    events,
-    symbol,
-  )
   if (adjustedCache.size >= ADJUSTED_CACHE_MAX) {
     const oldest = adjustedCache.keys().next()
     if (!oldest.done) adjustedCache.delete(oldest.value)
@@ -2567,12 +2509,7 @@ export function adjustedLiveCandle(
   }
   includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
   shapeRangeWicks(symbol, open, close, range)
-  return rememberWick(
-    `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
-    { time: bucketStartSec, open, high: range.high, low: range.low, close },
-    events,
-    symbol,
-  )
+  return { time: bucketStartSec, open, high: range.high, low: range.low, close }
 }
 
 /** Chart candle array: count-1 closed adjusted candles + the live one. */

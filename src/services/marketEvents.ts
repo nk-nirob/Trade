@@ -119,8 +119,13 @@ interface MarketEventChannel {
    * fails (the candle then honestly reverts and the panel errors).
    */
   optimisticEvents: Map<string, MarketEvent>
-  /** Local Auto pins (never written to Firestore; cached on-device
-   * for the closed candle's lifetime): height candle before rules publish. */
+  /** Local Auto pins: SETTLEMENT-ONLY, never published to chart
+   * listeners (same-candle-every-device, 2026-12-27). A pin derived
+   * from totals only this device can see (own trades / admin
+   * liveTrades / snapshot timing) made this device's candle differ
+   * from every other device. The visible candle is driven ONLY by
+   * shared Firestore events; the local pin still guarantees the
+   * majority-loss / equal-refund settlement outcome here. */
   localAutoEvents: MarketEvent[]
   listeners: Set<(events: MarketEvent[]) => void>
   unsub: (() => void) | null
@@ -150,14 +155,20 @@ function eventsFingerprint(events: readonly MarketEvent[]): string {
 }
 
 const eventsCacheKey = (marketId: string) =>
-  `cryptonixx:market-events:v1:${marketId}`
+  `cryptonixx:market-events:v2:${marketId}`
 
 function loadCachedEvents(marketId: string): MarketEvent[] {
   try {
+    // Cache invalidation (2026-12-27 same-candle fix): v1 caches and
+    // persisted local Auto pins from the old per-device overlay are
+    // purged, so a device that stored local pins can never seed a
+    // candle another device does not have.
+    window.localStorage.removeItem(`cryptonixx:market-events:v1:${marketId}`)
+    window.localStorage.removeItem(`cryptonixx:local-auto-pins:v1:${marketId}`)
     return parseMarketEventsCache(
       window.localStorage.getItem(eventsCacheKey(marketId)),
       marketId,
-    )
+    ).filter((e) => e.actorUid !== 'local-auto')
   } catch {
     return []
   }
@@ -180,49 +191,6 @@ function saveCachedEvents(marketId: string, events: readonly MarketEvent[]): voi
   }
 }
 
-const localAutoCacheKey = (marketId: string) =>
-  `cryptonixx:local-auto-pins:v1:${marketId}`
-
-/**
- * Closed-candle immutability (the owner, 2026-12-27): local Auto
- * height pins persist on this device for the closed candle's
- * lifetime. Before, they lived only in memory and expired 10s
- * after the close — the pin vanished, the bucket recomputed
- * without it, and the big closed candle shrank to a mini candle
- * (also on refresh). Persisted pins seed the channel
- * synchronously, so refresh/backfill/recompute reproduce the
- * exact closed OHLC forever.
- */
-function loadCachedLocalAutoEvents(marketId: string): MarketEvent[] {
-  try {
-    return parseMarketEventsCache(
-      window.localStorage.getItem(localAutoCacheKey(marketId)),
-      marketId,
-    ).filter((e) => e.actorUid === 'local-auto')
-  } catch {
-    return []
-  }
-}
-
-function saveCachedLocalAutoEvents(
-  marketId: string,
-  events: readonly MarketEvent[],
-): void {
-  try {
-    window.localStorage.setItem(
-      localAutoCacheKey(marketId),
-      serializeMarketEventsCache(events),
-    )
-  } catch {
-    try {
-      window.localStorage.setItem(
-        localAutoCacheKey(marketId),
-        serializeMarketEventsCache(events.slice(-Math.ceil(events.length / 2))),
-      )
-    } catch { /* storage unavailable — in-memory retention still applies */ }
-  }
-}
-
 function channelFor(marketId: string): MarketEventChannel {
   let channel = channels.get(marketId)
   if (!channel) {
@@ -233,13 +201,7 @@ function channelFor(marketId: string): MarketEventChannel {
     // the Firestore snapshot lands. `loaded` stays false, so
     // settlement still waits for the fresh server snapshot.
     const cached = loadCachedEvents(marketId)
-    const cachedLocalAuto = loadCachedLocalAutoEvents(marketId)
-    const seeded = [...cached]
-    const seededIds = new Set(seeded.map((e) => e.id))
-    for (const event of cachedLocalAuto) {
-      if (!seededIds.has(event.id)) seeded.push(event)
-    }
-    seeded.sort(
+    const seeded = [...cached].sort(
       (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
     )
     channel = {
@@ -247,7 +209,7 @@ function channelFor(marketId: string): MarketEventChannel {
       events: seeded,
       snapshotEvents: cached,
       optimisticEvents: new Map(),
-      localAutoEvents: cachedLocalAuto,
+      localAutoEvents: [],
       listeners: new Set(),
       unsub: null,
       loaded: false,
@@ -265,9 +227,10 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   for (const event of channel.optimisticEvents.values()) {
     if (!seen.has(event.id)) merged.push(event)
   }
-  for (const event of channel.localAutoEvents) {
-    if (!seen.has(event.id)) merged.push(event)
-  }
+  // Local Auto pins are NOT merged here: chart listeners must see
+  // only the shared event set every device receives, or candles
+  // diverge per device (2026-12-27). Settlement reads them via
+  // getMarketEventsForSettlement below.
   merged.sort(
     (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
   )
@@ -286,14 +249,15 @@ function publishChannelEvents(channel: MarketEventChannel): void {
 }
 
 /**
- * Set this client's local Auto pin overlay for one market. Merged
- * into every subscriber (chart + settlement) exactly like shared
- * events, never written to Firestore — it exists so the minority
- * height-limit candle forms even before the free-Auto rules are
- * published / with no admin online. Pins are merged with the
- * persisted set (closed pins immutable, empty sweep erases
- * nothing) and cached on-device, so a closed height candle stays
- * exactly as it closed across recompute, backfill and refresh.
+ * Set this client's local Auto pins (settlement-only). They are
+ * kept in memory for getMarketEventsForSettlement and are never
+ * published to chart listeners or persisted: a visible candle may
+ * only move from shared Firestore events, identical on desktop,
+ * phone and tablet. The shared free-Auto/admin marker (same
+ * deterministic id family) forms the height candle everywhere
+ * once its write lands; until then every device shows the same
+ * unpinned candle and settlement still honours majority-loss /
+ * equal-refund via these pins + the settlement fallback.
  */
 export function setLocalAutoEvents(marketId: string, events: MarketEvent[]): void {
   const channel = channelFor(marketId)
@@ -302,8 +266,6 @@ export function setLocalAutoEvents(marketId: string, events: MarketEvent[]): voi
     events,
     serverNowMs(),
   )
-  saveCachedLocalAutoEvents(marketId, channel.localAutoEvents)
-  publishChannelEvents(channel)
 }
 
 /** Latest known events for one market (empty until first snapshot). */
@@ -331,7 +293,7 @@ function startChannelListener(marketId: string, channel: MarketEventChannel): vo
         const next: MarketEvent[] = []
         snapshot.forEach((d) => {
           const parsed = parseMarketEvent(d.id, marketId, d.data())
-          if (parsed !== null) next.push(parsed)
+          if (parsed !== null && parsed.actorUid !== 'local-auto') next.push(parsed)
         })
         channel.snapshotEvents = next
         for (const event of next) channel.optimisticEvents.delete(event.id)
@@ -403,9 +365,18 @@ export function getMarketEventsForSettlement(
     channel.settlementRequestedAtMs = nowMs
     subscribeMarketEvents(marketId, () => {})
   }
-  if (channel.loaded) return channel.events
+  const withLocalPins = (): MarketEvent[] => {
+    if (channel.localAutoEvents.length === 0) return channel.events
+    const seen = new Set(channel.events.map((e) => e.id))
+    const merged = [...channel.events]
+    for (const event of channel.localAutoEvents) {
+      if (!seen.has(event.id)) merged.push(event)
+    }
+    return merged
+  }
+  if (channel.loaded) return withLocalPins()
   const requestedAt = channel.settlementRequestedAtMs ?? nowMs
-  if (nowMs - requestedAt >= 5000) return channel.events
+  if (nowMs - requestedAt >= 5000) return withLocalPins()
   return null
 }
 

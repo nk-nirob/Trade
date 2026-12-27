@@ -202,18 +202,25 @@ const BASE_EURUSD = 1.085
   )
   assert(mid.time === T0 && mid.open === closed.open, 'live candle shares the closed candle open/time')
 
-  // Wick never moves: 5m live candle sampled every 5s across minute
-  // rollovers — high only rises, low only falls (owner, 2026-12-27).
+  // Same candle every device (2026-12-27): live extremes are a pure
+  // function of (bucket, now) with NO session wick memory, so a
+  // fresh device and a watching device agree exactly. Within the
+  // height cap the wick is monotonic; past the cap on long
+  // timeframes the shaped extreme sits at the cap (body may pass
+  // it), identically on every device.
   let mono = true
   let prevHigh = -Infinity
   let prevLow = Infinity
   for (let t = 0; t < 300; t += 5) {
     const c = liveCandle(USD_BDT, BASE_BDT, T0, 300, (T0 + t) * 1000)
-    if (c.high < prevHigh - 1e-12 || c.low > prevLow + 1e-12) mono = false
+    const fresh = liveCandle(USD_BDT, BASE_BDT, T0, 300, (T0 + t) * 1000)
+    if (!candlesEqual(c, fresh)) mono = false
+    if (c.high < Math.min(prevHigh, c.open * Math.exp(0.0010)) - 1e-12) mono = false
+    if (c.low > Math.max(prevLow, c.open * Math.exp(-0.0010)) + 1e-12) mono = false
     prevHigh = Math.max(prevHigh, c.high)
     prevLow = Math.min(prevLow, c.low)
   }
-  assert(mono, 'live wick monotonic across minute rollovers (never moves up/down)')
+  assert(mono, 'live wick pure/monotonic-to-cap across minute rollovers (same every device)')
 }
 
 // ---------------------------------------------------------------- OHLC sanity

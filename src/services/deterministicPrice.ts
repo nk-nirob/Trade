@@ -164,7 +164,6 @@ const NOISE_SCALES: ReadonlyArray<{ readonly blockKnots: number; readonly amp: n
 
 const CANDLE_CACHE_MAX = 10000
 const candleCache = new Map<string, DeterministicCandle>()
-const liveWickMemory = new Map<string, { high: number; low: number }>()
 
 const seedCache = new Map<string, number>()
 
@@ -808,8 +807,8 @@ export function aggregateCandles(candles: DeterministicCandle[]): DeterministicC
   })
 }
 
-function cacheKey(symbol: string, bucketSeconds: number, bucketStartSec: number): string {
-  return `${symbol}|${bucketSeconds}|${bucketStartSec}`
+function cacheKey(symbol: string, basePrice: number, bucketSeconds: number, bucketStartSec: number): string {
+  return `${symbol}|${basePrice}|${bucketSeconds}|${bucketStartSec}`
 }
 
 /**
@@ -830,7 +829,7 @@ export function closedCandle(
   bucketStartSec: number,
   bucketSeconds: number,
 ): DeterministicCandle {
-  const key = cacheKey(symbol, bucketSeconds, bucketStartSec)
+  const key = cacheKey(symbol, basePrice, bucketSeconds, bucketStartSec)
   const cached = candleCache.get(key)
   if (cached !== undefined) {
     return { ...cached }
@@ -912,19 +911,14 @@ export function liveCandle(
     low: Math.min(range.low, open, close),
     close,
   })
-  // Session wick memory: on longer timeframes the body can pass
-  // the height cap and come back — the shown extreme must still
-  // never shrink (owner: wick never moves).
-  const key = `${symbol}|${basePrice}|${bucketSeconds}|${bucketStartSec}`
-  const prev = liveWickMemory.get(key)
-  const high = prev ? Math.max(prev.high, shaped.high) : shaped.high
-  const low = prev ? Math.min(prev.low, shaped.low) : shaped.low
-  if (!prev && liveWickMemory.size >= CANDLE_CACHE_MAX) {
-    const oldest = liveWickMemory.keys().next()
-    if (!oldest.done) liveWickMemory.delete(oldest.value)
-  }
-  liveWickMemory.set(key, { high, low })
-  return { ...shaped, high, low }
+  // Same-candle-every-device (2026-12-27): NO session wick memory.
+  // The shaped extremes are a pure function of (symbol, basePrice,
+  // bucket, now) — path extremes up to now capped from the open —
+  // so a phone that just opened the chart and a desktop watching
+  // since the bucket started compute the identical OHLC. Session
+  // memory made the watching device keep extremes a fresh device
+  // never saw (desktop/phone candles did not match).
+  return shaped
 }
 
 /**

@@ -497,7 +497,19 @@ function formatDurationHms(totalSeconds: number): string {
  * the container width so it scales across phone and desktop.
  */
 function rightOffsetBars(containerWidth: number): number {
-  return Math.max(8, Math.round(containerWidth / 22))
+  void containerWidth
+  // Same visible candle count on phone/desktop/tablet (2026-12-27:
+  // desktop showed a few huge candles, phone many small ones).
+  return Math.round(DEFAULT_VISIBLE_BARS * 0.35)
+}
+
+/** Default visible bars, identical on every device width. */
+const DEFAULT_VISIBLE_BARS = 64
+
+/** Bar spacing that fits DEFAULT_VISIBLE_BARS in the container. */
+function defaultBarSpacing(containerWidth: number): number {
+  if (containerWidth <= 0) return 6
+  return Math.max(3, Math.min(24, containerWidth / DEFAULT_VISIBLE_BARS))
 }
 
 /** One oscillator sub-pane (RSI or MACD) on one chart instance. */
@@ -2189,6 +2201,7 @@ export default function Trade({
             secondsVisible: true,
             ticksVisible: true,
             rightOffset: jobRightOffset,
+            barSpacing: defaultBarSpacing(job.container.clientWidth),
             // Axis ticks in LOCAL time (see the localization note
             // above): without this the library formats ticks in UTC.
             tickMarkFormatter: formatLocalTickMark,
@@ -2269,7 +2282,12 @@ export default function Trade({
         // user taps "Go to live" (which applies the fresh offset first).
         jobRightOffset = rightOffsetBars(rect.width)
         const atLive = job.isMobile ? mobileAtLiveRef.current : desktopAtLiveRef.current
-        if (atLive) chart.timeScale().applyOptions({ rightOffset: jobRightOffset })
+        if (atLive) {
+          chart.timeScale().applyOptions({
+            rightOffset: jobRightOffset,
+            barSpacing: defaultBarSpacing(rect.width),
+          })
+        }
         scheduleCandleChipReposition()
       })
       ro.observe(job.container)
@@ -3958,7 +3976,13 @@ export default function Trade({
     const chart = isMobile ? mobileChartRef.current : chartRef.current
     const container = isMobile ? mobileChartContainerRef.current : chartContainerRef.current
     if (chart === null || container === null) return
-    chart.timeScale().applyOptions({ rightOffset: rightOffsetBars(container.clientWidth) })
+    chart.timeScale().applyOptions({
+      rightOffset: rightOffsetBars(container.clientWidth),
+      barSpacing: defaultBarSpacing(container.clientWidth),
+    })
+    // Reset any manual price-axis drag so Go to live restores the
+    // same auto-scaled candle size every device shows by default.
+    chart.priceScale('right').setAutoScale(true)
     chart.timeScale().scrollToRealTime()
     if (isMobile) {
       mobileAtLiveRef.current = true
