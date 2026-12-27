@@ -221,21 +221,27 @@ async function readLiveBalance(uid: string): Promise<number | null> {
 }
 
 /**
- * List EMAIL-REGISTERED users only, newest first (limit 100), with
- * live balances and presence. Anonymous guests are hidden (the owner,
- * 2026-12-26: "guest user show korar dorkar nai, jara email diye
- * account create korbe tader show korbe"). A wider window is read
- * first so guests cannot crowd registered users out of the list.
+ * List REGISTERED account creators only, newest first (limit 100),
+ * with live balances and presence. Anonymous guests are hidden (the
+ * owner, 2026-12-26/27: account creators show as soon as the account
+ * is created, login or not; guests show only in the Guests section).
+ * No `orderBy('createdAt')`: Firestore orderBy silently EXCLUDES docs
+ * missing that field, which hid incomplete older profiles. Docs are
+ * sorted client-side instead, missing createdAt last. A wider window
+ * is read first so guests cannot crowd registered users out.
  * Caller must be an admin.
  */
 export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
   await requireAdmin(adminUid)
   const { db } = getFirebase()
-  const snap = await getDocs(
-    query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
-  )
+  const snap = await getDocs(query(collection(db, 'users'), limit(500)))
   const registered = snap.docs
     .filter((d) => isRegisteredProfileData(d.data()))
+    .sort(
+      (a, b) =>
+        (timestampToMs(b.data().createdAt) ?? 0) -
+        (timestampToMs(a.data().createdAt) ?? 0),
+    )
     .slice(0, ADMIN_USER_LIST_LIMIT)
   const rows = await Promise.all(
     registered.map(async (d) =>
@@ -260,11 +266,14 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
 export async function listGuests(adminUid: string): Promise<AdminGuestRow[]> {
   await requireAdmin(adminUid)
   const { db } = getFirebase()
-  const snap = await getDocs(
-    query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
-  )
+  const snap = await getDocs(query(collection(db, 'users'), limit(500)))
   return snap.docs
     .filter((d) => isGuestProfileData(d.data()))
+    .sort(
+      (a, b) =>
+        (timestampToMs(b.data().createdAt) ?? 0) -
+        (timestampToMs(a.data().createdAt) ?? 0),
+    )
     .slice(0, ADMIN_USER_LIST_LIMIT)
     .map((d) => {
       const data = d.data()

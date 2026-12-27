@@ -105,9 +105,19 @@ import { isGuestProfileData, isRegisteredProfileData } from '../src/services/adm
 check('registered email profile in Users', isRegisteredProfileData({ email: 'a@b.com', isAnonymous: false }))
 check('registered missing flag in Users', isRegisteredProfileData({ email: 'a@b.com' }))
 check('guest not in Users', !isRegisteredProfileData({ email: '', isAnonymous: true }))
-check('incomplete no-email not in Users', !isRegisteredProfileData({ isAnonymous: false, email: '' }))
+// Account creators show immediately, login or not — even incomplete
+// older profiles whose email/name/createdAt never landed.
+check('incomplete no-email registered in Users', isRegisteredProfileData({ isAnonymous: false, email: '' }))
+check('profile missing email+flag in Users', isRegisteredProfileData({ displayName: 'Rahim' }))
+check('empty incomplete profile in Users', isRegisteredProfileData({}))
+check('guest flag with email is registered (upgrade)', isRegisteredProfileData({ isAnonymous: true, email: 'a@b.com' }))
 check('guest in Guests section', isGuestProfileData({ isAnonymous: true, email: '' }))
 check('registered never in Guests', !isGuestProfileData({ isAnonymous: false, email: 'a@b.com' }))
+check('incomplete registered never in Guests', !isGuestProfileData({ isAnonymous: false, email: '' }))
+// listUsers must not orderBy createdAt (excludes docs missing it).
+const adminServiceSrc = readFileSync('src/services/admin.ts', 'utf8')
+check('users list no createdAt orderBy exclusion',
+  !adminServiceSrc.includes("query(collection(db, 'users'), orderBy('createdAt'"))
 
 // Signup profile lands before sign-out; login repairs profile
 const authSrc = readFileSync('src/services/auth.ts', 'utf8')
