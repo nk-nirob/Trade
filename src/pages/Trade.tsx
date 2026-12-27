@@ -718,6 +718,10 @@ interface TradeMark {
    *  anchored LEFT of this candle at this price (owner, 2026-12-27:
    *  placed where the trade was taken). */
   entryBucket: number
+  /** Fraction (0..1) of the entry moment inside its candle — the pill
+   *  anchors at the exact entry timestamp, not the candle center, so
+   *  successive trades never snap into one aligned column. */
+  entryFraction: number
   entryPriceUsd: number
   /** Pill text (amount · remaining time). */
   pillText: string
@@ -1325,8 +1329,8 @@ export default function Trade({
   const mobileTradePillElsRef = useRef(new Map<string, HTMLSpanElement>())
   const desktopTradePillElsRef = useRef(new Map<string, HTMLSpanElement>())
   const tradePillAnchorsRef = useRef<{
-    mobile: Array<{ id: string; bucket: number; price: number; widthPx: number }>
-    desktop: Array<{ id: string; bucket: number; price: number; widthPx: number }>
+    mobile: Array<{ id: string; bucket: number; fraction: number; price: number; widthPx: number }>
+    desktop: Array<{ id: string; bucket: number; fraction: number; price: number; widthPx: number }>
   }>({ mobile: [], desktop: [] })
   const repositionCandleChips = () => {
     candleChipRafRef.current = null
@@ -1369,7 +1373,8 @@ export default function Trade({
           let x: number | null = null
           let y: number | null = null
           try {
-            x = job.chart.timeScale().timeToCoordinate(a.bucket as UTCTimestamp) ?? null
+            const bucketX = job.chart.timeScale().timeToCoordinate(a.bucket as UTCTimestamp) ?? null
+            x = bucketX === null ? null : bucketX + (a.fraction - 0.5) * barSpacing
             y = job.series.priceToCoordinate(a.price) ?? null
           } catch {
             x = null
@@ -4447,8 +4452,17 @@ export default function Trade({
         // Entry candle bucket in local time; a deferred (local-time)
         // trade enters at its future entry candle, not at placement.
         const entryMs = pos.entryAt ?? pos.createdAt
-        const bucket = Math.floor(localBucketStartMs(entryMs, timeframeSeconds) / 1000)
-        const x = chart.timeScale().timeToCoordinate(bucket as UTCTimestamp)
+        const bucketStartMs = localBucketStartMs(entryMs, timeframeSeconds)
+        const bucket = Math.floor(bucketStartMs / 1000)
+        const entryFraction = Math.max(
+          0,
+          Math.min(1, (entryMs - bucketStartMs) / (timeframeSeconds * 1000)),
+        )
+        const bucketX = chart.timeScale().timeToCoordinate(bucket as UTCTimestamp)
+        const x =
+          bucketX === null
+            ? null
+            : bucketX + (entryFraction - 0.5) * (chart.timeScale().options().barSpacing || 12)
         const y = series.priceToCoordinate(pos.entryPriceUsd)
         const expMs =
           pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000
@@ -4464,6 +4478,7 @@ export default function Trade({
           expiryX,
           countdownMs: expMs - now,
           entryBucket: bucket,
+          entryFraction,
           entryPriceUsd: pos.entryPriceUsd,
           pillText: `${formatUsd(pos.amountUsd)} · ${formatCountdown(expMs - now)}`,
         })
@@ -4486,6 +4501,7 @@ export default function Trade({
     x: number | null
     y: number | null
     entryBucket: number
+    entryFraction: number
     entryPriceUsd: number
   }
   const settledMarkFor = (
@@ -4497,10 +4513,19 @@ export default function Trade({
     }
     try {
       const entryMs = lastSettled.entryAt ?? lastSettled.createdAt
-      const bucket = Math.floor(localBucketStartMs(entryMs, timeframeSeconds) / 1000)
-      const x = chart.timeScale().timeToCoordinate(bucket as UTCTimestamp)
+      const bucketStartMs = localBucketStartMs(entryMs, timeframeSeconds)
+      const bucket = Math.floor(bucketStartMs / 1000)
+      const entryFraction = Math.max(
+        0,
+        Math.min(1, (entryMs - bucketStartMs) / (timeframeSeconds * 1000)),
+      )
+      const bucketX = chart.timeScale().timeToCoordinate(bucket as UTCTimestamp)
+      const x =
+        bucketX === null
+          ? null
+          : bucketX + (entryFraction - 0.5) * (chart.timeScale().options().barSpacing || 12)
       const y = series.priceToCoordinate(lastSettled.entryPriceUsd)
-      return { x, y, entryBucket: bucket, entryPriceUsd: lastSettled.entryPriceUsd }
+      return { x, y, entryBucket: bucket, entryFraction, entryPriceUsd: lastSettled.entryPriceUsd }
     } catch {
       return null
     }
@@ -4524,7 +4549,7 @@ export default function Trade({
    * Entry-anchored trade pills (owner, 2026-12-27): every open
    * trade's dollar pill sits on the LEFT side of the candle where
    * that trade was taken, at its entry price — each trade at its own
-   * entry, overlapping pills nudged apart vertically. The settled
+   * entry, successive pills cascade left of the previous pill, never one below another. The settled
    * WIN/LOSS pill anchors at its entry the same way. The candle
    * countdown stays beside the live candle. Pills re-anchor in the
    * DOM on pan/zoom/resize so they move with their entry candle.
@@ -4534,6 +4559,7 @@ export default function Trade({
       ? [{
           id: `settled:${lastSettled.id}`,
           bucket: settled.entryBucket,
+          fraction: settled.entryFraction,
           price: settled.entryPriceUsd,
           widthPx: estimateTradeLabelWidthPx(settledPillText),
         }]
@@ -4541,6 +4567,7 @@ export default function Trade({
     ...marks.map((mark) => ({
       id: mark.id,
       bucket: mark.entryBucket,
+      fraction: mark.entryFraction,
       price: mark.entryPriceUsd,
       widthPx: estimateTradeLabelWidthPx(mark.pillText),
     })),

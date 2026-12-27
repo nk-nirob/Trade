@@ -66,8 +66,27 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
     ],
     800, 400,
   )
-  assert(two[0].top === 200 && two[1].top !== 200, 'same-entry trades offset, not overlapping')
-  assert(Math.abs(two[1].top - two[0].top) >= 28, 'offset clears pill height')
+  // Owner correction: never one below another — the later trade
+  // cascades LEFT of the previous pill on the same entry-price line.
+  assert(two[0].top === 200 && two[1].top === 200, 'same-entry trades stay on entry-price line, no vertical stack')
+  assert(two[1].left + 6 <= two[0].left - pill, 'later trade pill left of previous pill, not below it')
+  const six = entryTradePillPlacements(
+    Array.from({ length: 6 }, (_, i) => ({
+      id: `t${i}`, x: 760, y: 200 + i * 3, pillWidthPx: pill, candleHalfWidthPx: 5,
+    })),
+    1280, 500,
+  )
+  assert(six.every((p, i) => p.top === 200 + i * 3), 'six trades: each on its own entry-price line')
+  assert(six.every((p, i) => i === 0 || p.left < six[i - 1].left - pill), 'six trades cascade left in placement order, no column')
+  const staggered = entryTradePillPlacements(
+    [
+      { id: 's1', x: 400, y: 200, pillWidthPx: pill, candleHalfWidthPx: 5 },
+      { id: 's2', x: 430, y: 170, pillWidthPx: pill, candleHalfWidthPx: 5 },
+    ],
+    800, 400,
+  )
+  assert(staggered[0].left < 400 && staggered[1].left < 430 && staggered[1].left !== staggered[0].left, 'different entry moments keep different x, never aligned column')
+  assert(trade.includes('entryFraction'), 'pill x from exact entry timestamp inside candle')
   assert(two[2].left < 520 && two[2].top === 120, 'each trade at its own entry candle/price')
   const phoneEntry = entryTradePillPlacements(
     [{ id: 'p', x: 180, y: 250, pillWidthPx: pill, candleHalfWidthPx: 4 }],

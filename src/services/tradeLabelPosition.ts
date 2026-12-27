@@ -54,15 +54,17 @@ export function tradeLabelPlacement(
 
 /**
  * Entry-anchored trade pills (owner, 2026-12-27): each open trade's
- * amount + time pill sits on the LEFT side of the exact candle where
+ * amount + time pill sits on the LEFT side of the exact point where
  * that trade was taken, vertically centered on its entry price — like
- * the small reference marker, not in a fixed corner stack. Several
- * trades taken at (nearly) the same candle/price are nudged apart
- * vertically, alternating below/above the entry line, so every pill
- * stays readable while remaining beside its own entry candle.
+ * the Quotex reference, not in a fixed corner stack and NEVER one
+ * below another in a vertical column. When successive trades land on
+ * (nearly) the same entry point, each later pill cascades to the LEFT
+ * of the previous pill on its own entry-price line, so the order of
+ * the trades reads right-to-left from the entry candle.
  */
 export const TRADE_PILL_HEIGHT_PX = 22
-export const TRADE_PILL_OVERLAP_STEP_PX = TRADE_PILL_HEIGHT_PX + 6
+/** Horizontal gap between cascaded pills, px. */
+export const TRADE_PILL_CASCADE_GAP_PX = 6
 
 export interface EntryTradePillAnchor {
   id: string
@@ -84,11 +86,15 @@ export interface EntryTradePillPlacement {
 }
 
 /**
- * Place every pill left of its entry candle at its entry price.
- * Anchors are clamped so a pill never leaves the chart (entry candle
- * panned off either edge parks the pill at the nearest edge, still on
- * the entry-price line), and overlapping pills are offset vertically
- * in placement order. Pure geometry, phone + desktop + tablet.
+ * Place every pill left of its exact entry point at its entry price.
+ * `anchor.x` is the entry timestamp's coordinate (fractional inside
+ * its candle), so trades taken at different moments sit at different
+ * x — never snapped into one aligned column. A pill that would cover
+ * an earlier pill cascades LEFT of it, staying on its own entry-price
+ * line; y is never nudged into a vertical stack. Only when the
+ * cascade runs out of chart on the left does the pill clamp to the
+ * left edge with a tiny 4px-per-overflow y offset so it stays
+ * readable. Pure geometry, phone + desktop + tablet.
  */
 export function entryTradePillPlacements(
   anchors: EntryTradePillAnchor[],
@@ -105,31 +111,30 @@ export function entryTradePillPlacements(
     const minAnchor = anchor.pillWidthPx + 2
     const maxAnchor =
       containerWidthPx > 0 ? Math.max(minAnchor, containerWidthPx - 2) : Number.POSITIVE_INFINITY
-    const left = Math.max(minAnchor, Math.min(anchor.x - half - TRADE_LABEL_GAP_PX, maxAnchor))
+    let left = Math.min(anchor.x - half - TRADE_LABEL_GAP_PX, maxAnchor)
     const baseTop = clampTop(anchor.y)
-    const overlaps = (top: number) =>
-      placed.some(
-        (p) =>
-          left - anchor.pillWidthPx < p.rightEdge &&
-          left > p.leftEdge &&
-          Math.abs(top - p.top) < TRADE_PILL_OVERLAP_STEP_PX,
-      )
+    // Cascade left past every earlier pill this one would cover,
+    // keeping the exact entry-price line (owner: porer trade ager
+    // trade er bam pashe porbe — never one below another).
+    for (let guard = 0; guard <= placed.length; guard++) {
+      const hit = placed
+        .filter(
+          (p) =>
+            left - anchor.pillWidthPx < p.rightEdge &&
+            left > p.leftEdge &&
+            Math.abs(baseTop - p.top) < TRADE_PILL_HEIGHT_PX,
+        )
+        .sort((a, b) => a.leftEdge - b.leftEdge)[0]
+      if (!hit) break
+      left = hit.leftEdge - TRADE_PILL_CASCADE_GAP_PX
+    }
     let top = baseTop
-    if (overlaps(top)) {
-      // Try below, then above, then further out — first free slot wins.
-      for (let step = 1; step <= Math.max(anchors.length, 1) + 1; step++) {
-        const below = clampTop(baseTop + step * TRADE_PILL_OVERLAP_STEP_PX)
-        if (!overlaps(below)) {
-          top = below
-          break
-        }
-        const above = clampTop(baseTop - step * TRADE_PILL_OVERLAP_STEP_PX)
-        if (!overlaps(above)) {
-          top = above
-          break
-        }
-        top = below
-      }
+    if (left < minAnchor) {
+      // Cascade ran off the left edge: clamp on-screen with only a
+      // tiny y offset per pill already parked at the edge.
+      const parked = placed.filter((p) => p.rightEdge <= minAnchor + 1).length
+      left = minAnchor
+      top = clampTop(baseTop + parked * 4)
     }
     placed.push({ leftEdge: left - anchor.pillWidthPx, rightEdge: left, top })
     return { id: anchor.id, left, top, transform: 'translate(-100%, -50%)', side: 'left' as const }
