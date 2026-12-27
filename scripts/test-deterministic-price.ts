@@ -28,6 +28,7 @@ import {
   candleGrowthFactor,
   priceAtSecond as priceAtSec,
   DOMINANT_WICK_MAX,
+  NATURAL_CANDLE_BODY_CAP,
   OPPOSITE_WICK_MAX,
   OPPOSITE_WICK_MAX_RATIO,
   type DeterministicCandle,
@@ -376,4 +377,16 @@ if (failures > 0) {
   process.exitCode = 1
 } else {
   console.log('\nAll deterministic-price tests passed.')
+}
+
+// Natural size (owner 2026-12-28): uncontrolled 1m bodies stay below
+// the 0.10% control height, capped ~0.08%, varied and continuous.
+{
+  const candles = closedCandles(USD_BDT, BASE_BDT, 60, T0, 4000)
+  const bodies = candles.map((c) => Math.abs(Math.log(c.close / c.open)))
+  const maxBody = Math.max(...bodies)
+  const meanBody = bodies.reduce((a, b) => a + b, 0) / bodies.length
+  assert(NATURAL_CANDLE_BODY_CAP === 0.0008, 'natural body cap is 0.08%')
+  assert(maxBody < 0.0010, `natural 1m body below height limit (max ${(maxBody*100).toFixed(4)}%)`)
+  assert(meanBody < NATURAL_CANDLE_BODY_CAP * 0.75, `natural bodies normally smaller (mean ${(meanBody*100).toFixed(4)}%)`)
 }
