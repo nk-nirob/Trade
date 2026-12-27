@@ -87,64 +87,44 @@ export interface DeterministicCandle {
 export const KNOT_SECONDS = 5
 
 /**
- * Wick shaping (the owner, 2026-12-27, screenshot): "candle jeidik a
- * ekbar move korbe pore oikhan theke sore gelei wick hoye jabe, wick
- * muchbe na kintu candle jekono ek dik a wick rakhbe boro, onno dik
- * wick rakhbe na ba hole o onek choto hobe, r boro wick o beshi boro
- * hobe na, pic a jeirokom wick ache height oirokom wick hobe" — the
- * extreme a candle reached stays as its wick when price moves away
- * (never erased), ONE side keeps the big wick, the other side has
- * none or a very small one, and the big wick is not too big: in the
- * picture the dominant wicks run roughly up to the body height.
+ * Wick shaping (the owner, 2026-12-27, latest screenshot rule):
+ * "candle ekbar jei dik a move korbe tar por jodi same candle ai
+ * biporit dik a move kore tahole last joto tuku move korchilo
+ * oikhan wick shuru hobe r ai wick shorbe na kokhono chart theke"
+ * — if a candle moves one way then reverses inside the same candle,
+ * the wick starts at the furthest point it reached and NEVER moves
+ * or disappears from the chart.
  *
- * So shaping keeps the larger raw wick (the excursion side) up to a
- * cap of ~1.2x the body (plus a small allowance so near-doji candles
- * can still show the wick they earned), never more than 0.07%, and
- * never pushing the whole candle past the 0.12% height cap while the
- * body itself is under it. The opposite wick is cut to at most 8% of
- * the dominant one (and at most 0.006%) — a hair, not a second wick.
- * Open/close — entry, settlement, colour, runs — stay exact; only
- * high/low display extremes are shaped. Uploaded-chart candles are
- * exempt (they follow the uploaded picture exactly).
+ * So extremes are anchored to the candle OPEN (fixed for the whole
+ * candle), not to the moving body: high = raw high capped at
+ * open + 0.12% (the height limit), low = raw low capped at
+ * open - 0.12%. The raw path extremes only grow as the candle
+ * progresses, so the shaped high can only rise and the shaped low
+ * can only fall — reversal, body growth, dominant-side flips,
+ * glide and refresh can never shrink or erase a wick. This
+ * replaces the earlier one-dominant-wick/hair-opposite shaping,
+ * which cut the first excursion to a hair when the opposite side
+ * later became dominant. Open/close stay exact; uploaded-chart
+ * candles remain exempt.
  */
 export const DOMINANT_WICK_MAX_BODY_RATIO = 1.2
-export const DOMINANT_WICK_MIN_ALLOWANCE = 0.00025 // 0.025% log allowance
-export const DOMINANT_WICK_MAX = 0.0007 // 0.07% log cap
+export const DOMINANT_WICK_MIN_ALLOWANCE = 0.00025
+export const DOMINANT_WICK_MAX = 0.0007
 export const OPPOSITE_WICK_MAX_RATIO = 0.08
-export const OPPOSITE_WICK_MAX = 0.00006 // 0.006% log cap
-/** Whole-candle height cap the shaped wick must respect (0.12%). */
+export const OPPOSITE_WICK_MAX = 0.00006
+/** Height limit from the open: furthest a wick extreme may sit. */
 export const WICK_TOTAL_HEIGHT_CAP = 0.0012
 
-/** Shape a candle's wicks: one dominant side, opposite side a hair. */
+/** Permanent wicks: extremes anchored to the open, never shrink. */
 export function shapeWicks(candle: DeterministicCandle): DeterministicCandle {
   const bodyTop = Math.max(candle.open, candle.close)
   const bodyBottom = Math.min(candle.open, candle.close)
-  const body = Math.log(bodyTop / bodyBottom)
-  const rawUpper = Math.max(0, Math.log(candle.high / bodyTop))
-  const rawLower = Math.max(0, Math.log(bodyBottom / candle.low))
-  const upperDominant = rawUpper >= rawLower
-  const rawDominant = upperDominant ? rawUpper : rawLower
-  const rawOpposite = upperDominant ? rawLower : rawUpper
-
-  let dominantCap = Math.min(
-    DOMINANT_WICK_MAX,
-    body * DOMINANT_WICK_MAX_BODY_RATIO + DOMINANT_WICK_MIN_ALLOWANCE,
-  )
-  if (body < WICK_TOTAL_HEIGHT_CAP) {
-    dominantCap = Math.min(dominantCap, WICK_TOTAL_HEIGHT_CAP - body)
-  }
-  const dominant = Math.min(rawDominant, Math.max(0, dominantCap))
-  const opposite = Math.min(
-    rawOpposite,
-    dominant * OPPOSITE_WICK_MAX_RATIO,
-    OPPOSITE_WICK_MAX,
-  )
-  const upper = upperDominant ? dominant : opposite
-  const lower = upperDominant ? opposite : dominant
+  const highCap = candle.open * Math.exp(WICK_TOTAL_HEIGHT_CAP)
+  const lowCap = candle.open * Math.exp(-WICK_TOTAL_HEIGHT_CAP)
   return {
     ...candle,
-    high: bodyTop * Math.exp(upper),
-    low: bodyBottom * Math.exp(-lower),
+    high: Math.max(bodyTop, Math.min(candle.high, highCap)),
+    low: Math.min(bodyBottom, Math.max(candle.low, lowCap)),
   }
 }
 

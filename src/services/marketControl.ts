@@ -536,12 +536,12 @@ export const CANDLE_HEIGHT_LIMIT_PCT = 0.12
 export const MAX_ADMIN_CANDLE_MOVE_PCT = CANDLE_HEIGHT_LIMIT_PCT
 
 /** Clamp one pushed factor to the 0.12% candle-height limit. */
-export function clampCandleHeightFactor(factor: number): number {
+export function clampCandleHeightFactor(
+  factor: number,
+  limitPct: number = CANDLE_HEIGHT_LIMIT_PCT,
+): number {
   if (!Number.isFinite(factor) || factor <= 0) return 1
-  return Math.min(
-    1 + CANDLE_HEIGHT_LIMIT_PCT / 100,
-    Math.max(1 - CANDLE_HEIGHT_LIMIT_PCT / 100, factor),
-  )
+  return Math.min(1 + limitPct / 100, Math.max(1 - limitPct / 100, factor))
 }
 /** Total drift cap per segment (%) — the Admin candle-size limit. */
 export const MAX_DRIFT_TOTAL_PCT = MAX_ADMIN_CANDLE_MOVE_PCT
@@ -1702,6 +1702,57 @@ const ADJUSTED_CACHE_MAX = 10000
 const adjustedCache = new Map<string, DeterministicCandle>()
 
 /**
+ * Permanent-wick memory (the owner, 2026-12-27): furthest high/low
+ * ever computed for a bucket in this session, per applied-event
+ * set. Merged into every live/closed rebuild whose event set
+ * includes the remembered one (events only ever get added), so a
+ * wick can never shrink or disappear on reversal, glide, event
+ * snapshot or timeframe switch. Raw extremes are deterministic,
+ * so a refresh recomputes the same furthest points from the
+ * path/event extremes.
+ */
+const wickMemory = new Map<
+  string,
+  { ids: ReadonlySet<string>; high: number; low: number }[]
+>()
+function rememberWick(
+  key: string,
+  candle: DeterministicCandle,
+  events: readonly MarketEvent[],
+): DeterministicCandle {
+  const ids = new Set(events.filter(isAppliedEvent).map((e) => e.id))
+  const entries = wickMemory.get(key) ?? []
+  let high = candle.high
+  let low = candle.low
+  for (const entry of entries) {
+    let subset = true
+    for (const id of entry.ids) {
+      if (!ids.has(id)) { subset = false; break }
+    }
+    if (subset) {
+      high = Math.max(high, entry.high)
+      low = Math.min(low, entry.low)
+    }
+  }
+  const exact = entries.find(
+    (entry) => entry.ids.size === ids.size && [...entry.ids].every((id) => ids.has(id)),
+  )
+  if (exact) {
+    exact.high = high
+    exact.low = low
+  } else {
+    entries.push({ ids, high, low })
+    if (entries.length > 8) entries.shift()
+    if (wickMemory.size >= ADJUSTED_CACHE_MAX && !wickMemory.has(key)) {
+      const oldest = wickMemory.keys().next()
+      if (!oldest.done) wickMemory.delete(oldest.value)
+    }
+    wickMemory.set(key, entries)
+  }
+  return { ...candle, high, low }
+}
+
+/**
  * Signature of the applied-event set, cached by array identity:
  * building 2000 adjusted candles used to re-filter/map/sort/join
  * the whole event list for EVERY candle's cache key — on a phone
@@ -1793,6 +1844,11 @@ export function adjustedClosedCandle(
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
 
+  candle = rememberWick(
+    `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
+    candle,
+    events,
+  )
   if (adjustedCache.size >= ADJUSTED_CACHE_MAX) {
     const oldest = adjustedCache.keys().next()
     if (!oldest.done) adjustedCache.delete(oldest.value)
@@ -1846,7 +1902,11 @@ export function adjustedLiveCandle(
   }
   includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
   shapeRangeWicks(symbol, open, close, range)
-  return { time: bucketStartSec, open, high: range.high, low: range.low, close }
+  return rememberWick(
+    `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
+    { time: bucketStartSec, open, high: range.high, low: range.low, close },
+    events,
+  )
 }
 
 /** Chart candle array: count-1 closed adjusted candles + the live one. */
@@ -2186,14 +2246,17 @@ export function runningCandleBucket(
 
 /**
  * Automatic Confirm margin: Confirm UP/DOWN lands price this far
- * beyond the candle open. the owner removed the margin % setting
+ * beyond the candle open — the full height limit (the owner,
+ * 2026-12-27: controlling a candle creates the height-limit candle
+ * in the last 19 seconds, even with a single real trader; the
+ * growth envelope keeps it smaller before that). the owner removed the margin % setting
  * (2026-12-20) — sizing is automatic. Since 2026-12-26 the total
  * Confirm move is capped at MAX_ADMIN_CANDLE_MOVE_PCT (0.12%) so the
  * candle never becomes giant; in normal conditions (price near the
  * open) the confirmed colour still closes, and only an extreme
  * distance from the open can prevent the flip.
  */
-export const CONFIRM_MARGIN_PCT = 0.05
+export const CONFIRM_MARGIN_PCT = CANDLE_HEIGHT_LIMIT_PCT
 /*
  * Margin history: this was 0.5% — about eight normal candle bodies
  * beyond the open, and the minimum visible move per press was also
@@ -2292,11 +2355,10 @@ export function clampAdminGapPct(magnitudePct: number): number {
 export function capAdminMagnitudes(
   direction: Direction,
   magnitudesPct: readonly number[],
+  limitPct: number = MAX_ADMIN_CANDLE_MOVE_PCT,
 ): number[] {
   const capFactor =
-    direction === 'UP'
-      ? 1 + MAX_ADMIN_CANDLE_MOVE_PCT / 100
-      : 1 - MAX_ADMIN_CANDLE_MOVE_PCT / 100
+    direction === 'UP' ? 1 + limitPct / 100 : 1 - limitPct / 100
   const out: number[] = []
   let factor = 1
   for (const pct of magnitudesPct) {
@@ -2376,15 +2438,18 @@ function sizeCandleMove(
       ? Math.max(marginTargetPrice, visibleTargetPrice)
       : Math.min(marginTargetPrice, visibleTargetPrice)
     : marginTargetPrice
-  // Candle-height limit (the owner, 2026-12-26): one Admin action
-  // moves price at most MAX_ADMIN_CANDLE_MOVE_PCT (0.12%), even via
-  // chained events — never a giant candle. If price sits extremely
-  // far from the open, the cap wins and the colour may not flip;
-  // near the open (normal conditions) the target is reached exactly.
+  // Height-limit candle (the owner, 2026-12-27): target is open +/-
+  // the 0.12% limit. One action may move up to TWICE the limit so a
+  // change-of-mind reversal can travel from one height limit to
+  // the opposite one inside the same candle (the first extreme
+  // stays as the permanent wick); the combined per-minute limiter
+  // still caps net push at 0.12%. Extremely far from the open, the
+  // cap wins and the colour may not flip.
+  const moveCapPct = MAX_ADMIN_CANDLE_MOVE_PCT * 2
   const capTargetPrice =
     direction === 'UP'
-      ? currentPrice * (1 + MAX_ADMIN_CANDLE_MOVE_PCT / 100)
-      : currentPrice * (1 - MAX_ADMIN_CANDLE_MOVE_PCT / 100)
+      ? currentPrice * (1 + moveCapPct / 100)
+      : currentPrice * (1 - moveCapPct / 100)
   const targetPrice =
     direction === 'UP'
       ? Math.min(desiredTargetPrice, capTargetPrice)
@@ -2393,6 +2458,7 @@ function sizeCandleMove(
   const magnitudesPct = capAdminMagnitudes(
     direction,
     chainEventMagnitudes(direction, targetPrice / currentPrice),
+    moveCapPct,
   )
   return {
     targetPrice,
@@ -2975,6 +3041,8 @@ export function sizeAutoGapMove(input: {
   gapDirection: Direction
   majorityEntryExtreme: number | null
   currentPrice: number
+  /** Candle (minute) open: deciding close reaches the height limit from it. */
+  candleOpenPrice?: number | null
   /** Saved deciding-gap %: margin beyond the extreme + minimum move. */
   gapPct: number
 }): AutoGapMove | null {
@@ -2988,17 +3056,26 @@ export function sizeAutoGapMove(input: {
     majorityEntryExtreme > 0
       ? majorityEntryExtreme
       : null
+  const openPrice =
+    input.candleOpenPrice !== null && input.candleOpenPrice !== undefined &&
+    Number.isFinite(input.candleOpenPrice) && input.candleOpenPrice > 0
+      ? input.candleOpenPrice
+      : null
   let targetPrice: number
   let rawPct: number
   if (gapDirection === 'UP') {
     const crossTarget = extreme !== null ? extreme * (1 + marginPct / 100) : null
     const minMoveTarget = currentPrice * (1 + marginPct / 100)
-    targetPrice = crossTarget !== null ? Math.max(crossTarget, minMoveTarget) : minMoveTarget
+    // Height-limit candle (the owner, 2026-12-27): even one real
+    // trader -> the deciding close reaches open + height limit.
+    const heightTarget = openPrice !== null ? openPrice * (1 + CANDLE_HEIGHT_LIMIT_PCT / 100) : null
+    targetPrice = Math.max(crossTarget ?? 0, minMoveTarget, heightTarget ?? 0)
     rawPct = (targetPrice / currentPrice - 1) * 100
   } else {
     const crossTarget = extreme !== null ? extreme * (1 - marginPct / 100) : null
     const minMoveTarget = currentPrice * (1 - marginPct / 100)
-    targetPrice = crossTarget !== null ? Math.min(crossTarget, minMoveTarget) : minMoveTarget
+    const heightTarget = openPrice !== null ? openPrice * (1 - CANDLE_HEIGHT_LIMIT_PCT / 100) : null
+    targetPrice = Math.min(crossTarget ?? Infinity, minMoveTarget, heightTarget ?? Infinity)
     rawPct = (1 - targetPrice / currentPrice) * 100
   }
   const capped = rawPct > CANDLE_HEIGHT_LIMIT_PCT
@@ -3062,6 +3139,8 @@ export function sizeAutoRampMove(input: {
   /** Losing side's entry extreme; null = margin move from projected. */
   entryExtreme: number | null
   projectedClosePrice: number
+  /** Candle (minute) open: deciding close reaches the height limit from it. */
+  candleOpenPrice?: number | null
   /** Saved gap %: margin beyond the entry extreme. */
   gapPct: number
 }): AutoRampMove | null {
@@ -3073,15 +3152,36 @@ export function sizeAutoRampMove(input: {
     entryExtreme !== null && Number.isFinite(entryExtreme) && entryExtreme > 0
       ? entryExtreme
       : null
-  const targetPrice =
+  const crossTarget =
     direction === 'UP'
       ? (extreme ?? projectedClosePrice) * (1 + marginPct / 100)
       : (extreme ?? projectedClosePrice) * (1 - marginPct / 100)
+  // Height-limit candle (the owner, 2026-12-27): "1 jon o jodi real
+  // a trade kore tahole o last 19 second height limit er candle
+  // create hobe auto mode a o" — even a single real trader, the
+  // last-19s deciding ramp closes at open +/- the 0.12% height
+  // limit (or beyond the losing entries, whichever is farther).
+  const openPrice =
+    input.candleOpenPrice !== null && input.candleOpenPrice !== undefined &&
+    Number.isFinite(input.candleOpenPrice) && input.candleOpenPrice > 0
+      ? input.candleOpenPrice
+      : null
+  const heightTarget =
+    openPrice === null
+      ? null
+      : direction === 'UP'
+        ? openPrice * (1 + CANDLE_HEIGHT_LIMIT_PCT / 100)
+        : openPrice * (1 - CANDLE_HEIGHT_LIMIT_PCT / 100)
+  const targetPrice =
+    heightTarget === null
+      ? crossTarget
+      : direction === 'UP'
+        ? Math.max(crossTarget, heightTarget)
+        : Math.min(crossTarget, heightTarget)
   const alreadyCrossed =
-    extreme !== null &&
-    (direction === 'UP'
+    direction === 'UP'
       ? projectedClosePrice >= targetPrice
-      : projectedClosePrice <= targetPrice)
+      : projectedClosePrice <= targetPrice
   if (alreadyCrossed) {
     return { targetPrice, factor: 1, magnitudesPct: [], needed: false }
   }
@@ -3091,10 +3191,10 @@ export function sizeAutoRampMove(input: {
   if (Math.abs(factor - 1) < 0.00005) {
     return { targetPrice, factor: 1, magnitudesPct: [], needed: false }
   }
-  // Height limit wins: one candle's auto move applies at most 0.12%
-  // (engine also caps per close), even if crossing the majority
-  // entries would need more.
-  const cappedFactor = clampCandleHeightFactor(factor)
+  // Segment may move up to twice the limit (reversal from one
+  // height limit to the opposite); the combined per-minute
+  // limiter still caps net push at 0.12%.
+  const cappedFactor = clampCandleHeightFactor(factor, CANDLE_HEIGHT_LIMIT_PCT * 2)
   return {
     targetPrice,
     factor: cappedFactor,

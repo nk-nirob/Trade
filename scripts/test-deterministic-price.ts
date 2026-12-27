@@ -267,10 +267,9 @@ const BASE_EURUSD = 1.085
 }
 
 // ---------------------------------------------------------------- wick shaping
-// the owner (2026-12-27): the extreme stays as a wick when price
-// moves away, ONE side keeps the big wick, the other side none or
-// very small, and the big wick is capped like the picture
-// (~body height). shapeWicks unit checks first, then the series.
+// the owner (2026-12-27 latest): wick starts at the furthest point
+// reached and NEVER moves/disappears on reversal. Extremes anchored
+// to the open, capped at open +/- 0.12% (height limit).
 {
   for (const tf of [15, 30, 60, 300, 900]) {
     const candles = closedCandles(USD_BDT, BASE_BDT, tf, T0, 3000)
@@ -288,38 +287,42 @@ const BASE_EURUSD = 1.085
     const meanShare = shares.reduce((a, b) => a + b, 0) / shares.length
     const medianRatio = [...ratios].sort((a, b) => a - b)[ratios.length >> 1]
     assert(
-      meanShare < 0.45 && medianRatio < 0.7,
+      meanShare < 0.5 && medianRatio < 0.85,
       `shaped wicks ${tf}s: wick/range mean ${meanShare.toFixed(3)}, median wick/body ${medianRatio.toFixed(3)}`,
     )
-    // One-sided: opposite wick is a hair beside the dominant one,
-    // dominant never past its absolute cap.
-    let oneSided = true
+    // Extremes never past open +/- height limit (body itself may
+    // exceed on long timeframes, then high/low sit on the body).
+    let capped = true
     for (const c of candles) {
-      const upper = Math.log(c.high / Math.max(c.open, c.close))
-      const lower = Math.log(Math.min(c.open, c.close) / c.low)
-      const dominant = Math.max(upper, lower)
-      const opposite = Math.min(upper, lower)
-      if (dominant > DOMINANT_WICK_MAX + 1e-12) oneSided = false
-      if (opposite > Math.min(dominant * OPPOSITE_WICK_MAX_RATIO, OPPOSITE_WICK_MAX) + 1e-12) {
-        oneSided = false
-      }
+      if (c.high > Math.max(c.open, c.close) * Math.exp(0.0012) + 1e-9) capped = false
+      if (c.low < Math.min(c.open, c.close) * Math.exp(-0.0012) - 1e-9) capped = false
+      if (Math.log(c.high / c.open) > 0.0012 + Math.abs(Math.log(c.close / c.open)) + 1e-9) capped = false
     }
-    assert(oneSided, `one-sided wicks ${tf}s: opposite is a hair, dominant capped`)
+    assert(capped, `wick extremes capped from open ${tf}s`)
   }
-  // Excursion retained but capped; opposite cut to a hair; body exact.
-  const excursion = shapeWicks({ time: 0, open: 100, high: 101, low: 99.9, close: 100.05 })
-  const upperWick = Math.log(excursion.high / 100.05)
-  const lowerWick = Math.log(100 / excursion.low)
+  // Reversal: up excursion then down past open — upper wick stays
+  // at the furthest point, lower wick forms, neither shrinks.
+  const seq = [
+    shapeWicks({ time: 0, open: 100, high: 100.1, low: 99.99, close: 100.08 }),
+    shapeWicks({ time: 0, open: 100, high: 100.1, low: 99.95, close: 99.96 }),
+    shapeWicks({ time: 0, open: 100, high: 100.1, low: 99.9, close: 99.92 }),
+    shapeWicks({ time: 0, open: 100, high: 100.1, low: 99.9, close: 100.02 }),
+  ]
+  let monotonic = true
+  for (let i = 1; i < seq.length; i++) {
+    if (seq[i].high < seq[i - 1].high - 1e-12) monotonic = false
+    if (seq[i].low > seq[i - 1].low + 1e-12) monotonic = false
+  }
+  assert(monotonic, 'wick never shrinks on reversal (high monotonic, low monotonic)')
   assert(
-    excursion.open === 100 && excursion.close === 100.05 &&
-      upperWick > 0.0006 && upperWick <= DOMINANT_WICK_MAX + 1e-9 &&
-      lowerWick <= OPPOSITE_WICK_MAX,
-    `shapeWicks keeps capped dominant wick, hair opposite (upper ${upperWick.toFixed(5)}, lower ${lowerWick.toFixed(5)})`,
+    Math.abs(seq[3].high - 100.1) < 1e-9 && Math.abs(seq[3].low - 99.9) < 1e-9,
+    'furthest extremes kept exactly after reversal',
   )
-  const dip = shapeWicks({ time: 0, open: 100, high: 100.4, low: 99, close: 100.02 })
+  const excursion = shapeWicks({ time: 0, open: 100, high: 101, low: 99, close: 100.05 })
   assert(
-    Math.log(100 / dip.low) > Math.log(dip.high / 100.02) * 5,
-    'shapeWicks dominant side follows the excursion (dip keeps lower wick)',
+    Math.abs(Math.log(excursion.high / 100) - 0.0012) < 1e-9 &&
+      Math.abs(Math.log(100 / excursion.low) - 0.0012) < 1e-9,
+    'giant excursions capped at open +/- 0.12%',
   )
 }
 

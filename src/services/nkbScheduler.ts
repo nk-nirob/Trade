@@ -523,6 +523,15 @@ function sweepAutoMode(): void {
               entryExtreme: result.majorityEntryExtreme,
               projectedClosePrice,
               gapPct: setting.gapPct,
+              // Height-limit candle in the last 19s even for one
+              // real trader: target is open +/- 0.12% (minute open;
+              // shorter candles use their own bucket open).
+              candleOpenPrice: adjustedPriceAtMs(
+                market.symbol,
+                market.basePrice,
+                events,
+                candleCloseMs - Math.min(timeframeSeconds, 60) * 1000,
+              ),
             })
       // Marker must carry the CURRENT refund side AND entry level
       // (pin): rewrite when the side flips, when a late trade moves

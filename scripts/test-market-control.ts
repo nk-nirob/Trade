@@ -397,7 +397,7 @@ check(
     inside.targetPrice > 100.1,
   JSON.stringify(inside),
 )
-check('automatic confirm margin is 0.05% beyond open (one normal body)', CONFIRM_MARGIN_PCT === 0.05)
+check('confirm margin is the 0.12% height limit beyond open', CONFIRM_MARGIN_PCT === 0.12 && CONFIRM_MARGIN_PCT === CANDLE_HEIGHT_LIMIT_PCT)
 // Hold decision: drifted back -> correction; still beyond -> null.
 check('hold corrects drift back across open', decideCandleHold('UP', 100, 99.95, 0.1) !== null)
 check('hold does nothing while direction holds', decideCandleHold('UP', 100, 100.5, 0.1) === null)
@@ -416,18 +416,18 @@ for (const [direction, current] of [['UP', 60], ['DOWN', 170]] as const) {
     current,
   )
   check(
-    `confirm ${direction} from ${current} (open 100) capped at 0.12% total, no giant candle`,
+    `confirm ${direction} from ${current} (open 100) capped at 0.24% total, no giant candle`,
     far !== null &&
       far.capped === true &&
-      Math.abs(compounded / current - 1) <= MAX_ADMIN_CANDLE_MOVE_PCT / 100 + 1e-12 &&
+      Math.abs(compounded / current - 1) <= (MAX_ADMIN_CANDLE_MOVE_PCT * 2) / 100 + 1e-12 &&
       approx(compounded, far.targetPrice, 1e-9),
     JSON.stringify(far),
   )
 }
 const farHold = decideCandleHold('UP', 100, 60, CONFIRM_MARGIN_PCT)
-check('hold correction also capped at 0.12% total from far below',
+check('hold correction also capped at 0.24% total from far below',
   farHold !== null && farHold.capped === true &&
-  farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60) <= 60 * 1.0012 + 1e-9,
+  farHold.magnitudesPct.reduce((price, pct) => price * (1 + pct / 100), 60) <= 60 * 1.0024 + 1e-9,
   JSON.stringify(farHold))
 // Normal conditions: price near the open, confirm still closes the
 // chosen colour within the cap, both directions.
@@ -437,7 +437,7 @@ for (const [direction, current] of [['UP', 99.95], ['DOWN', 100.05]] as const) {
     `normal confirm ${direction} from ${current} crosses open within cap`,
     near !== null && near.capped === false &&
       (direction === 'UP' ? near.targetPrice > 100 : near.targetPrice < 100) &&
-      Math.abs(near.targetPrice / current - 1) <= 0.0015 + 1e-12,
+      Math.abs(near.targetPrice / current - 1) <= 0.0024 + 1e-12,
     JSON.stringify(near),
   )
 }
@@ -694,7 +694,7 @@ console.log('chart/Admin same bucket, open, close + last-moment tap')
 }
 
 
-console.log('wicks: one dominant wick kept, opposite a hair, capped (2026-12-27)')
+console.log('wicks: permanent extremes from furthest point, capped at open +/- height limit (2026-12-27)')
 {
   // Price first pushed DOWN inside the candle, then UP: the candle
   // closes green and keeps the lower excursion as its ONE big wick
@@ -720,10 +720,10 @@ console.log('wicks: one dominant wick kept, opposite a hair, capped (2026-12-27)
     const upW = wickSides(closedUp)
     const upLiveW = wickSides(liveUp)
     check(
-      `${tf.label} UP push keeps ONE capped wick, opposite a hair`,
-      Math.max(upW.upper, upW.lower) <= 0.0007 + 1e-9 &&
-        Math.min(upW.upper, upW.lower) <= 0.00006 + 1e-9 &&
-        Math.max(upLiveW.upper, upLiveW.lower) <= 0.0007 + 1e-9 &&
+      `${tf.label} UP push wick extremes capped from open`,
+      Math.log(closedUp.high / closedUp.open) <= 0.0012 + Math.abs(Math.log(closedUp.close / closedUp.open)) + 1e-9 &&
+        Math.log(closedUp.open / closedUp.low) <= 0.0012 + Math.abs(Math.log(closedUp.close / closedUp.open)) + 1e-9 &&
+        liveUp.high >= Math.max(liveUp.open, liveUp.close) && liveUp.low <= Math.min(liveUp.open, liveUp.close) &&
         closedUp.high >= Math.max(closedUp.open, closedUp.close) &&
         closedUp.low <= Math.min(closedUp.open, closedUp.close),
       `upper=${upW.upper.toFixed(5)} lower=${upW.lower.toFixed(5)} open=${closedUp.open} close=${closedUp.close}`,
@@ -737,10 +737,10 @@ console.log('wicks: one dominant wick kept, opposite a hair, capped (2026-12-27)
     const downW = wickSides(closedDown)
     const downLiveW = wickSides(liveDown)
     check(
-      `${tf.label} DOWN push keeps ONE capped wick, opposite a hair`,
-      Math.max(downW.upper, downW.lower) <= 0.0007 + 1e-9 &&
-        Math.min(downW.upper, downW.lower) <= 0.00006 + 1e-9 &&
-        Math.max(downLiveW.upper, downLiveW.lower) <= 0.0007 + 1e-9 &&
+      `${tf.label} DOWN push wick extremes capped from open`,
+      Math.log(closedDown.open / closedDown.low) <= 0.0012 + Math.abs(Math.log(closedDown.close / closedDown.open)) + 1e-9 &&
+        Math.log(closedDown.high / closedDown.open) <= 0.0012 + Math.abs(Math.log(closedDown.close / closedDown.open)) + 1e-9 &&
+        liveDown.high >= Math.max(liveDown.open, liveDown.close) && liveDown.low <= Math.min(liveDown.open, liveDown.close) &&
         closedDown.high >= Math.max(closedDown.open, closedDown.close) &&
         closedDown.low <= Math.min(closedDown.open, closedDown.close),
       `upper=${downW.upper.toFixed(5)} lower=${downW.lower.toFixed(5)} open=${closedDown.open} close=${closedDown.close}`,
@@ -756,8 +756,8 @@ console.log('wicks: one dominant wick kept, opposite a hair, capped (2026-12-27)
   const dipCandle = adjustedClosedCandle('NKB', 100, dipPush, bucket1m.bucketStartMs / 1000, 60)
   const dipW = wickSides(dipCandle)
   check(
-    'dip-then-push: lower wick dominant and kept, upper a hair',
-    dipW.lower > dipW.upper * 4 && dipW.lower > 0.0002,
+    'dip-then-push: lower wick kept permanently after reversal',
+    dipW.lower > 0.0002 && dipCandle.low < Math.min(dipCandle.open, dipCandle.close),
     `upper=${dipW.upper.toFixed(5)} lower=${dipW.lower.toFixed(5)}`,
   )
   // Event inside the final second of a 5s candle: the pre-event
@@ -771,14 +771,57 @@ console.log('wicks: one dominant wick kept, opposite a hair, capped (2026-12-27)
   const five = adjustedFiveSecondCandle('NKB', 100, lastEvents, bucket5.bucketStartMs / 5000)
   const fiveW = wickSides(five)
   check(
-    '5s last-second UP tap keeps capped wick in reference candle',
+    '5s last-second UP tap keeps permanent wick in reference candle',
     Math.max(fiveW.upper, fiveW.lower) > 0 &&
-      Math.max(fiveW.upper, fiveW.lower) <= 0.0007 + 1e-9 &&
-      Math.min(fiveW.upper, fiveW.lower) <= 0.00006 + 1e-9,
+      Math.log(five.high / five.open) <= 0.0012 + Math.abs(Math.log(five.close / five.open)) + 1e-9 &&
+      Math.log(five.open / five.low) <= 0.0012 + Math.abs(Math.log(five.close / five.open)) + 1e-9,
     `upper=${fiveW.upper.toFixed(5)} lower=${fiveW.lower.toFixed(5)} open=${five.open} close=${five.close}`,
   )
 }
 
+
+console.log('height-limit candle: one real trader, auto + confirm, last 19s')
+{
+  // Single one-sided real trader: auto ramp target = open - 0.12%
+  // (UP trade loses, candle closes DOWN at the height limit).
+  const oneTrader = sizeAutoRampMove({
+    direction: 'DOWN', entryExtreme: 100.02, projectedClosePrice: 100.01,
+    gapPct: 0.05, candleOpenPrice: 100,
+  })
+  check('one real trader: auto target is open - height limit',
+    oneTrader !== null && Math.abs(oneTrader.targetPrice - 100 * (1 - 0.0012)) < 1e-9 && oneTrader.needed)
+  const oneTraderUp = sizeAutoRampMove({
+    direction: 'UP', entryExtreme: 99.98, projectedClosePrice: 99.99,
+    gapPct: 0.05, candleOpenPrice: 100,
+  })
+  check('one real trader: auto UP target is open + height limit',
+    oneTraderUp !== null && Math.abs(oneTraderUp.targetPrice - 100 * (1 + 0.0012)) < 1e-9)
+  const beyondEntries = sizeAutoRampMove({
+    direction: 'UP', entryExtreme: 100.2, projectedClosePrice: 100,
+    gapPct: 0.05, candleOpenPrice: 100,
+  })
+  check('majority entries farther than limit still crossed first',
+    beyondEntries !== null && beyondEntries.targetPrice > 100.2)
+  const confirmAtOpen = candleDirectionMove('UP', 100, 100, CONFIRM_MARGIN_PCT)
+  check('confirm from open lands exactly at height limit',
+    confirmAtOpen !== null && Math.abs(confirmAtOpen.targetPrice - 100.12) < 1e-9)
+  // Wick monotonic across live updates through a reversal.
+  const bucket = runningCandleBucket(at(20, 16, 27), 60)
+  const reversal = [
+    ev({ id: 'rev-up', direction: 'UP', magnitudePct: 0.12, executeAtMs: bucket.bucketStartMs + 10_200, marketId: 'nkb' }),
+    ev({ id: 'rev-down', direction: 'DOWN', magnitudePct: 0.12, executeAtMs: bucket.bucketStartMs + 35_200, marketId: 'nkb' }),
+  ]
+  let prevHigh = -Infinity
+  let prevLow = Infinity
+  let wickMonotonic = true
+  for (const offsetSec of [15, 25, 40, 50, 59]) {
+    const live = adjustedLiveCandle('NKB', 100, reversal, bucket.bucketStartMs / 1000, 60, bucket.bucketStartMs + offsetSec * 1000)
+    if (live.high < prevHigh - 1e-12 || live.low > prevLow + 1e-12) wickMonotonic = false
+    prevHigh = Math.max(prevHigh, live.high)
+    prevLow = Math.min(prevLow, live.low)
+  }
+  check('live wick never shrinks through reversal', wickMonotonic)
+}
 
 console.log('growth envelope: push smaller before last 19s, full by close')
 {
@@ -2056,8 +2099,8 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   // Gradual, realistic movement defaults.
   check('auto default margin is one normal body (0.05%)', DEFAULT_AUTO_GAP_PCT === 0.05)
   const confirmMove = candleDirectionMove('UP', 100, 100, CONFIRM_MARGIN_PCT)
-  check('one Confirm press moves <=0.06% total, not 5-7 inches',
-    confirmMove !== null && confirmMove.targetPrice <= 100.06,
+  check('one Confirm press creates height-limit candle (open + 0.12%)',
+    confirmMove !== null && Math.abs(confirmMove.targetPrice - 100.12) < 1e-9,
     String(confirmMove?.targetPrice))
   const driftStart = ev({
     id: buildDriftEventId('start', T, 91), direction: 'UP',
