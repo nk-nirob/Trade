@@ -176,6 +176,7 @@ import {
   TRADE_PILL_STACK_LEFT_PX,
   TRADE_PILL_STACK_TOP_DESKTOP_PX,
   TRADE_PILL_STACK_TOP_MOBILE_PX,
+  candleCountdownPlacement,
   estimateTradeLabelWidthPx,
   tradeLabelPlacement,
 } from '../services/tradeLabelPosition'
@@ -400,27 +401,20 @@ function pushCandle(
 const CANDLE_CLOSE_CHIP_WIDTH_PX = 64
 
 /**
- * Candle-close chip position — pinned beside the live (newest) candle,
- * on the current-price line, like the reference screenshots: the chip
- * sits just right of the live candle, not in a chart corner.
- *
- * ROOT CAUSE (mobile, 2026-12-13): the old code fell back to the
- * top-right corner (`{ top: 8, right: 8 }`) whenever the coordinates
- * were null — and `timeToCoordinate(lastCandle.time)` legitimately
- * returns null as soon as the live candle is panned off-screen (and
- * `priceToCoordinate` returns null when the price leaves the visible
- * range), so anyone panning through history saw the chip jump to the
- * corner instead of staying beside the candle. The old mobile chip
- * also had no "Candle closes" label, so the bare countdown was not
- * recognisable as the candle-close chip. The fix: when the live
- * candle is panned off-screen the chip stays visible pinned to the
- * right edge ON THE SAME price line (never the top corner), the
- * last-known position is remembered so a transient null never flings
- * the chip to a corner, and the chip is clamped vertically so it is
- * never half-clipped when the price line sits near the chart edge.
- * Returns null only when no price coordinate has ever been known
- * (chart not built yet) — the caller hides the chip until then
- * instead of parking it in a corner.
+ * Candle-close chip position — ANCHORED beside the live (newest)
+ * candle, on the current-price line (owner, 2026-12-27: "candle time
+ * jeno kokhono na sore candle er pash theke, jotoi nara chara koruk").
+ * x comes from the live candle's own coordinate (time coordinate,
+ * falling back to its logical index coordinate, which stays valid
+ * even when the candle is panned off-screen), y from the live price.
+ * Placement geometry (right side, flip left near the axis, nearest
+ * edge when off-screen) lives in `candleCountdownPlacement`. The
+ * chip element is ALSO repositioned directly in the DOM on every
+ * visible-range change / resize (see `scheduleCandleChipReposition`),
+ * so during a pan or zoom it moves WITH the candle frame by frame
+ * instead of waiting for the next 500ms clock render — that lag was
+ * why the pill sat far right while the candle had moved left.
+ * Returns null only before the chart/price exist.
  */
 function candleCloseChipPosition(
   chart: IChartApi | null,
@@ -431,7 +425,8 @@ function candleCloseChipPosition(
   containerHeight: number | null,
   lastKnown: { current: { x: number; y: number } | null },
   chipWidthPx: number = CANDLE_CLOSE_CHIP_WIDTH_PX,
-): { left: number; top: number } | null {
+  lastLogicalIndex: number | null = null,
+): { left: number; top: number; transform: string } | null {
   let x: number | null = null
   let y: number | null = null
   if (chart !== null && lastCandle !== null) {
@@ -439,6 +434,13 @@ function candleCloseChipPosition(
       x = chart.timeScale().timeToCoordinate(lastCandle.time as UTCTimestamp) ?? null
     } catch {
       x = null
+    }
+    if (x === null && lastLogicalIndex !== null) {
+      try {
+        x = chart.timeScale().logicalToCoordinate(lastLogicalIndex as never) ?? null
+      } catch {
+        x = null
+      }
     }
   }
   if (series !== null && currentPrice !== null) {
@@ -451,19 +453,18 @@ function candleCloseChipPosition(
   if (x !== null && y !== null) {
     lastKnown.current = { x, y }
   } else if (lastKnown.current !== null) {
-    x ??= lastKnown.current.x
+    // Only the price line may fall back to last-known (transient null
+    // while the axis rescales); x must always track the candle, or
+    // the pill would park away from it while panning.
     y ??= lastKnown.current.y
   }
-  if (y === null) return null
-  const width = containerWidth ?? 0
-  const height = containerHeight ?? 0
-  // Live candle panned off-screen (x null): right edge, same price line.
-  const rightEdgeLeft = Math.max(2, width - chipWidthPx - 6)
-  const left = x === null ? rightEdgeLeft : Math.max(2, Math.min(x + 10, rightEdgeLeft))
-  // Half the chip height (~13px) from the top/bottom so the price line
-  // can never clip it when it sits near the chart edge.
-  const top = height > 0 ? Math.max(13, Math.min(y, height - 13)) : y
-  return { left, top }
+  return candleCountdownPlacement(
+    x,
+    y,
+    containerWidth ?? 0,
+    containerHeight ?? 0,
+    chipWidthPx,
+  )
 }
 
 /** Format a trade duration as HH:MM:SS for the mobile Timer box, e.g. 60 -> "00:01:00". */
@@ -1307,6 +1308,67 @@ export default function Trade({
   const mobileChartContainerRef = useRef<HTMLDivElement | null>(null)
   const mobileChartRef = useRef<IChartApi | null>(null)
   const mobileSeriesRef = useRef<ChartSeries | null>(null)
+  /** Candle-countdown chip elements + anchor data for direct DOM
+      repositioning during pan/zoom/resize (see candleCloseChipPosition). */
+  const mobileChipElRef = useRef<HTMLSpanElement | null>(null)
+  const desktopChipElRef = useRef<HTMLSpanElement | null>(null)
+  const candleChipAnchorRef = useRef<{
+    time: number | null
+    price: number | null
+    widthPx: number
+  }>({ time: null, price: null, widthPx: CANDLE_CLOSE_CHIP_WIDTH_PX })
+  const candleChipRafRef = useRef<number | null>(null)
+  const repositionCandleChips = () => {
+    candleChipRafRef.current = null
+    const anchor = candleChipAnchorRef.current
+    const lastCandleLike =
+      anchor.time === null
+        ? null
+        : ({ time: anchor.time } as unknown as Candle)
+    const jobs = [
+      {
+        el: mobileChipElRef.current,
+        chart: mobileChartRef.current,
+        series: mobileSeriesRef.current,
+        container: mobileChartContainerRef.current,
+        lastKnown: mobileChipPosRef,
+      },
+      {
+        el: desktopChipElRef.current,
+        chart: chartRef.current,
+        series: seriesRef.current,
+        container: chartContainerRef.current,
+        lastKnown: desktopChipPosRef,
+      },
+    ]
+    for (const job of jobs) {
+      if (job.el === null) continue
+      const pos = candleCloseChipPosition(
+        job.chart,
+        job.series,
+        lastCandleLike,
+        anchor.price,
+        job.container?.clientWidth ?? null,
+        job.container?.clientHeight ?? null,
+        job.lastKnown,
+        anchor.widthPx,
+        seriesBarCountRef.current - 1,
+      )
+      if (pos === null) {
+        job.el.style.visibility = 'hidden'
+      } else {
+        job.el.style.visibility = 'visible'
+        job.el.style.left = `${pos.left}px`
+        job.el.style.top = `${pos.top}px`
+        job.el.style.transform = pos.transform
+      }
+    }
+  }
+  /** Coalesce pan/zoom/resize bursts into one reposition per frame. */
+  const scheduleCandleChipReposition = () => {
+    if (candleChipRafRef.current !== null) return
+    candleChipRafRef.current = requestAnimationFrame(repositionCandleChips)
+  }
   const candlesRef = useRef<Candle[]>([])
   /** Symbol candlesRef currently holds (in-place event updates guard). */
   const chartSymbolRef = useRef<string | null>(null)
@@ -1873,6 +1935,8 @@ export default function Trade({
        * says the user is at live.
        */
       const onRangeChange = () => {
+        // Countdown pill follows the live candle during pan AND zoom.
+        scheduleCandleChipReposition()
         if (chart === null) return
         const range = chart.timeScale().getVisibleLogicalRange()
         if (range === null) return
@@ -2013,6 +2077,7 @@ export default function Trade({
         jobRightOffset = rightOffsetBars(rect.width)
         const atLive = job.isMobile ? mobileAtLiveRef.current : desktopAtLiveRef.current
         if (atLive) chart.timeScale().applyOptions({ rightOffset: jobRightOffset })
+        scheduleCandleChipReposition()
       })
       ro.observe(job.container)
       cleanups.push(() => {
@@ -4522,6 +4587,7 @@ export default function Trade({
     mobileChartContainerRef.current?.clientHeight ?? null,
     mobileChipPosRef,
     candleCloseChipWidthPx,
+    seriesBarCountRef.current - 1,
   )
   const desktopChipPos = candleCloseChipPosition(
     chartRef.current,
@@ -4532,7 +4598,21 @@ export default function Trade({
     chartContainerRef.current?.clientHeight ?? null,
     desktopChipPosRef,
     candleCloseChipWidthPx,
+    seriesBarCountRef.current - 1,
   )
+  // Anchor data for direct DOM repositioning between renders
+  // (pan/zoom/resize): always the live candle + live price.
+  candleChipAnchorRef.current = {
+    time: lastCandle === null ? null : (lastCandle.time as number),
+    price: currentPrice,
+    widthPx: candleCloseChipWidthPx,
+  }
+  // After every render (clock tick, timeframe/market switch, resize
+  // state) re-anchor the chips in the DOM as well, so a React style
+  // reset can never leave the pill away from the candle.
+  useEffect(() => {
+    scheduleCandleChipReposition()
+  })
 
   /** Drawing shapes in screen coordinates, recomputed on every render like the trade marks. */
   const desktopDrawingShapes = drawingShapesFor(
@@ -4695,19 +4775,19 @@ export default function Trade({
           />
           {renderDrawingOverlay(true, mobileDrawingShapes)}
           {renderObjectLegend(true)}
-          {/* Candle countdown — small mm:ss pill, pinned beside
+          {/* Candle countdown — small mm:ss pill, anchored beside
               the live candle on the current-price line (see
-              `candleCloseChipPosition`). When the live candle is
-              panned off-screen it stays on the same price line at the
-              right edge — never in a chart corner. Hidden only until
-              the chart is built and a price coordinate exists. */}
+              `candleCloseChipPosition`) — it moves WITH the candle
+              on pan/zoom and flips side near the edge, never parked
+              far right. Hidden only until the chart is built. */}
           {mobileChipPos !== null && (
             <span
-              className="absolute z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200"
+              ref={mobileChipElRef}
+              className="pointer-events-none absolute z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200"
               style={{
                 left: mobileChipPos.left,
                 top: mobileChipPos.top,
-                transform: 'translateY(-50%)',
+                transform: mobileChipPos.transform,
               }}
               aria-label={`Candle closes in ${candleCloseChipLabel}`}
             >
@@ -5377,18 +5457,19 @@ export default function Trade({
                     </div>
                   )}
                 </div>
-                {/* Candle countdown — small mm:ss pill, pinned
+                {/* Candle countdown — small mm:ss pill, anchored
                     beside the live candle on the current-price line
-                    (see `candleCloseChipPosition`), not in the
-                    top-right corner. Panned off-screen it stays on
-                    the same price line at the right edge. */}
+                    (see `candleCloseChipPosition`) — moves WITH the
+                    candle on pan/zoom, flips side near the edge,
+                    never parked far right. */}
                 {desktopChipPos !== null && (
                   <span
+                    ref={desktopChipElRef}
                     className="pointer-events-none absolute z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-slate-200"
                     style={{
                       left: desktopChipPos.left,
                       top: desktopChipPos.top,
-                      transform: 'translateY(-50%)',
+                      transform: desktopChipPos.transform,
                     }}
                     aria-label={`Candle closes in ${candleCloseChipLabel}`}
                   >

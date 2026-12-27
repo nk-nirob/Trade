@@ -13,6 +13,7 @@ import {
   TRADE_PILL_STACK_LEFT_PX,
   TRADE_PILL_STACK_TOP_DESKTOP_PX,
   TRADE_PILL_STACK_TOP_MOBILE_PX,
+  candleCountdownPlacement,
   estimateTradeLabelWidthPx,
   tradeLabelPlacement,
   tradePillStackTopPx,
@@ -61,6 +62,41 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
   assert(tradePillStackTopPx(1, 88) > tradePillStackTopPx(0, 88), 'second trade stacks below first')
   assert(tradePillStackTopPx(2, 88) - tradePillStackTopPx(1, 88) === tradePillStackTopPx(1, 88) - tradePillStackTopPx(0, 88), 'stack spacing uniform, one by one')
   assert(!trade.includes('bg-[#2f80ed] px-1.5'), 'no price pill on right side, only candle-closing countdown')
+}
+
+// 2026-12-27: candle countdown anchored beside the live candle —
+// pan/zoom/resize must never leave it parked far right.
+{
+  const pillW = 64
+  // Candle mid-chart (panned left, screenshot case): pill right beside it.
+  const mid = candleCountdownPlacement(200, 150, 800, 400, pillW)
+  assert(mid !== null && mid.side === 'right' && mid.left > 200 && mid.left < 230, 'countdown beside candle mid-chart, not far right')
+  assert(mid !== null && mid.top === 150, 'countdown on live price line')
+  // Candle near right edge / price axis: flips to the candle's left.
+  const edge = candleCountdownPlacement(770, 150, 800, 400, pillW)
+  assert(edge !== null && edge.side === 'left' && edge.transform === 'translate(-100%, -50%)', 'countdown flips left near edge')
+  assert(edge !== null && edge.left - pillW >= 0 && edge.left <= 800 - 64, 'flipped countdown on-screen, clear of axis')
+  // Candle panned off left: nearest (left) edge, same price line.
+  const offLeft = candleCountdownPlacement(-120, 150, 800, 400, pillW)
+  assert(offLeft !== null && offLeft.left === 2 && offLeft.top === 150, 'candle off left: pill at left edge on price line')
+  // Candle panned off right: nearest (right) edge, flipped, on-screen.
+  const offRight = candleCountdownPlacement(1200, 150, 800, 400, pillW)
+  assert(offRight !== null && offRight.side === 'left' && offRight.left - pillW >= 0 && offRight.left <= 800 - 64, 'candle off right: pill at right edge, on-screen')
+  // Phone width: beside candle, flips near axis.
+  const phoneMid = candleCountdownPlacement(150, 200, 360, 500, pillW)
+  assert(phoneMid !== null && phoneMid.side === 'right' && phoneMid.left + pillW <= 360 - 64, 'phone countdown beside candle')
+  const phoneEdge = candleCountdownPlacement(330, 200, 360, 500, pillW)
+  assert(phoneEdge !== null && phoneEdge.side === 'left' && phoneEdge.left - pillW >= 0, 'phone countdown flips near axis')
+  // Price line near top/bottom: clamped, never half-clipped.
+  assert(candleCountdownPlacement(200, 2, 800, 400, pillW)?.top === 13, 'countdown clamped at top')
+  assert(candleCountdownPlacement(200, 398, 800, 400, pillW)?.top === 387, 'countdown clamped at bottom')
+  assert(candleCountdownPlacement(null, 150, 800, 400, pillW) === null, 'no candle coordinate: hidden, never parked far right')
+  assert(candleCountdownPlacement(200, null, 800, 400, pillW) === null, 'no price coordinate: hidden')
+  const trade = read('src/pages/Trade.tsx')
+  assert(trade.includes('scheduleCandleChipReposition()'), 'pan/zoom range change repositions countdown')
+  assert(trade.includes('logicalToCoordinate'), 'off-screen candle x from logical index')
+  assert(trade.includes('ref={mobileChipElRef}') && trade.includes('ref={desktopChipElRef}'), 'phone+desktop chips DOM-anchored')
+  assert(!trade.includes('rightEdgeLeft'), 'no fixed far-right fallback remains')
 }
 
 // 12: saved method validation/normalize + Success label + 48h text.

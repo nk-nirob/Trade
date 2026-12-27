@@ -75,3 +75,54 @@ export function tradePillStackTopPx(index: number, baseTopPx: number): number {
 export function estimateTradeLabelWidthPx(text: string): number {
   return Math.ceil(text.length * 6.6) + 18
 }
+
+/**
+ * Candle-closing countdown placement (owner, 2026-12-27): the mm:ss
+ * pill is ANCHORED beside the live candle — x from the candle's own
+ * coordinate, y on the live price line — however much the chart is
+ * panned/zoomed. It prefers the candle's right side and flips to the
+ * left side near the price axis / right edge, but it is never parked
+ * at a fixed chart edge away from the candle. When the candle itself
+ * is panned off-screen the pill clamps to the NEAREST edge on the
+ * same price line (the side the candle left through), so it still
+ * points at where the candle is. Pure geometry, phone + desktop.
+ */
+export interface CandleCountdownPlacement {
+  left: number
+  top: number
+  transform: string
+  side: 'right' | 'left'
+}
+
+export function candleCountdownPlacement(
+  candleX: number | null,
+  priceY: number | null,
+  containerWidthPx: number,
+  containerHeightPx: number,
+  pillWidthPx: number,
+  candleHalfWidthPx: number = 4,
+): CandleCountdownPlacement | null {
+  if (candleX === null || priceY === null) return null
+  const width = containerWidthPx > 0 ? containerWidthPx : pillWidthPx + 4
+  const top =
+    containerHeightPx > 0
+      ? Math.max(13, Math.min(priceY, containerHeightPx - 13))
+      : priceY
+  // Candle panned off the left edge: nearest edge is the left one.
+  if (candleX < 0) {
+    return { left: 2, top, transform: 'translate(0, -50%)', side: 'right' }
+  }
+  const placement = tradeLabelPlacement(candleX, width, pillWidthPx, candleHalfWidthPx)
+  if (placement.side === 'right') {
+    return { left: placement.left, top, transform: placement.transform, side: 'right' }
+  }
+  // Flipped left: tradeLabelPlacement clamps the anchor so the pill
+  // (growing leftwards via translate(-100%)) never leaves the chart;
+  // when the candle is off the right edge that clamp is exactly the
+  // nearest-edge position, still beside the candle's direction.
+  const anchor = Math.max(
+    pillWidthPx + 2,
+    Math.min(placement.left, width - TRADE_LABEL_AXIS_MARGIN_PX),
+  )
+  return { left: anchor, top, transform: placement.transform, side: 'left' }
+}
