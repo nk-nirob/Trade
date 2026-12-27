@@ -2600,6 +2600,9 @@ export function serializeMarketEventsCache(
     ...(e.executedAtMs !== undefined ? { executedAtMs: e.executedAtMs } : {}),
     ...(e.marketSymbol !== undefined ? { marketSymbol: e.marketSymbol } : {}),
     ...(e.candleCloseMs !== undefined ? { candleCloseMs: e.candleCloseMs } : {}),
+    ...(e.upTotalUsd !== undefined ? { upTotalUsd: e.upTotalUsd } : {}),
+    ...(e.downTotalUsd !== undefined ? { downTotalUsd: e.downTotalUsd } : {}),
+    ...(e.thresholdUsd !== undefined ? { thresholdUsd: e.thresholdUsd } : {}),
   }))
   return JSON.stringify(kept)
 }
@@ -2635,6 +2638,9 @@ export function parseMarketEventsCache(
       ...(Number.isFinite(d.executedAtMs) ? { executedAtMs: d.executedAtMs as number } : {}),
       ...(typeof d.marketSymbol === 'string' ? { marketSymbol: d.marketSymbol } : {}),
       ...(Number.isFinite(d.candleCloseMs) ? { candleCloseMs: d.candleCloseMs as number } : {}),
+      ...(Number.isFinite(d.upTotalUsd) ? { upTotalUsd: d.upTotalUsd as number } : {}),
+      ...(Number.isFinite(d.downTotalUsd) ? { downTotalUsd: d.downTotalUsd as number } : {}),
+      ...(Number.isFinite(d.thresholdUsd) ? { thresholdUsd: d.thresholdUsd as number } : {}),
     })
   }
   out.sort((a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs)
@@ -4132,7 +4138,8 @@ export function decideAutoForClose(input: {
  * closes at the height target even before rules publish. When the
  * shared marker for a close already exists it wins and no local
  * pin is emitted; manual directives suppress it (decideAutoForClose).
- * Local pins are never written to Firestore or cached.
+ * Local pins are never written to Firestore, but they ARE cached
+ * on this device for the closed candle's lifetime (see below).
  */
 export function localAutoPinEvents(input: {
   trades: readonly LiveTradeDoc[]
@@ -4224,12 +4231,26 @@ export function localAutoPinEvents(input: {
  * snapshot error, own-trades re-register, liveTrades lag): the
  * pin vanished or flipped, the candle oscillated, and settlement
  * could read the flipped/absent marker. Once a pin is locked for
- * a close it therefore STAYS until settlement grace ends:
+ * a close it therefore STAYS:
  * - a sweep that sees no pin (source flicker) keeps the locked pin;
  * - an opposite pin with the SAME totals is a flicker, locked wins;
  * - an opposite pin with genuinely CHANGED totals (a late trade
- *   really flipped the majority) replaces the lock, once.
+ *   really flipped the majority) replaces the lock, once, but only
+ *   BEFORE the close.
+ *
+ * Closed-candle immutability (the owner, 2026-12-27 screenshot:
+ * "candle boro hoye close howar por keno abar mini candle hoye
+ * geche... jei candle ekbar jeirokom closing hoise oita oirokom ai
+ * thakbe lifetime"): the lock used to expire 10s after the close,
+ * so the pin event vanished, the chart recomputed that bucket
+ * without it, and the big height candle shrank to a mini candle.
+ * A locked pin now NEVER expires or changes after its close — it
+ * is retained (bounded to the newest LOCAL_AUTO_PIN_MAX closes)
+ * and persisted on-device by marketEvents, so recompute, backfill
+ * and refresh reproduce the exact closed OHLC forever.
  */
+export const LOCAL_AUTO_PIN_MAX = 3000
+
 export function stabilizeLocalAutoPins(
   previous: readonly MarketEvent[],
   next: readonly MarketEvent[],
@@ -4238,10 +4259,17 @@ export function stabilizeLocalAutoPins(
   const out = [...next]
   for (const locked of previous) {
     const closeMs = locked.candleCloseMs ?? 0
-    if (closeMs <= 0 || nowMs > closeMs + 10_000) continue
+    if (closeMs <= 0) continue
     const idx = out.findIndex((e) => e.candleCloseMs === closeMs)
     if (idx === -1) {
       out.push(locked)
+      continue
+    }
+    // After the close the locked pin is immutable: a candidate
+    // (shared marker arriving late, totals re-derived) must never
+    // rewrite the closed candle.
+    if (nowMs >= closeMs) {
+      out[idx] = locked
       continue
     }
     const candidate = out[idx]
@@ -4252,7 +4280,34 @@ export function stabilizeLocalAutoPins(
       out[idx] = locked
     }
   }
-  return out
+  out.sort((a, b) => (a.candleCloseMs ?? 0) - (b.candleCloseMs ?? 0))
+  return out.slice(-LOCAL_AUTO_PIN_MAX)
+}
+
+/**
+ * Merge persisted local pins with a fresh sweep's pins. Existing
+ * pins for closes already past are immutable and win; a future
+ * close's pin may be replaced by the fresh candidate. An empty
+ * sweep (scheduler restart, refresh) can never erase history.
+ */
+export function mergeLocalAutoPins(
+  existing: readonly MarketEvent[],
+  incoming: readonly MarketEvent[],
+  nowMs: number,
+): MarketEvent[] {
+  const byClose = new Map<number, MarketEvent>()
+  for (const pin of incoming) {
+    const closeMs = pin.candleCloseMs ?? 0
+    if (closeMs > 0) byClose.set(closeMs, pin)
+  }
+  for (const pin of existing) {
+    const closeMs = pin.candleCloseMs ?? 0
+    if (closeMs <= 0) continue
+    if (closeMs <= nowMs || !byClose.has(closeMs)) byClose.set(closeMs, pin)
+  }
+  return [...byClose.values()]
+    .sort((a, b) => (a.candleCloseMs ?? 0) - (b.candleCloseMs ?? 0))
+    .slice(-LOCAL_AUTO_PIN_MAX)
 }
 
 /* ------------------------------------------------------------------ */

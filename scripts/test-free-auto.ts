@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
+import { adjustedPriceAtMs, autoModeSettingFor, decideAutoForClose, localAutoPinEvents, stabilizeLocalAutoPins, mergeLocalAutoPins, adjustedClosedCandle, serializeMarketEventsCache, parseMarketEventsCache, majorityLosingDirectionForClose, mergeAutoTradesPure as mergeAutoTrades, parseAutoContributionData as parseAutoContribution, totalsExpiringAtClose, EMPTY_MARKET_SETTINGS, type LiveTradeDoc } from '../src/services/marketControl.ts'
 
 const close = 1767000060000
 const mk = (id: string, direction: 'UP' | 'DOWN', amountUsd: number, entryPrice: number): LiveTradeDoc => ({
@@ -71,6 +71,29 @@ assert.equal(localAutoPinEvents({ trades: shot, events: pins, market, marketId: 
   assert.equal(stabilizeLocalAutoPins(pins, flippedSame, close - 2000)[0].direction, 'UP')
   const genuine = [{ ...pins[0], direction: 'DOWN' as const, upTotalUsd: 1, downTotalUsd: 2 }]
   assert.equal(stabilizeLocalAutoPins(pins, genuine, close - 2000)[0].direction, 'DOWN')
-  assert.equal(stabilizeLocalAutoPins(pins, [], close + 11000).length, 0)
+  // Closed-candle immutability: pin never expires after close,
+  // a late opposite candidate cannot rewrite the closed candle.
+  assert.equal(stabilizeLocalAutoPins(pins, [], close + 11000).length, 1)
+  assert.equal(stabilizeLocalAutoPins(pins, genuine, close + 11000)[0].direction, 'UP')
+  assert.equal(stabilizeLocalAutoPins(pins, [], close + 86400000).length, 1)
+  // Persisted merge: empty sweep erases nothing, closed pin wins.
+  assert.equal(mergeLocalAutoPins(pins, [], close + 11000).length, 1)
+  assert.equal(mergeLocalAutoPins(pins, genuine, close + 11000)[0].direction, 'UP')
+  // Refresh roundtrip: cached pin reproduces exact closed OHLC.
+  const restored = parseMarketEventsCache(serializeMarketEventsCache(pins), 'usd-bdt')
+  assert.equal(restored.length, 1)
+  assert.equal(restored[0].upTotalUsd, 2)
+  const bucketStart = close / 1000 - 60
+  const closedBefore = adjustedClosedCandle('USD/BDT', 122.5, pins, bucketStart, 60)
+  const closedAfter = adjustedClosedCandle('USD/BDT', 122.5, restored, bucketStart, 60)
+  assert.deepEqual(closedAfter, closedBefore)
+  assert.ok(Math.abs(closedBefore.close - pinnedClose) < 1e-9, 'height candle stays height after close/refresh')
+  const mini = adjustedClosedCandle('USD/BDT', 122.5, [], bucketStart, 60)
+  assert.ok(Math.abs(closedBefore.close - closedBefore.open) > Math.abs(mini.close - mini.open), 'pin candle bigger than no-pin mini')
 }
 console.log('test-free-auto: all checks pass')
+
+{
+  const me = readFileSync('src/services/marketEvents.ts', 'utf8')
+  assert.ok(me.includes('local-auto-pins:v1') && me.includes('mergeLocalAutoPins'))
+}
