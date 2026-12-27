@@ -320,7 +320,7 @@ function AppContent() {
   if (!Home) return <PageLoading />
   return (
     <Suspense fallback={<PageLoading />}>
-      <Home onGoTrade={goTrade} onGoSignIn={() => setPage('signin')} />
+      <Home onGoTrade={goTrade} onGoSignIn={() => setPage('signin')} onGoSignUp={() => setPage('signup')} />
     </Suspense>
   )
 }

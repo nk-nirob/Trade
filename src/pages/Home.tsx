@@ -1,4 +1,4 @@
-import { CheckCircle2, Info, ShieldCheck } from 'lucide-react'
+import { CheckCircle2, Info, LogIn, ShieldCheck, UserPlus } from 'lucide-react'
 import Navbar from '../components/Navbar'
 import MarketTicker from '../components/MarketTicker'
 import FeatureCards from '../components/FeatureCards'
@@ -46,11 +46,16 @@ const FAQS = [
 export default function Home({
   onGoTrade,
   onGoSignIn,
+  onGoSignUp,
 }: {
   onGoTrade?: (pair?: OtcPair) => void
   onGoSignIn?: () => void
+  onGoSignUp?: () => void
 }) {
   const { user } = useAuth()
+  // Local guests count as signed out here: only a registered,
+  // signed-in account hides the Create Account / Login buttons.
+  const isSignedIn = Boolean(user && !user.isAnonymous)
 
   /**
    * "Start Demo Trading" routes by auth state: signed-in users go
@@ -95,7 +100,7 @@ export default function Home({
               CRYPTONIXX is a professional online trading website and crypto trading platform with advanced charts,
               flexible Demo and Live accounts, and fast UP / DOWN positions.
             </p>
-            <div className="mt-8">
+            <div className="mt-8 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={handleStartTrading}
@@ -104,6 +109,26 @@ export default function Home({
                 <CheckCircle2 className="h-4 w-4" />
                 Start Trading
               </button>
+              {!isSignedIn && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onGoSignUp}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/5 px-6 py-3.5 text-sm font-bold text-white transition-colors hover:border-white/40 hover:bg-white/10"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    Create Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onGoSignIn}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:border-white/30"
+                  >
+                    <LogIn className="h-4 w-4" />
+                    Login
+                  </button>
+                </>
+              )}
             </div>
 
             <p className="mt-6 max-w-xl text-sm leading-relaxed text-slate-400">
