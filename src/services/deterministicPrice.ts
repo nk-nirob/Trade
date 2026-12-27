@@ -87,40 +87,69 @@ export interface DeterministicCandle {
 export const KNOT_SECONDS = 5
 
 /**
- * Wick size (the owner, 2026-12-26: "sob candle a ato wick dicho kn,
- * bollam na wick candle kom hobe"): the raw intra-bucket path
- * extremes left wicks averaging ~47% of the 1m candle range
- * (median wick/body ~0.89). Candle high/low therefore keep only
- * this fraction of the raw wick beyond the body (log space), so
- * wicks read small/short on every timeframe while open/close —
- * entry, settlement, colour, runs — stay exact. Admin event
- * extremes (gap/confirm/drift) are folded back in full by
- * marketControl after this shrink, and uploaded-chart candles are
+ * Wick shaping (the owner, 2026-12-27, screenshot): "candle jeidik a
+ * ekbar move korbe pore oikhan theke sore gelei wick hoye jabe, wick
+ * muchbe na kintu candle jekono ek dik a wick rakhbe boro, onno dik
+ * wick rakhbe na ba hole o onek choto hobe, r boro wick o beshi boro
+ * hobe na, pic a jeirokom wick ache height oirokom wick hobe" — the
+ * extreme a candle reached stays as its wick when price moves away
+ * (never erased), ONE side keeps the big wick, the other side has
+ * none or a very small one, and the big wick is not too big: in the
+ * picture the dominant wicks run roughly up to the body height.
+ *
+ * So shaping keeps the larger raw wick (the excursion side) up to a
+ * cap of ~1.2x the body (plus a small allowance so near-doji candles
+ * can still show the wick they earned), never more than 0.12%, and
+ * never pushing the whole candle past the 0.2% height cap while the
+ * body itself is under it. The opposite wick is cut to at most 8% of
+ * the dominant one (and at most 0.006%) — a hair, not a second wick.
+ * Open/close — entry, settlement, colour, runs — stay exact; only
+ * high/low display extremes are shaped. Uploaded-chart candles are
  * exempt (they follow the uploaded picture exactly).
  */
-export const WICK_SHRINK_FACTOR = 0.4
+export const DOMINANT_WICK_MAX_BODY_RATIO = 1.2
+export const DOMINANT_WICK_MIN_ALLOWANCE = 0.0004 // 0.04% log allowance
+export const DOMINANT_WICK_MAX = 0.0012 // 0.12% log cap
+export const OPPOSITE_WICK_MAX_RATIO = 0.08
+export const OPPOSITE_WICK_MAX = 0.00006 // 0.006% log cap
+/** Whole-candle height cap the shaped wick must respect (0.2%). */
+export const WICK_TOTAL_HEIGHT_CAP = 0.002
 
-/** Pull high/low toward the body, keeping WICK_SHRINK_FACTOR of the wick. */
-export function shrinkWicks(candle: DeterministicCandle): DeterministicCandle {
+/** Shape a candle's wicks: one dominant side, opposite side a hair. */
+export function shapeWicks(candle: DeterministicCandle): DeterministicCandle {
   const bodyTop = Math.max(candle.open, candle.close)
   const bodyBottom = Math.min(candle.open, candle.close)
+  const body = Math.log(bodyTop / bodyBottom)
+  const rawUpper = Math.max(0, Math.log(candle.high / bodyTop))
+  const rawLower = Math.max(0, Math.log(bodyBottom / candle.low))
+  const upperDominant = rawUpper >= rawLower
+  const rawDominant = upperDominant ? rawUpper : rawLower
+  const rawOpposite = upperDominant ? rawLower : rawUpper
+
+  let dominantCap = Math.min(
+    DOMINANT_WICK_MAX,
+    body * DOMINANT_WICK_MAX_BODY_RATIO + DOMINANT_WICK_MIN_ALLOWANCE,
+  )
+  if (body < WICK_TOTAL_HEIGHT_CAP) {
+    dominantCap = Math.min(dominantCap, WICK_TOTAL_HEIGHT_CAP - body)
+  }
+  const dominant = Math.min(rawDominant, Math.max(0, dominantCap))
+  const opposite = Math.min(
+    rawOpposite,
+    dominant * OPPOSITE_WICK_MAX_RATIO,
+    OPPOSITE_WICK_MAX,
+  )
+  const upper = upperDominant ? dominant : opposite
+  const lower = upperDominant ? opposite : dominant
   return {
     ...candle,
-    high: bodyTop * Math.exp(Math.log(candle.high / bodyTop) * WICK_SHRINK_FACTOR),
-    low: bodyBottom * Math.exp(Math.log(candle.low / bodyBottom) * WICK_SHRINK_FACTOR),
+    high: bodyTop * Math.exp(upper),
+    low: bodyBottom * Math.exp(-lower),
   }
 }
 
-/** Inverse of shrinkWicks — recovers the raw extremes for aggregation. */
-function expandWicks(candle: DeterministicCandle): DeterministicCandle {
-  const bodyTop = Math.max(candle.open, candle.close)
-  const bodyBottom = Math.min(candle.open, candle.close)
-  return {
-    ...candle,
-    high: bodyTop * Math.exp(Math.log(candle.high / bodyTop) / WICK_SHRINK_FACTOR),
-    low: bodyBottom * Math.exp(Math.log(candle.low / bodyBottom) / WICK_SHRINK_FACTOR),
-  }
-}
+/** Back-compat alias — wick display shaping (see shapeWicks). */
+export const shrinkWicks = shapeWicks
 
 /**
  * Trend sines of the knot log-price: long-period components whose
@@ -707,18 +736,18 @@ export function fiveSecondCandle(
  */
 export function aggregateCandles(candles: DeterministicCandle[]): DeterministicCandle | null {
   if (candles.length === 0) return null
-  // Sub-candles carry shrunk wicks (see WICK_SHRINK_FACTOR): expand
-  // them back to raw extremes, aggregate exactly, then shrink the
-  // parent — so a 1m candle still equals its twelve 5s candles and
-  // a 5m candle its five 1m candles, wicks included.
+  // Open/close aggregate exactly. High/low take the sub-candles'
+  // shaped extremes and the parent is shaped again (one dominant
+  // wick), so a parent built from 5s candles matches the direct
+  // candle; from larger sub-candles the wick is the shaped
+  // aggregation of theirs, still deterministic on every device.
   let high = -Infinity
   let low = Infinity
   for (let i = 0; i < candles.length; i++) {
-    const raw = expandWicks(candles[i])
-    if (raw.high > high) high = raw.high
-    if (raw.low < low) low = raw.low
+    if (candles[i].high > high) high = candles[i].high
+    if (candles[i].low < low) low = candles[i].low
   }
-  return shrinkWicks({
+  return shapeWicks({
     time: candles[0].time,
     open: candles[0].open,
     high,
@@ -769,7 +798,7 @@ export function closedCandle(
       if (p > high) high = p
       if (p < low) low = p
     }
-    candle = shrinkWicks({ time: bucketStartSec, open, high, low, close })
+    candle = shapeWicks({ time: bucketStartSec, open, high, low, close })
   } else {
     const a = Math.floor(bucketStartSec / KNOT_SECONDS)
     const b = a + Math.floor(bucketSeconds / KNOT_SECONDS)
@@ -780,7 +809,7 @@ export function closedCandle(
     // candle control targets (adjustedPriceAtMs at bucket start).
     const open = priceAtSecond(symbol, basePrice, bucketStartSec)
     const close = priceAtSecond(symbol, basePrice, bucketStartSec + bucketSeconds - 1)
-    candle = shrinkWicks({
+    candle = shapeWicks({
       time: bucketStartSec,
       open,
       high: Math.max(basePrice * Math.exp(wMax), open, close),
@@ -821,7 +850,7 @@ export function liveCandle(
   const { wMax, wMin } = correctedKnotRange(symbol, a, m + 1)
   const open = priceAtSecond(symbol, basePrice, bucketStartSec)
   const close = priceAtSecond(symbol, basePrice, nowSec)
-  return shrinkWicks({
+  return shapeWicks({
     time: bucketStartSec,
     open,
     high: Math.max(basePrice * Math.exp(wMax), open, close),

@@ -693,13 +693,18 @@ console.log('chart/Admin same bucket, open, close + last-moment tap')
 }
 
 
-console.log('wicks: event extremes stay in high/low on every timeframe')
+console.log('wicks: one dominant wick kept, opposite a hair, capped (2026-12-27)')
 {
-  // Price first pushed DOWN 2% inside the candle, then UP 4%: the
-  // candle closes green but must keep the lower wick from the dip.
-  // Mirror image for the upper wick. Checked on closed AND live
-  // candles for every timeframe, including a last-second event.
+  // Price first pushed DOWN inside the candle, then UP: the candle
+  // closes green and keeps the lower excursion as its ONE big wick
+  // (capped like the picture, not the full giant extreme), upper
+  // side none/a hair. Mirror image for the upper wick. Closed AND
+  // live, every timeframe, including a last-second event.
   const now = at(20, 16, 27)
+  const wickSides = (c: { open: number; high: number; low: number; close: number }) => ({
+    upper: Math.log(c.high / Math.max(c.open, c.close)),
+    lower: Math.log(Math.min(c.open, c.close) / c.low),
+  })
   for (const tf of CHART_TIMEFRAMES) {
     const bucket = runningCandleBucket(now, tf.seconds)
     const spanMs = tf.seconds * 1000
@@ -709,49 +714,67 @@ console.log('wicks: event extremes stay in high/low on every timeframe')
       ev({ id: `dip-${tf.seconds}`, direction: 'DOWN', magnitudePct: 2, executeAtMs: dipMs, marketId: 'nkb' }),
       ev({ id: `push-${tf.seconds}`, direction: 'UP', magnitudePct: 4, executeAtMs: pushMs, marketId: 'nkb' }),
     ]
-    const prePush = adjustedPriceAtMs('NKB', 100, upEvents, pushMs - 1)
-    const postPush = adjustedPriceAtMs('NKB', 100, upEvents, pushMs)
     const closedUp = adjustedClosedCandle('NKB', 100, upEvents, bucket.bucketStartMs / 1000, tf.seconds)
     const liveUp = adjustedLiveCandle('NKB', 100, upEvents, bucket.bucketStartMs / 1000, tf.seconds, pushMs + 100)
+    const upW = wickSides(closedUp)
+    const upLiveW = wickSides(liveUp)
     check(
-      `${tf.label} UP push keeps lower wick (low <= pre-event price, below body)`,
-      closedUp.low <= prePush + 1e-9 &&
-        closedUp.high >= postPush - 1e-9 &&
-        closedUp.low < Math.min(closedUp.open, closedUp.close) &&
-        liveUp.low < Math.min(liveUp.open, liveUp.close),
-      `low=${closedUp.low} pre=${prePush} open=${closedUp.open} close=${closedUp.close}`,
+      `${tf.label} UP push keeps ONE capped wick, opposite a hair`,
+      Math.max(upW.upper, upW.lower) <= 0.0012 + 1e-9 &&
+        Math.min(upW.upper, upW.lower) <= 0.00006 + 1e-9 &&
+        Math.max(upLiveW.upper, upLiveW.lower) <= 0.0012 + 1e-9 &&
+        closedUp.high >= Math.max(closedUp.open, closedUp.close) &&
+        closedUp.low <= Math.min(closedUp.open, closedUp.close),
+      `upper=${upW.upper.toFixed(5)} lower=${upW.lower.toFixed(5)} open=${closedUp.open} close=${closedUp.close}`,
     )
     const downEvents = [
       ev({ id: `rise-${tf.seconds}`, direction: 'UP', magnitudePct: 2, executeAtMs: dipMs, marketId: 'nkb' }),
       ev({ id: `drop-${tf.seconds}`, direction: 'DOWN', magnitudePct: 4, executeAtMs: pushMs, marketId: 'nkb' }),
     ]
-    const preDrop = adjustedPriceAtMs('NKB', 100, downEvents, pushMs - 1)
-    const postDrop = adjustedPriceAtMs('NKB', 100, downEvents, pushMs)
     const closedDown = adjustedClosedCandle('NKB', 100, downEvents, bucket.bucketStartMs / 1000, tf.seconds)
     const liveDown = adjustedLiveCandle('NKB', 100, downEvents, bucket.bucketStartMs / 1000, tf.seconds, pushMs + 100)
+    const downW = wickSides(closedDown)
+    const downLiveW = wickSides(liveDown)
     check(
-      `${tf.label} DOWN push keeps upper wick (high >= pre-event price, above body)`,
-      closedDown.high >= preDrop - 1e-9 &&
-        closedDown.low <= postDrop + 1e-9 &&
-        closedDown.high > Math.max(closedDown.open, closedDown.close) &&
-        liveDown.high > Math.max(liveDown.open, liveDown.close),
-      `high=${closedDown.high} pre=${preDrop} open=${closedDown.open} close=${closedDown.close}`,
+      `${tf.label} DOWN push keeps ONE capped wick, opposite a hair`,
+      Math.max(downW.upper, downW.lower) <= 0.0012 + 1e-9 &&
+        Math.min(downW.upper, downW.lower) <= 0.00006 + 1e-9 &&
+        Math.max(downLiveW.upper, downLiveW.lower) <= 0.0012 + 1e-9 &&
+        closedDown.high >= Math.max(closedDown.open, closedDown.close) &&
+        closedDown.low <= Math.min(closedDown.open, closedDown.close),
+      `upper=${downW.upper.toFixed(5)} lower=${downW.lower.toFixed(5)} open=${closedDown.open} close=${closedDown.close}`,
     )
   }
-  // Event inside the final second of a 5s candle: pre-event extreme
-  // must still be the wick (previously dropped by the 5s reference).
+  // Excursion side is the dominant one on a clean 1m dip-then-push:
+  // lower wick big, upper wick a hair, and it is NOT erased.
+  const bucket1m = runningCandleBucket(now, 60)
+  const dipPush = [
+    ev({ id: 'wick-dip', direction: 'DOWN', magnitudePct: 0.15, executeAtMs: bucket1m.bucketStartMs + 20_200, marketId: 'nkb' }),
+    ev({ id: 'wick-push', direction: 'UP', magnitudePct: 0.15, executeAtMs: bucket1m.bucketStartMs + 40_200, marketId: 'nkb' }),
+  ]
+  const dipCandle = adjustedClosedCandle('NKB', 100, dipPush, bucket1m.bucketStartMs / 1000, 60)
+  const dipW = wickSides(dipCandle)
+  check(
+    'dip-then-push: lower wick dominant and kept, upper a hair',
+    dipW.lower > dipW.upper * 4 && dipW.lower > 0.0002,
+    `upper=${dipW.upper.toFixed(5)} lower=${dipW.lower.toFixed(5)}`,
+  )
+  // Event inside the final second of a 5s candle: the pre-event
+  // excursion still leaves its (capped) wick in the reference candle.
   const bucket5 = runningCandleBucket(now, 5)
   const lastMs = bucket5.closeMs - 200
   const lastEvents = [
     ev({ id: 'last-dip', direction: 'DOWN', magnitudePct: 2, executeAtMs: bucket5.bucketStartMs + 1200, marketId: 'nkb' }),
     ev({ id: 'last-push', direction: 'UP', magnitudePct: 4, executeAtMs: lastMs, marketId: 'nkb' }),
   ]
-  const preLast = adjustedPriceAtMs('NKB', 100, lastEvents, lastMs - 1)
   const five = adjustedFiveSecondCandle('NKB', 100, lastEvents, bucket5.bucketStartMs / 5000)
+  const fiveW = wickSides(five)
   check(
-    '5s last-second UP tap keeps lower wick in reference candle',
-    five.low <= preLast + 1e-9 && five.low < Math.min(five.open, five.close),
-    `low=${five.low} pre=${preLast} open=${five.open} close=${five.close}`,
+    '5s last-second UP tap keeps capped wick in reference candle',
+    Math.max(fiveW.upper, fiveW.lower) > 0 &&
+      Math.max(fiveW.upper, fiveW.lower) <= 0.0012 + 1e-9 &&
+      Math.min(fiveW.upper, fiveW.lower) <= 0.00006 + 1e-9,
+    `upper=${fiveW.upper.toFixed(5)} lower=${fiveW.lower.toFixed(5)} open=${five.open} close=${five.close}`,
   )
 }
 
@@ -1262,12 +1285,14 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
     confirmedDirectionForCandle(confirmedEvents, 'nkb', 60, T + 60_000, T + 55_000) === 'UP')
 
   // Wicks include the drift path: UP drift mid-candle, then stop —
-  // the high reaches the drifted peak.
+  // the high keeps the drifted peak as its wick, capped at the
+  // picture height (2026-12-27) instead of the full extreme.
   const wickEvents = [driftUp(T + 10_000, DRIFT_RATE_PCT_PER_10S, 1), driftStop(T + 50_000, 'UP', 2)]
   const wickCandle = adjustedClosedCandle('NKB', 100, wickEvents, T / 1000, 60)
   const driftPeak = adjustedPriceAtMs('NKB', 100, wickEvents, T + 50_000)
-  check('wick: high reaches the drift peak',
-    wickCandle.high >= driftPeak * (1 - 1e-9),
+  check('wick: high keeps drift peak wick, capped near it',
+    wickCandle.high >= driftPeak * Math.exp(-0.0012) &&
+      Math.log(wickCandle.high / Math.max(wickCandle.open, wickCandle.close)) <= 0.0012 + 1e-9,
     `high ${wickCandle.high} peak ${driftPeak}`)
   check('wick: low stays at/below open (lower wick kept)',
     wickCandle.low <= wickCandle.open)

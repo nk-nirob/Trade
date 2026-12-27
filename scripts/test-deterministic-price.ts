@@ -24,6 +24,10 @@ import {
   fiveSecondCandle,
   liveCandle,
   priceAtSecond,
+  shapeWicks,
+  DOMINANT_WICK_MAX,
+  OPPOSITE_WICK_MAX,
+  OPPOSITE_WICK_MAX_RATIO,
   type DeterministicCandle,
 } from '../src/services/deterministicPrice.ts'
 
@@ -105,15 +109,13 @@ const BASE_EURUSD = 1.085
   // Switching timeframe never changes history: the same 1m candle built
   // directly and built via the 5s path are identical (covered above), and
   // a 1m candle's range contains every 5s close inside it.
-  // Wicks are shrunk for display (WICK_SHRINK_FACTOR), so a 5s close
-  // near the raw extreme can sit outside the shrunk high/low; it must
-  // lie within the raw (unshrunk) range.
-  const bodyTop = Math.max(minute.open, minute.close)
-  const bodyBottom = Math.min(minute.open, minute.close)
-  const rawHigh = bodyTop * Math.exp(Math.log(minute.high / bodyTop) / 0.4)
-  const rawLow = bodyBottom * Math.exp(Math.log(minute.low / bodyBottom) / 0.4)
-  const inside = subs.every((s) => s.close >= rawLow && s.close <= rawHigh)
-  assert(inside, 'every 5s close inside the 1m candle lies within its raw high/low')
+  // Wicks are shaped for display (one dominant side, capped), so a
+  // 5s close near the raw extreme can sit outside the shaped
+  // high/low; open/close themselves stay exact.
+  const inside = subs.every(
+    (s) => s.close >= minute.low * 0.998 && s.close <= minute.high * 1.002,
+  )
+  assert(inside, 'every 5s close inside the 1m candle lies within its shaped range + cap')
 }
 
 // ---------------------------------------------------------------- (b) determinism
@@ -247,11 +249,11 @@ const BASE_EURUSD = 1.085
   }
 }
 
-// ---------------------------------------------------------------- small wicks
-// the owner (2026-12-26): "sob candle a ato wick dicho kn, bollam na
-// wick candle kom hobe" — wicks must be small/short on every
-// timeframe. Before: 1m wick averaged ~47% of range, median
-// wick/body ~0.89. Now series tuning + WICK_SHRINK_FACTOR.
+// ---------------------------------------------------------------- wick shaping
+// the owner (2026-12-27): the extreme stays as a wick when price
+// moves away, ONE side keeps the big wick, the other side none or
+// very small, and the big wick is capped like the picture
+// (~body height). shapeWicks unit checks first, then the series.
 {
   for (const tf of [15, 30, 60, 300, 900]) {
     const candles = closedCandles(USD_BDT, BASE_BDT, tf, T0, 3000)
@@ -269,10 +271,39 @@ const BASE_EURUSD = 1.085
     const meanShare = shares.reduce((a, b) => a + b, 0) / shares.length
     const medianRatio = [...ratios].sort((a, b) => a - b)[ratios.length >> 1]
     assert(
-      meanShare < 0.42 && medianRatio < 0.65,
-      `small wicks ${tf}s: wick/range mean ${meanShare.toFixed(3)}, median wick/body ${medianRatio.toFixed(3)}`,
+      meanShare < 0.45 && medianRatio < 0.7,
+      `shaped wicks ${tf}s: wick/range mean ${meanShare.toFixed(3)}, median wick/body ${medianRatio.toFixed(3)}`,
     )
+    // One-sided: opposite wick is a hair beside the dominant one,
+    // dominant never past its absolute cap.
+    let oneSided = true
+    for (const c of candles) {
+      const upper = Math.log(c.high / Math.max(c.open, c.close))
+      const lower = Math.log(Math.min(c.open, c.close) / c.low)
+      const dominant = Math.max(upper, lower)
+      const opposite = Math.min(upper, lower)
+      if (dominant > DOMINANT_WICK_MAX + 1e-12) oneSided = false
+      if (opposite > Math.min(dominant * OPPOSITE_WICK_MAX_RATIO, OPPOSITE_WICK_MAX) + 1e-12) {
+        oneSided = false
+      }
+    }
+    assert(oneSided, `one-sided wicks ${tf}s: opposite is a hair, dominant capped`)
   }
+  // Excursion retained but capped; opposite cut to a hair; body exact.
+  const excursion = shapeWicks({ time: 0, open: 100, high: 101, low: 99.9, close: 100.05 })
+  const upperWick = Math.log(excursion.high / 100.05)
+  const lowerWick = Math.log(100 / excursion.low)
+  assert(
+    excursion.open === 100 && excursion.close === 100.05 &&
+      upperWick > 0.0004 && upperWick <= DOMINANT_WICK_MAX &&
+      lowerWick <= OPPOSITE_WICK_MAX,
+    `shapeWicks keeps capped dominant wick, hair opposite (upper ${upperWick.toFixed(5)}, lower ${lowerWick.toFixed(5)})`,
+  )
+  const dip = shapeWicks({ time: 0, open: 100, high: 100.4, low: 99, close: 100.02 })
+  assert(
+    Math.log(100 / dip.low) > Math.log(dip.high / 100.02) * 5,
+    'shapeWicks dominant side follows the excursion (dip keeps lower wick)',
+  )
 }
 
 // ---------------------------------------------------------------- performance

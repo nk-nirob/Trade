@@ -22,7 +22,7 @@ import { CHART_TIMEFRAMES, OTC_PAIRS } from './otcPairs'
 import {
   KNOT_SECONDS,
   knotLogPrice,
-  shrinkWicks,
+  shapeWicks,
   priceAtSecond,
   type DeterministicCandle,
 } from './deterministicPrice'
@@ -1553,22 +1553,24 @@ export function settlementPriceAtExpiryMs(
 }
 
 /**
- * Shrink the base-series wick in a candle range (the owner: wicks small
- * on every candle — see deterministicPrice.WICK_SHRINK_FACTOR).
- * Applied BEFORE includeEventExtremes, so Admin gap/confirm/drift
- * extremes still fold back in full; uploaded-chart candles are
- * exempt (their wicks follow the uploaded picture exactly).
+ * Shape a candle range's wicks (the owner, 2026-12-27: one big wick
+ * on the excursion side, none/a hair on the other, big wick capped
+ * like the picture — see deterministicPrice.shapeWicks). Applied
+ * AFTER includeEventExtremes, so the extreme an Admin/Auto move
+ * reached stays as the dominant wick when price moves away, capped
+ * instead of giant; uploaded-chart candles are exempt (their wicks
+ * follow the uploaded picture exactly).
  */
-function shrinkRangeWicks(
+function shapeRangeWicks(
   symbol: string,
   open: number,
   close: number,
   range: { high: number; low: number },
 ): void {
   if (activeUploadedChart(symbol) !== null) return
-  const shrunk = shrinkWicks({ time: 0, open, high: range.high, low: range.low, close })
-  range.high = shrunk.high
-  range.low = shrunk.low
+  const shaped = shapeWicks({ time: 0, open, high: range.high, low: range.low, close })
+  range.high = shaped.high
+  range.low = shaped.low
 }
 
 /**
@@ -1675,6 +1677,7 @@ export function adjustedFiveSecondCandle(
   const close = adjustedPriceAtMs(symbol, basePrice, events, (endSec + 1) * 1000 - 1)
   const range = { high: Math.max(open, close), low: Math.min(open, close) }
   includeEventExtremes(symbol, basePrice, events, startSec * 1000, (endSec + 1) * 1000 - 1, range)
+  shapeRangeWicks(symbol, open, close, range)
   return { time: startSec, open, high: range.high, low: range.low, close }
 }
 
@@ -1731,8 +1734,8 @@ export function adjustedClosedCandle(
       low = Math.min(low, p)
     }
     const range = { high, low }
-    shrinkRangeWicks(symbol, open, close, range)
     includeEventExtremes(symbol, basePrice, events, bucketStartSec * 1000, endSec * 1000 - 1, range)
+    shapeRangeWicks(symbol, open, close, range)
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   } else {
     const a = Math.floor(bucketStartSec / KNOT_SECONDS)
@@ -1768,8 +1771,8 @@ export function adjustedClosedCandle(
       high: Math.max(Math.exp(logBase + wMax), open, close),
       low: Math.min(Math.exp(logBase + wMin), open, close),
     }
-    shrinkRangeWicks(symbol, open, close, range)
     includeEventExtremes(symbol, basePrice, events, bucketStartMs, bucketEndMs - 1, range)
+    shapeRangeWicks(symbol, open, close, range)
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
 
@@ -1817,8 +1820,8 @@ export function adjustedLiveCandle(
     high: Math.max(Math.exp(logBase + wMax), open, close),
     low: Math.min(Math.exp(logBase + wMin), open, close),
   }
-  shrinkRangeWicks(symbol, open, close, range)
   includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
+  shapeRangeWicks(symbol, open, close, range)
   return { time: bucketStartSec, open, high: range.high, low: range.low, close }
 }
 
