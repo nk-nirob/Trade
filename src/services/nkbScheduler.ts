@@ -964,7 +964,7 @@ function sweepSignals(): void {
     const events = allEventsByMarket.get(marketId) ?? []
     for (const timeframe of CHART_TIMEFRAMES) {
       const { bucketStartMs, closeMs } = runningCandleBucket(now, timeframe.seconds)
-      const totals = totalsExpiringAtClose(liveTradesCache, marketId, closeMs, now)
+      const totals = totalsExpiringAtClose(autoTrades(), marketId, closeMs, now)
       const trend = trendSignal(
         adjustedPriceAtMs(market.symbol, market.basePrice, events, bucketStartMs),
         adjustedPriceAtMs(market.symbol, market.basePrice, events, closeMs - 1),

@@ -48,7 +48,9 @@ import {
   nextAutoCloseMs,
   autoDecisionCloseMs,
   nextAutoEventIndex,
+  mergeAutoTradesPure,
   normalizeMarketSettings,
+  parseAutoContributionData,
   parseAutoEventId,
   sizeAutoEqualRampMove,
   sizeAutoRampMove,
@@ -400,9 +402,24 @@ async function loadSweepInputs(db: Firestore, nowMs: number) {
     .where('expiryMs', '>', nowMs - AUTO_POST_CLOSE_GRACE_MS - 60_000)
     .where('expiryMs', '<=', nowMs + AUTO_RAMP_WINDOW_MS + 60_000)
     .get()
-  const trades = tradesSnap.docs
+  const liveTrades = tradesSnap.docs
     .map((d) => parseLiveTradeDoc(d.id, d.data()))
     .filter((t): t is LiveTradeDoc => t !== null)
+  // Retained anonymous contributions: a short duration trade that
+  // settled inside the last-19s window is deleted from liveTrades,
+  // but its dollars still count in the candle-end combined total.
+  const contributionsSnap = await db
+    .collection('autoTradeTotals')
+    .where('expiryMs', '>', nowMs - AUTO_POST_CLOSE_GRACE_MS - 60_000)
+    .where('expiryMs', '<=', nowMs + AUTO_RAMP_WINDOW_MS + 60_000)
+    .get()
+    .catch(() => null)
+  const contributions = contributionsSnap
+    ? contributionsSnap.docs
+        .map((d) => parseAutoContributionData(d.id, d.data()))
+        .filter((t): t is LiveTradeDoc => t !== null)
+    : []
+  const trades = mergeAutoTradesPure(liveTrades, contributions)
   const eventsByMarket = new Map<string, MarketEvent[]>()
   await Promise.all(
     autoMarkets.map(async (market) => {

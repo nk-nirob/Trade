@@ -61,6 +61,7 @@ import {
   type MarketSettings,
 } from '../../services/marketControl'
 import { deleteStaleLiveTrades, subscribeAllLiveTrades } from '../../services/liveTrades'
+import { mergeAutoTrades, subscribeAutoContributions } from '../../services/autoTotals'
 import {
   MARKET_PERCENT_OPTIONS,
   cancelMarketEvent,
@@ -421,11 +422,19 @@ export default function CandleControls() {
   // Open live trades (admin-read only): the live totals above the
   // market selector and the confirm prompt's UP $ / DOWN $ totals.
   const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
+  // Retained anonymous contributions: a short duration trade that
+  // already settled inside the last-19s window is deleted from
+  // liveTrades, but its dollars still belong to the candle-end
+  // combined total (local time + duration together) — merge both,
+  // deduped by trade id, so the display never drops it.
+  const [autoContributions, setAutoContributions] = useState<LiveTradeDoc[]>([])
+  const allAutoTrades = mergeAutoTrades(liveTrades, autoContributions)
   const [cleaningStale, setCleaningStale] = useState(false)
   const [heightLimitMessage, setHeightLimitMessage] = useState<string | null>(null)
   const [staleMessage, setStaleMessage] = useState<string | null>(null)
 
   useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
+  useEffect(() => subscribeAutoContributions(setAutoContributions), [])
 
   useEffect(() => {
     return subscribeMarketSettings((nextSettings, nextMarkets) => {
@@ -535,14 +544,14 @@ export default function CandleControls() {
   // Combined mot dollar: local-time trades + duration-only trades
   // together for this close (the owner, 2026-12-27) — never separate.
   const liveTotals = totalsExpiringAtClose(
-    liveTrades,
+    allAutoTrades,
     activeMarketId,
     candleCloseMs,
     nowMs,
   )
   const staleLiveCount = liveTrades.filter((t) => t.expiryMs <= nowMs).length
   const confirmTotals = totalsExpiringAtClose(
-    liveTrades,
+    allAutoTrades,
     activeMarketId,
     candleCloseMs,
     nowMs,
@@ -899,7 +908,7 @@ export default function CandleControls() {
       // Safety-margin entries on the opposite side: arm the small
       // gap (max +0.05% beyond height) at confirm time too, so it
       // works even if the panel closes right after the press.
-      const oppositeExtreme = liveTrades
+      const oppositeExtreme = allAutoTrades
         .filter(
           (t) =>
             t.marketId === activeMarketId &&
