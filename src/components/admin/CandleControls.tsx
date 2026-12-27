@@ -1076,7 +1076,7 @@ export default function CandleControls() {
                 ? 'equal totals — one side refunded, the other loses.'
                 : `the larger side (${
                     confirmTotals.upUsd > confirmTotals.downUsd ? 'UP' : 'DOWN'
-                  }) loses in the last 19 seconds, even at $0.40 — keep an admin signed in online.`}
+                  }) loses in the last 19 seconds, even at $0.40 — the candle closes as the height-limit candle beyond the larger side's entries. Keep an admin signed in online.`}
         </p>
         {liveTotals.upCount + liveTotals.downCount === 0 && (
           <p className="mt-2.5 text-xs text-slate-500">

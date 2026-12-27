@@ -1156,25 +1156,52 @@ export function equalRefundDirectionForClose(
  * majority trades LOSS and minority trades WIN exactly, whatever
  * the capped close price did. 'none' clears it when totals stop
  * deciding that way; a manual Confirm after the marker voids it.
- *   auto-majority-{timeframeSeconds}-{candleCloseMs}-{index}-{up|down|none}
+ *   auto-majority-{timeframeSeconds}-{candleCloseMs}-{index}-{up|down|none}[-{targetHex}]
+ *
+ * Height-close PIN (the owner, 2026-12-27 evening): direction toward
+ * the minority was right, but majority DOWN trades taken from above
+ * still profited BY PRICE — the natural series had run opposite, so
+ * the 0.10% push cap was spent just getting back toward the open and
+ * the close never became the height-limit candle beyond the entries.
+ * The marker now also carries the exact close target bit-exact
+ * (farther of open +/- height limit and majority extreme + margin,
+ * clamped to the height limit from the open). The engine glides a
+ * residual pin factor in the last 19s so price(close-1ms) == target
+ * exactly: body height from the open is the height limit, majority
+ * loses by price whenever its entries sit inside that height, and
+ * the marker settlement remains the backstop when they sit beyond.
  */
 export function buildAutoMajorityEventId(
   timeframeSeconds: number,
   candleCloseMs: number,
   index: number,
   losingDirection: Direction | null,
+  targetLevel?: number | null,
 ): string {
   const side = losingDirection === null ? 'none' : losingDirection.toLowerCase()
-  return `auto-majority-${timeframeSeconds}-${candleCloseMs}-${index}-${side}`
+  const base = `auto-majority-${timeframeSeconds}-${candleCloseMs}-${index}-${side}`
+  if (
+    losingDirection === null ||
+    targetLevel === null ||
+    targetLevel === undefined ||
+    !Number.isFinite(targetLevel) ||
+    targetLevel <= 0
+  ) {
+    return base
+  }
+  return `${base}-${encodeEntryLevelHex(targetLevel)}`
 }
 
-const AUTO_MAJORITY_ID_RE = /^auto-majority-(\d+)-(\d+)-(\d+)-(up|down|none)$/
+const AUTO_MAJORITY_ID_RE =
+  /^auto-majority-(\d+)-(\d+)-(\d+)-(up|down|none)(?:-([0-9a-f]{16}))?$/
 
 export function parseAutoMajorityEventId(eventId: string): {
   timeframeSeconds: number
   candleCloseMs: number
   index: number
   losingDirection: Direction | null
+  /** Exact height-close target level, bit-exact; null on old ids. */
+  targetLevel: number | null
 } | null {
   const match = AUTO_MAJORITY_ID_RE.exec(eventId)
   if (!match) return null
@@ -1187,6 +1214,7 @@ export function parseAutoMajorityEventId(eventId: string): {
     index: Number(match[3]),
     losingDirection:
       match[4] === 'none' ? null : match[4] === 'up' ? 'UP' : 'DOWN',
+    targetLevel: match[5] ? decodeEntryLevelHex(match[5]) : null,
   }
 }
 
@@ -1197,7 +1225,10 @@ export function isAutoMajorityEvent(e: MarketEvent): boolean {
 interface LatestMajorityMarker {
   index: number
   executeAtMs: number
+  timeframeSeconds: number
+  candleCloseMs: number
   losing: Direction | null
+  targetLevel: number | null
 }
 
 function latestMajorityMarkerForClose(
@@ -1218,7 +1249,10 @@ function latestMajorityMarkerForClose(
         latest = {
           index: marker.index,
           executeAtMs: event.executeAtMs,
+          timeframeSeconds: marker.timeframeSeconds,
+          candleCloseMs: marker.candleCloseMs,
           losing: marker.losingDirection,
+          targetLevel: marker.targetLevel,
         }
       }
       continue
@@ -1239,6 +1273,109 @@ export function majorityLosingDirectionForClose(
   candleCloseMs: number,
 ): Direction | null {
   return latestMajorityMarkerForClose(events, candleCloseMs)?.losing ?? null
+}
+
+export interface MajorityClosePin {
+  losingDirection: Direction
+  targetLevel: number
+  timeframeSeconds: number
+  candleCloseMs: number
+  startMs: number
+  endMs: number
+}
+
+function majorityPinFromMarker(
+  marker: LatestMajorityMarker,
+): MajorityClosePin | null {
+  if (marker.losing === null || marker.targetLevel === null) return null
+  const windowStartMs =
+    marker.candleCloseMs - autoRampWindowMs(marker.timeframeSeconds)
+  const startMs =
+    marker.executeAtMs < marker.candleCloseMs
+      ? Math.max(windowStartMs, marker.executeAtMs)
+      : windowStartMs
+  return {
+    losingDirection: marker.losing,
+    targetLevel: marker.targetLevel,
+    timeframeSeconds: marker.timeframeSeconds,
+    candleCloseMs: marker.candleCloseMs,
+    startMs,
+    endMs: autoRampEndMs(startMs, marker.candleCloseMs),
+  }
+}
+
+/** Height-close pin in force for one close, or null. */
+export function majorityPinForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): MajorityClosePin | null {
+  const marker = latestMajorityMarkerForClose(events, candleCloseMs)
+  return marker === null ? null : majorityPinFromMarker(marker)
+}
+
+const majorityPinsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; pins: MajorityClosePin[] }
+>()
+
+/** Every close's majority height-close pin, in close order. */
+export function majorityClosePins(
+  events: readonly MarketEvent[],
+): MajorityClosePin[] {
+  const cached = majorityPinsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.pins
+  const closes = new Set<number>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const marker = parseAutoMajorityEventId(event.id)
+    if (marker !== null && marker.losingDirection !== null) {
+      closes.add(marker.candleCloseMs)
+    }
+  }
+  const pins: MajorityClosePin[] = []
+  for (const closeMs of closes) {
+    const pin = majorityPinForClose(events, closeMs)
+    if (pin !== null) pins.push(pin)
+  }
+  pins.sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+  for (let i = 1; i < pins.length; i++) {
+    if (pins[i].startMs < pins[i - 1].candleCloseMs) {
+      pins[i] = {
+        ...pins[i],
+        startMs: pins[i - 1].candleCloseMs,
+        endMs: autoRampEndMs(pins[i - 1].candleCloseMs, pins[i].candleCloseMs),
+      }
+    }
+  }
+  majorityPinsCache.set(events, { length: events.length, pins })
+  return pins
+}
+
+/**
+ * Clamp an Auto deciding target to the height limit from the candle
+ * open: the close becomes the height-limit candle (open +/- 0.10%)
+ * and crosses majority entries inside that height; entries beyond
+ * it are settled by the majority marker instead of a taller candle.
+ */
+export function autoHeightCloseTarget(
+  direction: Direction,
+  targetPrice: number,
+  candleOpenPrice: number | null | undefined,
+): number {
+  if (
+    candleOpenPrice === null ||
+    candleOpenPrice === undefined ||
+    !Number.isFinite(candleOpenPrice) ||
+    candleOpenPrice <= 0 ||
+    !Number.isFinite(targetPrice) ||
+    targetPrice <= 0
+  ) {
+    return targetPrice
+  }
+  const limit = CANDLE_HEIGHT_LIMIT_PCT / 100
+  return direction === 'UP'
+    ? Math.min(targetPrice, candleOpenPrice * (1 + limit))
+    : Math.max(targetPrice, candleOpenPrice * (1 - limit))
 }
 
 /**
@@ -1381,7 +1518,10 @@ export function equalClosePins(
 }
 
 /** Eased pin progress 0..1 at `atMs` (full from endMs onwards). */
-export function equalPinProgressAt(pin: EqualClosePin, atMs: number): number {
+export function equalPinProgressAt(
+  pin: { startMs: number; endMs: number },
+  atMs: number,
+): number {
   if (atMs <= pin.startMs) return 0
   if (atMs >= pin.endMs) return 1
   const spanMs = pin.endMs - pin.startMs
@@ -1422,7 +1562,8 @@ export function cappedInstantGroups(
       isDriftEvent(e) ||
       isConfirmRampEvent(e) ||
       isAutoRampEvent(e) ||
-      isAutoEqualEvent(e)
+      isAutoEqualEvent(e) ||
+      isAutoMajorityEvent(e)
     ) {
       continue
     }
@@ -1594,26 +1735,66 @@ export function basePriceAtMs(symbol: string, basePrice: number, atMs: number): 
 
 /**
  * Full pin factors per (events, symbol, basePrice): each pin's
- * factor is entryLevel / (price at its close-1 without this pin,
- * earlier pins included), clamped so this close's auto segments +
- * pin stay inside the 0.10% height limit. Cached because candle
+ * factor is level / (price at its close-1 without this pin,
+ * earlier pins included). Equal pins stay clamped so segments +
+ * pin stay inside the 0.10% push limit. Majority height-close
+ * pins are NOT push-clamped — the natural series may have run
+ * opposite and spent the push budget getting back to the open —
+ * instead their target is clamped to open +/- 0.10%, so the
+ * closed body is exactly the height-limit candle and crosses
+ * majority entries inside that height. Cached because candle
  * building calls adjustedPriceAtMs thousands of times per build.
  */
-const equalPinFactorsCache = new WeakMap<
+interface ClosePin {
+  kind: 'equal' | 'majority'
+  level: number
+  losingDirection: Direction | null
+  timeframeSeconds: number
+  candleCloseMs: number
+  startMs: number
+  endMs: number
+}
+
+const closePinFactorsCache = new WeakMap<
   readonly MarketEvent[],
   Map<string, { length: number; factors: number[] }>
 >()
 
-function equalPinFactors(
+function closePins(events: readonly MarketEvent[]): ClosePin[] {
+  const pins: ClosePin[] = [
+    ...equalClosePins(events).map((pin) => ({
+      kind: 'equal' as const,
+      level: pin.entryLevel,
+      losingDirection: null,
+      timeframeSeconds: pin.timeframeSeconds,
+      candleCloseMs: pin.candleCloseMs,
+      startMs: pin.startMs,
+      endMs: pin.endMs,
+    })),
+    ...majorityClosePins(events).map((pin) => ({
+      kind: 'majority' as const,
+      level: pin.targetLevel,
+      losingDirection: pin.losingDirection,
+      timeframeSeconds: pin.timeframeSeconds,
+      candleCloseMs: pin.candleCloseMs,
+      startMs: pin.startMs,
+      endMs: pin.endMs,
+    })),
+  ]
+  pins.sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+  return pins
+}
+
+function closePinFactors(
   symbol: string,
   basePrice: number,
   events: readonly MarketEvent[],
-  pins: readonly EqualClosePin[],
+  pins: readonly ClosePin[],
 ): number[] {
-  let byKey = equalPinFactorsCache.get(events)
+  let byKey = closePinFactorsCache.get(events)
   if (byKey === undefined) {
     byKey = new Map()
-    equalPinFactorsCache.set(events, byKey)
+    closePinFactorsCache.set(events, byKey)
   }
   const key = `${symbol}|${basePrice}`
   const cached = byKey.get(key)
@@ -1626,12 +1807,28 @@ function equalPinFactors(
       basePriceAtMs(symbol, basePrice, refMs) *
       computeEventMultiplier(events, refMs) *
       earlierPinFactor
-    let factor = refPrice > 0 ? pin.entryLevel / refPrice : 1
-    // Height limit wins: segments already applied for this close
-    // plus the pin must stay within +/-0.10% combined.
-    const groupFactor = autoRampGroupFactorAt(events, pin.candleCloseMs, refMs)
-    const cap = CANDLE_HEIGHT_LIMIT_PCT / 100
-    factor = Math.min((1 + cap) / groupFactor, Math.max((1 - cap) / groupFactor, factor))
+    let level = pin.level
+    if (pin.kind === 'majority') {
+      // Body-height clamp from the (minute) candle open, computed
+      // without this pin so the pin cannot move its own reference.
+      const openMs =
+        pin.candleCloseMs - Math.min(pin.timeframeSeconds, 60) * 1000
+      const openPrice =
+        basePriceAtMs(symbol, basePrice, openMs) *
+        computeEventMultiplier(events, openMs) *
+        earlierPinFactor
+      const deciding: Direction =
+        pin.losingDirection === 'DOWN' ? 'UP' : 'DOWN'
+      level = autoHeightCloseTarget(deciding, level, openPrice)
+    }
+    let factor = refPrice > 0 ? level / refPrice : 1
+    if (pin.kind === 'equal') {
+      // Height limit wins: segments already applied for this close
+      // plus the pin must stay within +/-0.10% combined.
+      const groupFactor = autoRampGroupFactorAt(events, pin.candleCloseMs, refMs)
+      const cap = CANDLE_HEIGHT_LIMIT_PCT / 100
+      factor = Math.min((1 + cap) / groupFactor, Math.max((1 - cap) / groupFactor, factor))
+    }
     if (!Number.isFinite(factor) || factor <= 0) factor = 1
     factors.push(factor)
     earlierPinFactor *= factor
@@ -1648,9 +1845,9 @@ export function adjustedPriceAtMs(
   atMs: number,
 ): number {
   let price = basePriceAtMs(symbol, basePrice, atMs) * computeEventMultiplier(events, atMs)
-  const pins = equalClosePins(events)
+  const pins = closePins(events)
   if (pins.length === 0) return price
-  const factors = equalPinFactors(symbol, basePrice, events, pins)
+  const factors = closePinFactors(symbol, basePrice, events, pins)
   for (let i = 0; i < pins.length; i++) {
     const progress = equalPinProgressAt(pins[i], atMs)
     if (progress > 0) price *= Math.pow(factors[i], progress)

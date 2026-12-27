@@ -89,6 +89,8 @@ import {
   equalPinForClose,
   equalRefundDirectionForClose,
   majorityLosingDirectionForClose,
+  majorityPinForClose,
+  autoHeightCloseTarget,
   isAutoSweepWindow,
   AUTO_POST_CLOSE_GRACE_MS,
   largestTimeframeClosingAt,
@@ -353,6 +355,8 @@ async function fireAutoRampEvents(input: {
   markerRefundEntryLevel?: number | null
   /** Majority marker: undefined = leave; null = clear; side = loses. */
   markerLosingDirection?: Direction | null | undefined
+  /** Exact height-close target pinned in the majority marker id. */
+  markerTargetLevel?: number | null
   startIndex: number
   upUsd: number
   downUsd: number
@@ -383,6 +387,7 @@ async function fireAutoRampEvents(input: {
           input.candleCloseMs,
           input.startIndex + segmentIds.length + (markerId ? 1 : 0),
           input.markerLosingDirection,
+          input.markerTargetLevel ?? null,
         )
   await runTransaction(db, async (tx) => {
     for (const id of [...segmentIds, ...(markerId ? [markerId] : []), ...(majorityMarkerId ? [majorityMarkerId] : [])]) {
@@ -538,6 +543,12 @@ function sweepAutoMode(): void {
       // Equal totals close AT the refund side's entry price level
       // (the owner, 2026-12-26 evening); majority/one-sided closes
       // beyond the losing side's entry extreme.
+      const candleOpenPrice = adjustedPriceAtMs(
+        market.symbol,
+        market.basePrice,
+        events,
+        candleCloseMs - Math.min(timeframeSeconds, 60) * 1000,
+      )
       const move =
         result.kind === 'equal' && result.refundEntryLevel !== null
           ? sizeAutoEqualRampMove({
@@ -552,13 +563,22 @@ function sweepAutoMode(): void {
               // Height-limit candle in the last 19s even for one
               // real trader: target is open +/- 0.10% (minute open;
               // shorter candles use their own bucket open).
-              candleOpenPrice: adjustedPriceAtMs(
-                market.symbol,
-                market.basePrice,
-                events,
-                candleCloseMs - Math.min(timeframeSeconds, 60) * 1000,
-              ),
+              candleOpenPrice,
             })
+      // Exact height-close pin target: farther of open +/- height
+      // limit and majority extreme + margin, clamped to the height
+      // limit from the open so the body never exceeds it. The pin
+      // (not the push-capped ramp) guarantees the close lands there
+      // even when the natural series ran opposite first.
+      const pinTargetLevel =
+        result.kind === 'equal' || move === null
+          ? null
+          : autoHeightCloseTarget(
+              result.decision.gapDirection,
+              move.targetPrice,
+              candleOpenPrice,
+            )
+      const majorityPinNow = majorityPinForClose(events, candleCloseMs)
       // Marker must carry the CURRENT refund side AND entry level
       // (pin): rewrite when the side flips, when a late trade moves
       // the refund extreme, or when an older marker has no level.
@@ -576,7 +596,12 @@ function sweepAutoMode(): void {
       // of crossing every majority entry (2026-12-27).
       const majorityMarkerNeeded =
         result.kind !== 'equal' &&
-        majorityNow !== result.decision.majorityDirection
+        (majorityNow !== result.decision.majorityDirection ||
+          pinTargetLevel === null ||
+          majorityPinNow === null ||
+          majorityPinNow.losingDirection !==
+            result.decision.majorityDirection ||
+          majorityPinNow.targetLevel !== pinTargetLevel)
       // Height limit: if this candle's auto move already applied
       // the full 0.10%, more segments cannot enlarge it (engine caps
       // per close) — do not spam corrections trying to cross
@@ -604,6 +629,7 @@ function sweepAutoMode(): void {
         markerLosingDirection: majorityMarkerNeeded
           ? result.decision.majorityDirection
           : undefined,
+        markerTargetLevel: pinTargetLevel,
         startIndex,
         upUsd: result.decision.upUsd,
         downUsd: result.decision.downUsd,

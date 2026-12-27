@@ -94,6 +94,8 @@ import {
   equalPinForClose,
   equalRefundDirectionForClose,
   majorityLosingDirectionForClose,
+  majorityPinForClose,
+  autoHeightCloseTarget,
   parseAutoMajorityEventId,
   isAutoRampWindow,
   isAutoSweepWindow,
@@ -886,6 +888,77 @@ console.log('height-limit candle: one real trader, auto + confirm, last 19s')
     prevLow = Math.min(prevLow, live.low)
   }
   check('live wick never shrinks through reversal', wickMonotonic)
+}
+
+
+console.log('auto height-close pin: majority loses by price at height limit')
+{
+  // Screenshot case: 3x DOWN vs 2x UP, DOWN entries taken from above,
+  // natural candle ran DOWN. Close must become the height-limit
+  // candle ABOVE every DOWN entry in the last 19s.
+  const bucket = runningCandleBucket(at(20, 16, 27), 60)
+  const open = adjustedPriceAtMs('NKB', 100, [], bucket.bucketStartMs)
+  const downExtreme = open * 1.0004
+  const move = sizeAutoRampMove({
+    direction: 'UP', entryExtreme: downExtreme,
+    projectedClosePrice: open * 0.999, gapPct: 0.05, candleOpenPrice: open,
+  })
+  const pinTarget = move === null ? null : autoHeightCloseTarget('UP', move.targetPrice, open)
+  check('height-close target = open + 0.10% beyond DOWN entries',
+    pinTarget !== null && approx(pinTarget, open * 1.0010, 1e-12) && pinTarget > downExtreme)
+  const marker = ev({
+    id: buildAutoMajorityEventId(60, bucket.closeMs, 0, 'DOWN', pinTarget),
+    direction: 'DOWN', magnitudePct: 0.01, source: 'auto',
+    executeAtMs: bucket.closeMs - 19_000, createdAtMs: bucket.closeMs - 19_000,
+    marketId: 'nkb',
+  })
+  check('majority marker id carries pin target bit-exact',
+    parseAutoMajorityEventId(marker.id)?.targetLevel === pinTarget &&
+      majorityPinForClose([marker], bucket.closeMs)?.targetLevel === pinTarget)
+  const close = settlementPriceAtExpiryMs('NKB', 100, [marker], bucket.closeMs)
+  check('close lands exactly at height limit above majority DOWN entries',
+    pinTarget !== null && approx(close, pinTarget, 1e-12) && close > downExtreme,
+    `open=${open} close=${close} target=${pinTarget}`)
+  check('majority marker itself never instant-pushes price',
+    computeEventMultiplier([marker], bucket.closeMs - 19_000) === 1)
+  // Reverse: UP majority entries below, close = open - 0.10% below them.
+  const upExtreme = open * 0.9996
+  const moveDown = sizeAutoRampMove({
+    direction: 'DOWN', entryExtreme: upExtreme,
+    projectedClosePrice: open * 1.001, gapPct: 0.05, candleOpenPrice: open,
+  })
+  const pinTargetDown = moveDown === null ? null : autoHeightCloseTarget('DOWN', moveDown.targetPrice, open)
+  const markerDown = ev({
+    id: buildAutoMajorityEventId(60, bucket.closeMs, 0, 'UP', pinTargetDown),
+    direction: 'UP', magnitudePct: 0.01, source: 'auto',
+    executeAtMs: bucket.closeMs - 19_000, createdAtMs: bucket.closeMs - 19_000,
+    marketId: 'nkb',
+  })
+  const closeDown = settlementPriceAtExpiryMs('NKB', 100, [markerDown], bucket.closeMs)
+  check('close lands exactly at height limit below majority UP entries',
+    pinTargetDown !== null && approx(closeDown, pinTargetDown, 1e-12) && closeDown < upExtreme)
+  // $0.40 trades decide too: 3x $0.40 DOWN vs 2x $0.40 UP.
+  const smallTrades: LiveTradeDoc[] = [
+    trade({ id: 'h1', direction: 'DOWN', amountUsd: 0.4, entryPrice: downExtreme, expiryMs: bucket.closeMs }),
+    trade({ id: 'h2', direction: 'DOWN', amountUsd: 0.4, entryPrice: open * 1.0002, expiryMs: bucket.closeMs }),
+    trade({ id: 'h3', direction: 'DOWN', amountUsd: 0.4, entryPrice: open, expiryMs: bucket.closeMs }),
+    trade({ id: 'h4', direction: 'UP', amountUsd: 0.4, entryPrice: open * 0.9998, expiryMs: bucket.closeMs }),
+    trade({ id: 'h5', direction: 'UP', amountUsd: 0.4, entryPrice: open * 0.9996, expiryMs: bucket.closeMs }),
+  ]
+  const decision = decideAutoForClose({
+    trades: smallTrades, events: [], marketId: 'nkb',
+    candleCloseMs: bucket.closeMs, nowMs: bucket.closeMs - 19_000,
+    thresholdUsd: 100, projectedClosePrice: open * 0.999,
+  })
+  check('$0.40 majority DOWN loses, minority UP wins',
+    decision !== null && decision.decision.majorityDirection === 'DOWN' &&
+      decision.decision.gapDirection === 'UP' &&
+      decision.majorityEntryExtreme === downExtreme)
+  // Entries beyond the height limit: body stays capped, marker backstop.
+  const farTarget = autoHeightCloseTarget('UP', open * 1.01, open)
+  check('entries beyond height limit: close capped, marker settles',
+    approx(farTarget, open * 1.0010, 1e-12) &&
+      majorityLosingDirectionForClose([marker], bucket.closeMs) === 'DOWN')
 }
 
 console.log('growth envelope: push smaller before last 19s, full by close')
