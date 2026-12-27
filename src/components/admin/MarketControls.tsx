@@ -539,8 +539,7 @@ export default function MarketControls({
                   can be pushed at most 0.10% tall). Confirming UP or DOWN in the last 20 seconds
                   always wins over Auto. Only LIVE (Real account) trades
                   count — Demo trades never count, so test with the Live
-                  account; Auto must be ON and Saved. Server Auto runs it
-                  with the panel offline once Cloud Functions are deployed.
+                  account; Auto must be ON and Saved. Free Auto Mode runs it with the panel offline — any online user executes it.
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">
                   <div>

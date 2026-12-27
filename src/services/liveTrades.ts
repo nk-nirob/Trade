@@ -26,6 +26,7 @@ import {
 import { getFirebase } from '../config/firebase'
 import type { LiveTradeDoc } from './marketControl'
 import { serverNowMs } from './serverClock'
+import { publishAutoContribution } from './autoTotals'
 
 export const LIVE_TRADES_COLLECTION = 'liveTrades'
 
@@ -53,17 +54,20 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
           ? { timeframeSeconds: trade.timeframeSeconds }
           : {}),
       })
+      void publishAutoContribution(trade)
       return true
     } catch {
       // Older published rules reject the timeframeSeconds field —
       // retry without it so live totals/Auto keep working until
       // the owner publishes the latest rules.
       await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), base)
+      void publishAutoContribution(trade)
       return true
     }
   } catch {
-    // Rules not published yet / offline — caller retries.
-    return false
+    // liveTrades denied (old rules) — free-Auto contribution may
+    // still land; caller retries until one path succeeds.
+    return publishAutoContribution(trade)
   }
 }
 

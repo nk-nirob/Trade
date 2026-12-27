@@ -3881,3 +3881,27 @@ export function getCachedMarkets(): OtcPair[] {
 export function findLatestMarket(symbol: string): OtcPair | undefined {
   return cachedMarkets.find((m) => m.symbol === symbol)
 }
+
+/** Pure: validate anonymous free-Auto contribution data. */
+export function parseAutoContributionData(id: string, data: Record<string, unknown>): LiveTradeDoc | null {
+  if (typeof data !== 'object' || data === null) return null
+  if (typeof data.marketId !== 'string' || !data.marketId) return null
+  if (data.direction !== 'UP' && data.direction !== 'DOWN') return null
+  if (!Number.isFinite(data.amountUsd as number) || (data.amountUsd as number) <= 0) return null
+  if (!Number.isFinite(data.expiryMs as number)) return null
+  return {
+    id, uid: '', marketId: data.marketId,
+    symbol: typeof data.symbol === 'string' ? data.symbol : data.marketId,
+    direction: data.direction, amountUsd: data.amountUsd as number,
+    entryPrice: Number.isFinite(data.entryPrice as number) ? (data.entryPrice as number) : 0,
+    expiryMs: data.expiryMs as number,
+    createdAtMs: Number.isFinite(data.createdAtMs as number) ? (data.createdAtMs as number) : 0,
+  }
+}
+/** Pure: merge liveTrades + contributions deduped by trade id. */
+export function mergeAutoTradesPure(live: readonly LiveTradeDoc[], contributions: readonly LiveTradeDoc[]): LiveTradeDoc[] {
+  const byId = new Map<string, LiveTradeDoc>()
+  for (const t of contributions) byId.set(t.id, t)
+  for (const t of live) byId.set(t.id, t)
+  return [...byId.values()]
+}

@@ -56,7 +56,7 @@
  * LIMITATION (unchanged): this runs in the browser, not on a server.
  * True server-side execution needs Cloud Functions + the Blaze plan.
  * If no client is online, scheduled events fire late on the next
- * client; Auto Mode needs an admin client online near the close.
+ * client; Free Auto Mode runs on any online client from anonymous totals (admin/server fallback).
  */
 import {
   addDoc,
@@ -119,6 +119,7 @@ import {
 import { subscribeMarketSettings } from './marketSettings'
 import { serverNowMs, subscribeServerClock } from './serverClock'
 import { subscribeAllLiveTrades } from './liveTrades'
+import { mergeAutoTrades, subscribeAutoContributions } from './autoTotals'
 import { CHART_TIMEFRAMES } from './otcPairs'
 import { publishSignals } from './signals'
 import { subscribeChartUploads } from './chartUploads'
@@ -161,6 +162,12 @@ let isAdminClient = false
 let adminCheckUid = ''
 let lastAdminCheckMs = 0
 let liveTradesCache: LiveTradeDoc[] = []
+let autoContributionsCache: LiveTradeDoc[] = []
+let autoContributionsUnsub: (() => void) | null = null
+/** Trades Auto decides from: admin liveTrades + free contributions. */
+function autoTrades(): LiveTradeDoc[] {
+  return mergeAutoTrades(liveTradesCache, autoContributionsCache)
+}
 let liveTradesUnsub: (() => void) | null = null
 let latestSettings: MarketSettings | null = null
 let latestMarkets: OtcPair[] = []
@@ -397,7 +404,7 @@ async function fireAutoRampEvents(input: {
     const base = {
       executeAtMs: now,
       source: 'auto',
-      actorUid: clientUid(),
+      actorUid: clientUid() || 'free-auto',
       status: 'executed',
       createdAtMs: now,
       executedAtMs: now,
@@ -450,7 +457,12 @@ async function fireAutoRampEvents(input: {
  * any ramp already running — see autoRampSegments).
  */
 function sweepAutoMode(): void {
-  if (!isAdminClient || latestSettings === null) return
+  // Free Auto Mode (2026-12-27): ANY online client (guest or
+  // registered) executes Auto from anonymous totals contributions,
+  // so it works with the Admin Panel offline. Deterministic
+  // event ids + create-if-absent transactions mean many clients
+  // racing write exactly one decision; admin/server are fallback.
+  if (latestSettings === null) return
   const now = serverNowMs()
   // the owner's corrected rule (2026-12-21): Auto is the default even
   // while he sits in the Admin Panel / Candle Control. Only a
@@ -495,7 +507,7 @@ function sweepAutoMode(): void {
         candleCloseMs - 1,
       )
       const result = decideAutoForClose({
-        trades: liveTradesCache,
+        trades: autoTrades(),
         events,
         marketId,
         candleCloseMs,
@@ -822,6 +834,9 @@ export function startNkbScheduler(): void {
     // on every client (Home, Trade, Admin) so candles follow the
     // uploaded series everywhere.
     chartUploadsUnsub = subscribeChartUploads(() => {})
+    autoContributionsUnsub = subscribeAutoContributions((trades) => {
+      autoContributionsCache = trades
+    })
     void refreshAdminClient()
     // A corrected clock can make events due (or un-due) instantly:
     // sweep right away instead of waiting for the next interval.
@@ -882,6 +897,11 @@ export function stopNkbScheduler(): void {
     liveTradesUnsub()
     liveTradesUnsub = null
   }
+  if (autoContributionsUnsub !== null) {
+    autoContributionsUnsub()
+    autoContributionsUnsub = null
+  }
+  autoContributionsCache = []
   liveTradesCache = []
   isAdminClient = false
   adminCheckUid = ''

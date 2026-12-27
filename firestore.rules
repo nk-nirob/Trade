@@ -857,6 +857,61 @@ service cloud.firestore {
         && (!d.keys().hasAny(['candleCloseMs']) || d.candleCloseMs is number);
     }
 
+
+    // Free Auto Mode (2026-12-27, no Blaze): any online client may
+    // create ONLY exact deterministic auto events (ramp/equal/
+    // majority ids), source 'auto', status 'executed', magnitude
+    // within the 0.10% candle-height limit, for a close inside the
+    // last-19s window or 5s grace around request.time. Manual/gap/
+    // scheduled events stay admin-only. Residual risk: a malicious
+    // client can forge such an event inside its window — bounded
+    // by the height cap and deterministic ids; Blaze server Auto
+    // removes this.
+    function validFreeAutoEventCreate(marketId, eventId) {
+      let d = request.resource.data;
+      return eventId.matches('^auto-(ramp-[0-9]+-[0-9]+-[0-9]+|(equal|majority)-[0-9]+-[0-9]+-[0-9]+-(up|down|none)(-[0-9a-f]{16})?)$')
+        && d.source == 'auto'
+        && d.status == 'executed'
+        && (d.direction == 'UP' || d.direction == 'DOWN')
+        && d.magnitudePct is number
+        && d.magnitudePct > 0
+        && d.magnitudePct <= 0.100001
+        && d.marketId == marketId
+        && d.candleCloseMs is number
+        && d.candleCloseMs >= request.time.toMillis() - 5000
+        && d.candleCloseMs <= request.time.toMillis() + 20000
+        && d.executeAtMs is number
+        && d.createdAtMs is number
+        && d.executedAtMs is number
+        && (d.actorUid == 'free-auto'
+          || (request.auth != null && d.actorUid == request.auth.uid))
+        && d.keys().hasOnly(['direction', 'magnitudePct', 'executeAtMs',
+            'source', 'actorUid', 'status', 'createdAtMs', 'executedAtMs',
+            'marketId', 'marketSymbol', 'upTotalUsd', 'downTotalUsd',
+            'thresholdUsd', 'candleCloseMs'])
+        && d.upTotalUsd is number && d.upTotalUsd >= 0 && d.upTotalUsd <= 10000000
+        && d.downTotalUsd is number && d.downTotalUsd >= 0 && d.downTotalUsd <= 10000000
+        && d.thresholdUsd is number
+        && d.marketSymbol is string && d.marketSymbol.size() <= 40;
+    }
+
+    // Anonymous free-Auto totals contribution: no uid/email/name.
+    function validAutoContribution() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['marketId', 'symbol', 'direction',
+            'amountUsd', 'entryPrice', 'expiryMs', 'createdAtMs'])
+        && d.marketId is string
+        && d.marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && d.symbol is string && d.symbol.size() > 0 && d.symbol.size() <= 40
+        && (d.direction == 'UP' || d.direction == 'DOWN')
+        && d.amountUsd is number && d.amountUsd >= 0.4 && d.amountUsd <= 25000
+        && d.entryPrice is number && d.entryPrice > 0
+        && d.expiryMs is number
+        && d.expiryMs > request.time.toMillis() - 60000
+        && d.expiryMs < request.time.toMillis() + 7 * 24 * 3600 * 1000
+        && d.createdAtMs is number;
+    }
+
     // Admin cancelling a pending event: only the status may change,
     // and only to 'cancelled'.
     function validAdminEventCancel() {
@@ -987,9 +1042,9 @@ service cloud.firestore {
     match /markets/{marketId}/events/{eventId} {
       allow read: if true
         && marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$');
-      allow create: if isAdmin()
-        && marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
-        && validMarketEventCreate(marketId);
+      allow create: if marketId.matches('^[a-z0-9][a-z0-9-]{0,63}$')
+        && ((isAdmin() && validMarketEventCreate(marketId))
+          || validFreeAutoEventCreate(marketId, eventId));
       allow delete: if isAdmin();
       allow update: if (isAdmin() && validAdminEventCancel())
         || isSchedulerClaim() || isSchedulerExecute();
@@ -1179,6 +1234,17 @@ service cloud.firestore {
       allow create, update: if isSignedIn() && isNotBanned() && validLiveTradeDoc()
         && (resource == null || resource.data.uid == request.auth.uid);
       allow delete: if isOwner(resource.data.uid) || isAdmin();
+    }
+
+    // Free Auto Mode anonymous totals (see autoTotals.ts): amounts
+    // only, no identity. Public read so a guest client can execute
+    // Auto; signed-in create exact shape; never update (idempotent
+    // by trade-id doc); anyone may delete long-expired docs.
+    match /autoTradeTotals/{tradeId} {
+      allow read: if true;
+      allow create: if isSignedIn() && isNotBanned() && validAutoContribution();
+      allow update: if false;
+      allow delete: if resource.data.expiryMs < request.time.toMillis() - 3600000;
     }
 
     // ---- Uploaded charts ------------------------------------------
