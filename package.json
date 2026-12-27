@@ -30,7 +30,8 @@
     "test:guest-cleanup": "node scripts/test-guest-cleanup.ts",
     "test:app-mode-login": "node scripts/test-app-mode-login.ts",
     "test:password-flows": "node scripts/test-password-flows.ts",
-    "test:seo": "node scripts/test-seo.ts"
+    "test:seo": "node scripts/test-seo.ts",
+    "test:promo": "node scripts/test-promo-code.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

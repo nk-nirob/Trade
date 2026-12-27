@@ -138,6 +138,13 @@ export default function DepositRequestsControls({
             <p className="mt-1 text-sm text-slate-300">
               {request.methodName} · {nativeAmount(request)} ·{' '}
               <span className="font-bold text-up">{formatUsd(request.amountUsd)}</span>
+              {request.promoBonusUsd ? (
+                <span className="font-bold text-accent">
+                  {' '}+ {formatUsd(request.promoBonusUsd)} promo bonus
+                  {request.promoBonusPercent ? ` (${request.promoBonusPercent}%)` : ''}
+                  {' '}= {formatUsd(request.amountUsd + request.promoBonusUsd)} total
+                </span>
+              ) : null}
             </p>
             <p className="mt-1 font-mono text-xs break-all text-slate-400">
               {request.currency === 'BDT'
@@ -181,7 +188,9 @@ export default function DepositRequestsControls({
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <p className="w-full text-sm font-semibold text-slate-200">
                 {confirm.decision === 'approved'
-                  ? `Accept and credit exactly ${formatUsd(request.amountUsd)} to ${request.displayName}'s Live balance?`
+                  ? request.promoBonusUsd
+                    ? `Accept and credit ${formatUsd(request.amountUsd)} deposit + ${formatUsd(request.promoBonusUsd)} promo bonus = ${formatUsd(request.amountUsd + request.promoBonusUsd)} to ${request.displayName}'s Live balance?`
+                    : `Accept and credit exactly ${formatUsd(request.amountUsd)} to ${request.displayName}'s Live balance?`
                   : `Reject this deposit request from ${request.displayName}?`}
               </p>
               <button

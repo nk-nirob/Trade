@@ -61,6 +61,8 @@ rules_version = '2';
 //                                  depositsEnabled/withdrawalsEnabled toggles;
 //                                  admin-write, signed-in read
 //  settings/notifications        — admin-managed bell notifications; admin-write, signed-in read
+//  settings/promo                — deposit promo code HASH + bonus % + minimum
+//                                  deposit (2026-12-27); signed-in read, admin-write
 //  depositRequests/{id}          — manual deposit requests; owner-create/read own,
 //                                  admin-read all + pending-only review
 //  withdrawRequests/{id}         — manual withdrawal requests; owner-create/read own,
@@ -516,6 +518,28 @@ service cloud.firestore {
     // and the USD value re-checked against the admin's rate/limits
     // in `settings/payments` so a tampered client cannot invent a
     // credit. BDT proof = sender number + TrxID; USD proof = TxHash.
+    // Promo snapshot on a deposit request (2026-12-27): either NO
+    // promo fields at all, or all four, re-checked against
+    // settings/promo — code hash must match the admin's code, % and
+    // minimum must equal the saved settings, deposit must meet the
+    // minimum, bonus must equal amountUsd x % (cent tolerance). A
+    // tampered client cannot invent or inflate a bonus.
+    function validPromoFields(d) {
+      return !d.keys().hasAny(['promoCodeHash', 'promoBonusPercent',
+            'promoMinDepositUsd', 'promoBonusUsd'])
+        || (exists(/databases/$(database)/documents/settings/promo)
+          && d.keys().hasAll(['promoCodeHash', 'promoBonusPercent',
+              'promoMinDepositUsd', 'promoBonusUsd'])
+          && get(/databases/$(database)/documents/settings/promo).data.enabled == true
+          && d.promoCodeHash == get(/databases/$(database)/documents/settings/promo).data.codeHash
+          && d.promoBonusPercent == get(/databases/$(database)/documents/settings/promo).data.bonusPercent
+          && d.promoMinDepositUsd == get(/databases/$(database)/documents/settings/promo).data.minDepositUsd
+          && d.amountUsd >= d.promoMinDepositUsd
+          && d.promoBonusUsd is number
+          && d.promoBonusUsd > 0
+          && math.abs(d.promoBonusUsd - d.amountUsd * d.promoBonusPercent / 100) <= 0.011);
+    }
+
     function validDepositCreate() {
       let d = request.resource.data;
       let s = get(/databases/$(database)/documents/settings/payments).data;
@@ -547,11 +571,14 @@ service cloud.firestore {
         && d.amountUsd <= 1000000
         && d.status == 'pending'
         && d.createdAt == request.time
+        && validPromoFields(d)
         && (
           (d.currency == 'BDT'
             && d.keys().hasOnly(['uid', 'displayName', 'email', 'methodId',
                 'methodName', 'currency', 'amountBdt', 'amountUsd',
-                'senderNumber', 'trxId', 'status', 'createdAt'])
+                'senderNumber', 'trxId', 'status', 'createdAt',
+                'promoCodeHash', 'promoBonusPercent', 'promoMinDepositUsd',
+                'promoBonusUsd'])
             && d.amountBdt is number
             && d.amountBdt > 0
             && d.amountBdt <= 1000000000
@@ -563,7 +590,9 @@ service cloud.firestore {
           || (d.currency == 'USD'
             && d.keys().hasOnly(['uid', 'displayName', 'email', 'methodId',
                 'methodName', 'currency', 'amountUsdt', 'amountUsd',
-                'txHash', 'status', 'createdAt'])
+                'txHash', 'status', 'createdAt',
+                'promoCodeHash', 'promoBonusPercent', 'promoMinDepositUsd',
+                'promoBonusUsd'])
             && d.amountUsdt is number
             && d.amountUsdt > 0
             && d.amountUsdt <= 1000000
@@ -588,7 +617,8 @@ service cloud.firestore {
           (d.status == 'approved'
             && d.diff(resource.data).changedKeys()
               .hasOnly(['status', 'reviewedAt', 'reviewedBy', 'creditedUsd'])
-            && d.creditedUsd == resource.data.amountUsd)
+            && d.creditedUsd == resource.data.amountUsd
+                + resource.data.get('promoBonusUsd', 0))
           || (d.status == 'rejected'
             && d.diff(resource.data).changedKeys()
               .hasOnly(['status', 'reviewedAt', 'reviewedBy']))
@@ -1040,6 +1070,32 @@ service cloud.firestore {
     match /settings/download {
       allow read: if true;
       allow write: if isAdmin() && validDownloadSettings();
+    }
+
+    // ---- Deposit promo code (2026-12-27) -------------------------
+    // settings/promo {enabled, codeHash, bonusPercent,
+    // minDepositUsd}: only the code's SHA-256 hash is stored, never
+    // the code. Signed-in read (bonus preview), admin-only write.
+    function validPromoSettings() {
+      let d = request.resource.data;
+      return d.enabled is bool
+        && d.codeHash is string
+        && (d.codeHash == '' || d.codeHash.matches('^[a-f0-9]{64}$'))
+        && d.bonusPercent is number
+        && d.bonusPercent > 0
+        && d.bonusPercent <= 500
+        && d.minDepositUsd is number
+        && d.minDepositUsd >= 0
+        && d.minDepositUsd <= 1000000
+        && (!d.enabled || d.codeHash.matches('^[a-f0-9]{64}$'))
+        && d.updatedAt == request.time
+        && d.updatedBy == request.auth.uid
+        && d.keys().hasOnly(['enabled', 'codeHash', 'bonusPercent',
+            'minDepositUsd', 'updatedAt', 'updatedBy']);
+    }
+    match /settings/promo {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() && validPromoSettings();
     }
 
     function validSupportCreate() {

@@ -152,6 +152,7 @@ interface DepositLike {
   createdAtMs: number | null
   trxId?: string
   txHash?: string
+  promoBonusUsd?: number
 }
 
 interface WithdrawLike {
@@ -181,7 +182,9 @@ export function mergeTransactions(
       amountUsd: d.amountUsd,
       status: d.status,
       createdAtMs: d.createdAtMs,
-      detail: d.trxId ?? d.txHash ?? '',
+      detail:
+        (d.trxId ?? d.txHash ?? '') +
+        (d.promoBonusUsd ? ` · Promo bonus +$${d.promoBonusUsd.toFixed(2)}` : ''),
     })),
     ...withdrawals.map((w) => ({
       key: `withdraw-${w.id}`,

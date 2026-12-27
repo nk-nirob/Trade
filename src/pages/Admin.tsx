@@ -49,6 +49,7 @@ import {
   Search,
   ShieldAlert,
   Store,
+  TicketPercent,
   Upload,
   Wallet,
   X,
@@ -101,6 +102,7 @@ import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
 import RepeatedTradeAlerts from '../components/admin/RepeatedTradeAlerts'
 import GuestCleanupCard from '../components/admin/GuestCleanupCard'
 import DownloadSettingsControls from '../components/admin/DownloadSettingsControls'
+import PromoCodeControls from '../components/admin/PromoCodeControls'
 import { subscribeAllLiveTrades } from '../services/liveTrades'
 import { detectRepeatedCandleAlerts } from '../services/repeatedCandleAlerts'
 import {
@@ -155,6 +157,7 @@ type AdminSectionId =
   | 'deposits'
   | 'withdrawals'
   | 'payments'
+  | 'promo'
   | 'notifications'
   | 'support'
   | 'indicators'
@@ -188,6 +191,7 @@ const ADMIN_NAV: {
       { id: 'deposits', label: 'Deposit Request', icon: Wallet },
       { id: 'withdrawals', label: 'Withdraw Request', icon: Wallet },
       { id: 'payments', label: 'Payment Settings', icon: CreditCard },
+      { id: 'promo', label: 'Promo Code', icon: TicketPercent },
     ],
   },
   {
@@ -1362,6 +1366,13 @@ export default function Admin({
                 <div className="mt-4"><ChartUploadControls showAdd /></div>
               </section>
 
+            </>
+          )}
+
+          {activeSection === 'promo' && (
+            <>
+              {sectionHeading('Promo Code', 'Set the deposit promo code, bonus percent and minimum deposit. A user entering the code and depositing at least the minimum gets that percent as bonus with the deposit.')}
+              <div className="mt-6"><PromoCodeControls adminUid={user.uid} /></div>
             </>
           )}
 

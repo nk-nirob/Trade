@@ -39,6 +39,12 @@ import {
   type DepositRequest,
   type PaymentSettings,
 } from '../services/deposits'
+import {
+  evaluatePromo,
+  hashPromoCode,
+  subscribePromoSettings,
+  type PromoSettings,
+} from '../services/promoCode'
 
 function methodIcon(method: DepositMethodSettings) {
   return method.currency === 'USD' ? Coins : Smartphone
@@ -117,6 +123,9 @@ export default function DepositModal({
   const [copied, setCopied] = useState(false)
   const [history, setHistory] = useState<DepositRequest[]>([])
   const [historyUnavailable, setHistoryUnavailable] = useState(false)
+  const [promoCode, setPromoCode] = useState('')
+  const [promoSettings, setPromoSettings] = useState<PromoSettings | null>(null)
+  const [promoCodeHash, setPromoCodeHash] = useState('')
 
   useEffect(() => {
     if (!canDeposit) return
@@ -135,6 +144,22 @@ export default function DepositModal({
     })
   }, [canDeposit, uid])
 
+  useEffect(() => {
+    if (!canDeposit) return
+    return subscribePromoSettings(setPromoSettings)
+  }, [canDeposit])
+
+  // Hash the typed code for the bonus preview (code never stored).
+  useEffect(() => {
+    let cancelled = false
+    void hashPromoCode(promoCode).then((hash) => {
+      if (!cancelled) setPromoCodeHash(hash)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [promoCode])
+
   const methods = useMemo(() => availableDepositMethods(settings), [settings])
   const selectedMethod =
     methods.find((method) => method.id === selectedMethodId) ?? methods[0] ?? null
@@ -143,6 +168,14 @@ export default function DepositModal({
   const amountUsd = selectedMethod
     ? computeDepositAmountUsd(selectedMethod, amountNumber, settings)
     : 0
+  const promo = promoSettings
+    ? evaluatePromo({
+        enteredCodeHash: promoCodeHash,
+        hasCode: promoCode.trim().length > 0,
+        amountUsd,
+        settings: promoSettings,
+      })
+    : null
 
   async function handleCopy(account: string): Promise<void> {
     try {
@@ -171,6 +204,7 @@ export default function DepositModal({
         { uid, displayName, email },
         {
           methodId: selectedMethod.id,
+          promoCode,
           amount: amountNumber,
           senderNumber,
           trxId,
@@ -178,12 +212,17 @@ export default function DepositModal({
         },
       )
       setSuccess(
-        `Deposit request submitted. ${formatUsd(created.amountUsd)} will be added to your Live balance after admin approval.`,
+        created.promoStatus === 'applied'
+          ? `Deposit request submitted. ${formatUsd(created.amountUsd)} deposit + ${formatUsd(created.promoBonusUsd)} promo bonus = ${formatUsd(created.totalUsd)} will be added to your Live balance after admin approval.`
+          : created.promoStatus === 'invalid' || created.promoStatus === 'below-min'
+            ? `Deposit request submitted without promo bonus. ${formatUsd(created.amountUsd)} will be added to your Live balance after admin approval.`
+            : `Deposit request submitted. ${formatUsd(created.amountUsd)} will be added to your Live balance after admin approval.`,
       )
       setAmount('')
       setSenderNumber('')
       setTrxId('')
       setTxHash('')
+      setPromoCode('')
     } catch (err) {
       setError(
         err instanceof Error
@@ -405,8 +444,13 @@ export default function DepositModal({
                     {amountNumber > 0 && (
                       <p className="mt-2 text-sm text-slate-400">
                         You will receive{' '}
-                        <span className="font-bold text-up">{formatUsd(amountUsd)}</span>{' '}
-                        in your Live balance after approval.
+                        <span className="font-bold text-up">
+                          {formatUsd(promo?.status === 'applied' ? promo.totalUsd : amountUsd)}
+                        </span>{' '}
+                        in your Live balance after approval
+                        {promo?.status === 'applied' &&
+                          ` (${formatUsd(amountUsd)} deposit + ${formatUsd(promo.bonusUsd)} promo bonus)`}
+                        .
                       </p>
                     )}
                   </div>
@@ -463,6 +507,42 @@ export default function DepositModal({
                     </div>
                   )}
 
+                  <div className="mt-4">
+                    <label htmlFor="deposit-promo" className={labelClassName}>
+                      Promo code (optional)
+                    </label>
+                    <input
+                      id="deposit-promo"
+                      type="text"
+                      autoComplete="off"
+                      placeholder="Enter promo code for a deposit bonus"
+                      value={promoCode}
+                      onChange={(e) => setPromoCode(e.target.value)}
+                      disabled={submitting}
+                      className={inputClassName}
+                    />
+                    {promo?.status === 'applied' && (
+                      <p className="mt-2 text-sm font-semibold text-up">
+                        Promo applied: +{formatUsd(promo.bonusUsd)} bonus (
+                        {promoSettings?.bonusPercent}% of your deposit) after
+                        approval.
+                      </p>
+                    )}
+                    {promo?.status === 'invalid' && (
+                      <p className="mt-2 text-sm font-semibold text-amber-300">
+                        This promo code is not valid. You can still submit —
+                        the deposit will go through without bonus.
+                      </p>
+                    )}
+                    {promo?.status === 'below-min' && (
+                      <p className="mt-2 text-sm font-semibold text-amber-300">
+                        Promo needs a minimum deposit of{' '}
+                        {formatUsd(promoSettings?.minDepositUsd ?? 0)}. Deposit
+                        more to get the bonus, or submit now without bonus.
+                      </p>
+                    )}
+                  </div>
+
                   {error && (
                     <p className="mt-4 rounded-xl border border-down/40 bg-down/10 px-4 py-3 text-sm font-semibold text-down">
                       {error}
@@ -507,6 +587,9 @@ export default function DepositModal({
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-bold text-white">
                           {request.methodName} · {formatUsd(request.amountUsd)}
+                          {request.promoBonusUsd
+                            ? ` + ${formatUsd(request.promoBonusUsd)} promo bonus`
+                            : ''}
                         </p>
                         <p className="mt-0.5 text-xs text-slate-400">
                           {request.currency === 'BDT' && request.amountBdt !== undefined

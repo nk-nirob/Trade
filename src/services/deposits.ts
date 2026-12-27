@@ -44,6 +44,8 @@ import { requireAdmin } from './admin'
 import { timestampToMs } from './presence'
 import { balanceAfterDepositAccept } from './withdrawalRules'
 import { isValidPublicUid } from './affiliateRules'
+import { fetchPromoSettings, hashPromoCode } from './promoCode'
+import { evaluatePromo, type PromoEvaluationStatus } from './promoCodeRules'
 
 export type DepositCurrency = 'BDT' | 'USD'
 export type DepositStatus = 'pending' | 'approved' | 'rejected'
@@ -143,10 +145,17 @@ export interface DepositRequest {
   reviewedAtMs?: number | null
   reviewedBy?: string
   creditedUsd?: number
+  /** Promo snapshot (2026-12-27): present only when a valid promo
+   *  code + minimum deposit applied. Bonus credits with deposit. */
+  promoBonusPercent?: number
+  promoMinDepositUsd?: number
+  promoBonusUsd?: number
 }
 
 export interface CreateDepositInput {
   methodId: string
+  /** Optional promo code typed by the user (never stored as-is). */
+  promoCode?: string
   /** BDT for BDT methods, USD/USDT for USD methods. */
   amount: number
   senderNumber?: string
@@ -470,6 +479,19 @@ function toDepositRequest(id: string, data: unknown): DepositRequest | null {
       typeof d.creditedUsd === 'number' && Number.isFinite(d.creditedUsd)
         ? d.creditedUsd
         : undefined,
+    promoBonusPercent:
+      typeof d.promoBonusPercent === 'number' && Number.isFinite(d.promoBonusPercent)
+        ? d.promoBonusPercent
+        : undefined,
+    promoMinDepositUsd:
+      typeof d.promoMinDepositUsd === 'number' &&
+      Number.isFinite(d.promoMinDepositUsd)
+        ? d.promoMinDepositUsd
+        : undefined,
+    promoBonusUsd:
+      typeof d.promoBonusUsd === 'number' && Number.isFinite(d.promoBonusUsd)
+        ? d.promoBonusUsd
+        : undefined,
   }
 }
 
@@ -483,7 +505,13 @@ function toDepositRequest(id: string, data: unknown): DepositRequest | null {
 export async function createDepositRequest(
   user: { uid: string; displayName: string; email: string },
   input: CreateDepositInput,
-): Promise<{ id: string; amountUsd: number }> {
+): Promise<{
+  id: string
+  amountUsd: number
+  promoStatus: PromoEvaluationStatus
+  promoBonusUsd: number
+  totalUsd: number
+}> {
   if (!user.uid) throw new Error('Sign in to make a deposit.')
   const { db: profileDb } = getFirebase()
   const profileSnap = await getDoc(doc(profileDb, 'users', user.uid))
@@ -496,6 +524,42 @@ export async function createDepositRequest(
   }
   const validated = validateDepositInput(settings, input)
   const { method } = validated
+  // Promo code (2026-12-27): re-read settings + hash the entered
+  // code here; rules re-check hash/%/minimum/bonus server-side.
+  // Invalid code or below-minimum deposit proceeds WITHOUT bonus
+  // (the form warns before submit); only an applied promo adds
+  // fields to the request.
+  const enteredCode = (input.promoCode ?? '').trim()
+  let promoStatus: PromoEvaluationStatus = 'none'
+  let promoBonusUsd = 0
+  let promoFields: Record<string, number | string> = {}
+  if (enteredCode) {
+    let promoSettings
+    try {
+      promoSettings = await fetchPromoSettings()
+    } catch {
+      throw new Error(
+        'Promo code is not available right now. Remove the promo code to deposit without bonus, or try again later.',
+      )
+    }
+    const enteredCodeHash = await hashPromoCode(enteredCode)
+    const evaluation = evaluatePromo({
+      enteredCodeHash,
+      hasCode: true,
+      amountUsd: validated.amountUsd,
+      settings: promoSettings,
+    })
+    promoStatus = evaluation.status
+    if (evaluation.status === 'applied') {
+      promoBonusUsd = evaluation.bonusUsd
+      promoFields = {
+        promoCodeHash: enteredCodeHash,
+        promoBonusPercent: promoSettings.bonusPercent,
+        promoMinDepositUsd: promoSettings.minDepositUsd,
+        promoBonusUsd: evaluation.bonusUsd,
+      }
+    }
+  }
   const { db } = getFirebase()
   const base = {
     uid: user.uid,
@@ -505,6 +569,7 @@ export async function createDepositRequest(
     methodName: method.name,
     currency: method.currency,
     amountUsd: validated.amountUsd,
+    ...promoFields,
     status: 'pending' as const,
     createdAt: serverTimestamp(),
   }
@@ -518,7 +583,13 @@ export async function createDepositRequest(
           trxId: validated.trxId,
         }
   const ref = await addDoc(collection(db, 'depositRequests'), payload)
-  return { id: ref.id, amountUsd: validated.amountUsd }
+  return {
+    id: ref.id,
+    amountUsd: validated.amountUsd,
+    promoStatus,
+    promoBonusUsd,
+    totalUsd: roundCents(validated.amountUsd + promoBonusUsd),
+  }
 }
 
 /**
@@ -616,8 +687,9 @@ export async function reviewDepositRequest(
     if (!targetSnap.exists()) throw new Error('User profile not found.')
     const stored = targetSnap.data().realBalanceUsd
     oldBalance = typeof stored === 'number' && Number.isFinite(stored) ? stored : 0
-    creditedUsd = roundCents(request.amountUsd)
-    // Exactly the requested dollars — never more, never less.
+    // Deposit + promo bonus (bonus snapshot pinned by rules at
+    // creation; 0 when no promo applied).
+    creditedUsd = roundCents(request.amountUsd + (request.promoBonusUsd ?? 0))
     newBalance = balanceAfterDepositAccept(oldBalance, creditedUsd)
     if (newBalance > MAX_DEPOSIT_USD) {
       throw new Error('Crediting this deposit would exceed the maximum real balance.')
@@ -627,7 +699,8 @@ export async function reviewDepositRequest(
       typeof storedTotal === 'number' && Number.isFinite(storedTotal) && storedTotal >= 0
         ? storedTotal
         : 0
-    newTotalDepositsUsd = roundCents(oldTotal + creditedUsd)
+    // Affiliate tiers count real deposits only, not promo bonus.
+    newTotalDepositsUsd = roundCents(oldTotal + request.amountUsd)
     if (isValidPublicUid(targetSnap.data().referredByCode)) {
       const referralSnap = await getDoc(doc(db, 'referrals', request.uid))
       if (referralSnap.exists()) {
@@ -636,7 +709,7 @@ export async function reviewDepositRequest(
           totalDepositsUsd: roundCents(
             (typeof referralTotal === 'number' && Number.isFinite(referralTotal)
               ? referralTotal
-              : 0) + creditedUsd,
+              : 0) + request.amountUsd,
           ),
         }
       }
@@ -675,10 +748,18 @@ export async function reviewDepositRequest(
       methodName: request.methodName,
       currency: request.currency,
       amountUsd: request.amountUsd,
-      ...(decision === 'approved' ? { oldBalance, newBalance } : {}),
+      ...(request.promoBonusUsd
+        ? {
+            promoBonusUsd: request.promoBonusUsd,
+            promoBonusPercent: request.promoBonusPercent,
+          }
+        : {}),
+      ...(decision === 'approved' ? { oldBalance, newBalance, creditedUsd } : {}),
       reason:
         decision === 'approved'
-          ? `Deposit approved (${request.methodName})`
+          ? request.promoBonusUsd
+            ? `Deposit approved (${request.methodName}) + promo bonus`
+            : `Deposit approved (${request.methodName})`
           : `Deposit rejected (${request.methodName})`,
       createdAt: serverTimestamp(),
     })
