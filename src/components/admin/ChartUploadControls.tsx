@@ -23,8 +23,7 @@
  * shape and colours match the picture; absolute prices are
  * anchored around the market's base price because a picture has
  * no readable axis scale. Candle Control and Auto Mode still
- * apply on top. The dollar threshold below is the same
- * per-market Auto Mode threshold.
+ * apply on top. Auto Mode below is the same per-market setting.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ImageUp, Save, Trash2, Upload } from 'lucide-react'
@@ -329,10 +328,10 @@ export default function ChartUploadControls({
         },
       })
       setSuccess(
-        `Auto threshold saved for ${selectedMarket.symbol}: above $${value} on the larger UP/DOWN side, that side loses and the smaller side profits${autoEnabled ? '' : ' (Auto Mode is currently OFF for this market)'}.`,
+        `Auto Mode saved for ${selectedMarket.symbol}: at any amount, the larger UP/DOWN side loses and the smaller side profits${autoEnabled ? '' : ' (Auto Mode is currently OFF for this market)'}.`,
       )
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Saving the threshold failed.')
+      setError(err instanceof Error ? err.message : 'Saving Auto Mode failed.')
     } finally {
       setBusy(false)
     }
@@ -509,17 +508,16 @@ export default function ChartUploadControls({
           </ul>
         )}
 
-        {/* Majority-loses dollar threshold for the selected market. */}
+        {/* Majority-loses Auto Mode for the selected market. */}
         <div className="mt-6 rounded-2xl border border-accent/40 bg-ink-900 p-4">
           <p className="text-sm font-bold text-white">
-            Majority loses — dollar threshold
+            Majority loses — Auto Mode
             {selectedMarket ? ` (${selectedMarket.symbol})` : ''}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            When the larger UP/DOWN live-dollar side expiring at a candle close exceeds this
-            amount, that side loses and the smaller side profits (Auto Mode). The free user
-            signal shows that smaller, profit side. This is the same per-market threshold as
-            the Auto Mode section.
+            At any amount — even $2 against $1 — the larger UP/DOWN live-dollar side
+            expiring at a candle close loses and the smaller side profits (Auto Mode).
+            The free user signal shows that smaller, profit side.
           </p>
           <div className="mt-3 grid gap-3 sm:grid-cols-3">
             <div>
@@ -575,7 +573,7 @@ export default function ChartUploadControls({
             className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-bold text-ink-950 transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             <Save className="h-4 w-4" />
-            {busy ? 'Saving…' : 'Save threshold'}
+            {busy ? 'Saving…' : 'Save Auto Mode'}
           </button>
         </div>
 

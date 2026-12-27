@@ -14,8 +14,8 @@
  *       the 5m candle aggregates five uploaded 1m rows, admin events
  *       still multiply on top, disabling restores the built-in series;
  *   (d) signal direction: minority/profit side when the larger side
- *       exceeds the threshold, wait on exact equality above it,
- *       labelled trend fallback otherwise (Auto off / below threshold).
+ *       at any amount, wait on exact equality, labelled trend
+ *       fallback otherwise (Auto off / no live trades).
  */
 import {
   MAX_UPLOADED_ROWS,
@@ -238,7 +238,7 @@ const equal = decideSignal({
   autoEnabled: true,
   trend,
 })
-check('equal totals above threshold -> wait', equal.direction === null && equal.source === 'wait')
+check('equal totals -> wait', equal.direction === null && equal.source === 'wait')
 
 const below = decideSignal({
   totals: { upUsd: 100, downUsd: 10 },
@@ -247,8 +247,8 @@ const below = decideSignal({
   trend,
 })
 check(
-  'larger side at threshold -> labelled trend fallback',
-  below.source === 'trend' && below.direction === 'UP',
+  'small majority ($100 vs $10) -> auto signal DOWN (no threshold gate)',
+  below.source === 'auto' && below.direction === 'DOWN',
 )
 const oneSided = decideSignal({
   totals: { upUsd: 5, downUsd: 0 },
@@ -257,7 +257,7 @@ const oneSided = decideSignal({
   trend,
 })
 check(
-  'only UP ($0 DOWN) below threshold -> auto signal DOWN (one-sided rule)',
+  'only UP ($0 DOWN) small amount -> auto signal DOWN (one-sided rule)',
   oneSided.direction === 'DOWN' && oneSided.source === 'auto',
 )
 const autoOff = decideSignal({

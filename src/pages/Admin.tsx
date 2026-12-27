@@ -1247,7 +1247,7 @@ export default function Admin({
 
           {activeSection === 'chart-upload' && (
             <>
-              {sectionHeading('Chart Upload', 'Upload a chart picture from the side panel — the market candles will follow that picture. Plus the dollar threshold above which the larger UP/DOWN side loses.')}
+              {sectionHeading('Chart Upload', 'Upload a chart picture from the side panel — the market candles will follow that picture. Plus Auto Mode: at any amount, the larger UP/DOWN side loses.')}
               <div className="mt-6"><ChartUploadControls /></div>
             </>
           )}

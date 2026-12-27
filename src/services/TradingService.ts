@@ -6,6 +6,7 @@
  * trusted backend functions before any real value is involved.
  */
 import type { AccountMode, BinaryOutcome, Direction, Position, TradeRecord } from '../types'
+import type { AutoSettlementDirective } from './marketControl'
 
 /** Demo trading limits (USD, play money). */
 export const MIN_TRADE_USD = 0.4
@@ -61,13 +62,13 @@ export interface TradingService {
   /** Open a fixed-time UP / DOWN trade that settles at `expiresAt`. */
   openBinaryPosition(req: BinaryPositionRequest): Promise<Position>
   /** Settle an expired binary trade against the live simulated price.
-      `refundDirection` is the equal-totals marker side, when present:
-      that side is refunded (candle closed at its entry price level)
-      and the other side loses. */
+      `directive` is the Auto settlement marker, when present: equal
+      totals refund one side and lose the other; majority totals
+      lose the majority side and win the minority side exactly. */
   settleBinaryPosition(
     positionId: string,
     exitPriceUsd: number,
-    refundDirection?: Direction | null,
+    directive?: AutoSettlementDirective | Direction | null,
   ): Promise<BinarySettlement>
 }
 

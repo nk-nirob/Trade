@@ -103,7 +103,7 @@ export interface MarketOverride {
 /** Per-market Auto Mode setting (keyed by market id). */
 export interface AutoModeSetting {
   enabled: boolean
-  /** Fire only when the larger side's live total EXCEEDS this ($). */
+  /** Legacy stored value; no longer gates Auto (any amount decides). */
   thresholdUsd: number
   /** Size of the deciding gap move, percent (default 0.2). */
   gapPct: number
@@ -1072,6 +1072,10 @@ export function nextAutoEventIndex(
     if (equal !== null && equal.candleCloseMs === candleCloseMs) {
       max = Math.max(max, equal.index)
     }
+    const majority = parseAutoMajorityEventId(event.id)
+    if (majority !== null && majority.candleCloseMs === candleCloseMs) {
+      max = Math.max(max, majority.index)
+    }
   }
   return max + 1
 }
@@ -1127,7 +1131,7 @@ function latestEqualMarkerForClose(
       if (manualAt === null || event.executeAtMs > manualAt) manualAt = event.executeAtMs
     }
   }
-  if (latest === null || latest.refund === null) return null
+  if (latest === null) return null
   if (manualAt !== null && manualAt > latest.executeAtMs) return null
   return latest
 }
@@ -1137,6 +1141,141 @@ export function equalRefundDirectionForClose(
   candleCloseMs: number,
 ): Direction | null {
   return latestEqualMarkerForClose(events, candleCloseMs)?.refund ?? null
+}
+
+/* ------------------------------------------------------------------ */
+/* Majority settlement marker (2026-12-27)                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Majority/one-sided settlement guarantee, mirroring the equal
+ * marker: the last-19s ramp moves the candle toward the minority
+ * side and aims beyond the majority entries, but the 0.12% height
+ * cap can stop it short when entries sit farther than the cap
+ * allows — then price alone could still profit the majority. The
+ * marker event (source 'auto', existing fields only) names the
+ * LOSING (majority) side for that close; every client settles
+ * majority trades LOSS and minority trades WIN exactly, whatever
+ * the capped close price did. 'none' clears it when totals stop
+ * deciding that way; a manual Confirm after the marker voids it.
+ *   auto-majority-{timeframeSeconds}-{candleCloseMs}-{index}-{up|down|none}
+ */
+export function buildAutoMajorityEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  index: number,
+  losingDirection: Direction | null,
+): string {
+  const side = losingDirection === null ? 'none' : losingDirection.toLowerCase()
+  return `auto-majority-${timeframeSeconds}-${candleCloseMs}-${index}-${side}`
+}
+
+const AUTO_MAJORITY_ID_RE = /^auto-majority-(\d+)-(\d+)-(\d+)-(up|down|none)$/
+
+export function parseAutoMajorityEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  index: number
+  losingDirection: Direction | null
+} | null {
+  const match = AUTO_MAJORITY_ID_RE.exec(eventId)
+  if (!match) return null
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  if (timeframeSeconds <= 0 || candleCloseMs <= 0) return null
+  return {
+    timeframeSeconds,
+    candleCloseMs,
+    index: Number(match[3]),
+    losingDirection:
+      match[4] === 'none' ? null : match[4] === 'up' ? 'UP' : 'DOWN',
+  }
+}
+
+export function isAutoMajorityEvent(e: MarketEvent): boolean {
+  return parseAutoMajorityEventId(e.id) !== null
+}
+
+interface LatestMajorityMarker {
+  index: number
+  executeAtMs: number
+  losing: Direction | null
+}
+
+function latestMajorityMarkerForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): LatestMajorityMarker | null {
+  let latest: LatestMajorityMarker | null = null
+  let manualAt: number | null = null
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const marker = parseAutoMajorityEventId(event.id)
+    if (marker !== null && Math.abs(marker.candleCloseMs - candleCloseMs) <= 999) {
+      if (
+        latest === null ||
+        marker.index > latest.index ||
+        (marker.index === latest.index && event.executeAtMs > latest.executeAtMs)
+      ) {
+        latest = {
+          index: marker.index,
+          executeAtMs: event.executeAtMs,
+          losing: marker.losingDirection,
+        }
+      }
+      continue
+    }
+    const directive = parseCandleDirectiveEventId(event.id)
+    if (directive !== null && Math.abs(directive.candleCloseMs - candleCloseMs) <= 999) {
+      if (manualAt === null || event.executeAtMs > manualAt) manualAt = event.executeAtMs
+    }
+  }
+  if (latest === null) return null
+  if (manualAt !== null && manualAt > latest.executeAtMs) return null
+  return latest
+}
+
+/** Majority (losing) side marked for one close, or null. */
+export function majorityLosingDirectionForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): Direction | null {
+  return latestMajorityMarkerForClose(events, candleCloseMs)?.losing ?? null
+}
+
+/**
+ * The Auto settlement directive in force for one close — equal
+ * refund or majority-loses, whichever marker is latest (index,
+ * then write instant). Null = ordinary price settlement.
+ */
+export type AutoSettlementDirective =
+  | { kind: 'equal'; refundDirection: Direction }
+  | { kind: 'majority'; losingDirection: Direction }
+
+export function autoSettlementDirectiveForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): AutoSettlementDirective | null {
+  const equal = latestEqualMarkerForClose(events, candleCloseMs)
+  const majority = latestMajorityMarkerForClose(events, candleCloseMs)
+  if (equal !== null && majority !== null) {
+    const equalWins =
+      equal.index > majority.index ||
+      (equal.index === majority.index && equal.executeAtMs >= majority.executeAtMs)
+    if (equalWins) {
+      return equal.refund === null
+        ? null
+        : { kind: 'equal', refundDirection: equal.refund }
+    }
+    return majority.losing === null
+      ? null
+      : { kind: 'majority', losingDirection: majority.losing }
+  }
+  if (equal?.refund != null) return { kind: 'equal', refundDirection: equal.refund }
+  if (majority?.losing != null) {
+    return { kind: 'majority', losingDirection: majority.losing }
+  }
+  return null
 }
 
 /**
@@ -2048,29 +2187,25 @@ export interface AutoModeDecision {
 }
 
 /**
- * the owner's Auto Mode rule: when the LARGER side's live total exceeds
- * the admin's threshold, the side with MORE dollars loses and the
- * side with FEWER dollars wins — so the gap goes AGAINST the
- * majority (UP majority -> move DOWN, DOWN majority -> move UP).
- * Equal sides are NOT decided here — they are the refund/loss case
- * in decideAutoForClose. A larger side at/below the threshold
- * decides nothing: the candle closes naturally.
- *
- * One-sided book (the owner, 2026-12-26): trades on only ONE side and
- * exactly $0 on the other — the candle goes toward the $0 side and
- * every traded-side trade loses, REGARDLESS of the threshold (like
- * the equal-$ case). Auto toggle OFF still means no decision; that
- * gate lives in the scheduler / confirmFallback, not here.
+ * the owner's Auto Mode rule (corrected 2026-12-27): ANY unequal live
+ * totals decide — the side with MORE total dollars loses and the
+ * side with FEWER total dollars wins, in the last 19 seconds, even
+ * $2 UP vs $1 DOWN or a single real trader. The old dollar
+ * threshold (default $100) silently left small books to close
+ * naturally, so the majority profited — that gate is removed; the
+ * stored thresholdUsd is kept only for settings compatibility and
+ * no longer gates the decision. Equal sides are NOT decided here —
+ * they are the refund/loss case in decideAutoForClose. Auto toggle
+ * OFF still means no decision; that gate lives in the scheduler /
+ * confirmFallback, not here.
  */
 export function decideAutoMode(
   totals: Pick<DirectionTotals, 'upUsd' | 'downUsd'>,
-  thresholdUsd: number,
+  // Kept for call-site/settings compatibility; no longer a gate.
+  _thresholdUsd?: number,
 ): AutoModeDecision | null {
   const { upUsd, downUsd } = totals
   if (upUsd === downUsd) return null
-  const oneSided = upUsd === 0 || downUsd === 0
-  const larger = Math.max(upUsd, downUsd)
-  if (!oneSided && larger <= thresholdUsd) return null
   const majorityDirection: Direction = upUsd > downUsd ? 'UP' : 'DOWN'
   return {
     gapDirection: majorityDirection === 'UP' ? 'DOWN' : 'UP',
@@ -2092,11 +2227,11 @@ export function decideAutoMode(
  * aggregate signal entries (settings/signals — direction/strength
  * only, never the dollar totals) and users read those. When Auto
  * Mode cannot decide (off, no live trades, larger side at/below the
- * threshold (one-sided $0 books always decide), or no admin client
+ * (any unequal live totals decide), or no admin client
  * online), the signal falls back to
  * the candle's trend direction and is LABELLED a trend signal —
  * never dressed up as an auto signal. Exactly equal totals above
- * the threshold are the refund/loss case: direction null, "wait".
+ * are the refund/loss case: direction null, "wait".
  */
 export type SignalSource = 'auto' | 'trend' | 'wait'
 
@@ -2130,8 +2265,8 @@ export function trendSignal(
 
 /**
  * The signal for one market/timeframe candle close: minority side
- * when Auto Mode will decide it, wait on exact equality above the
- * threshold, otherwise the labelled trend fallback.
+ * when Auto Mode will decide it, wait on exact equality, otherwise
+ * the labelled trend fallback.
  */
 export function decideSignal(input: {
   totals: Pick<DirectionTotals, 'upUsd' | 'downUsd'>
@@ -2141,7 +2276,7 @@ export function decideSignal(input: {
 }): SignalDecision {
   const { upUsd, downUsd } = input.totals
   if (input.autoEnabled) {
-    if (upUsd === downUsd && upUsd > input.thresholdUsd) {
+    if (upUsd === downUsd && upUsd > 0) {
       return { direction: null, source: 'wait', strength: 50 }
     }
     const decision = decideAutoMode(input.totals, input.thresholdUsd)
@@ -2974,8 +3109,7 @@ export interface AutoCloseDecision {
   /**
    * 'majority': larger side loses, smaller profits.
    * 'one-sided': only one side traded, other exactly $0 — candle
-   * closes toward the $0 side, every traded-side trade loses,
-   * regardless of threshold.
+   * closes toward the $0 side, every traded-side trade loses.
    * 'equal': totals exactly equal — refundDirection is refunded,
    * the other side (decision.majorityDirection) loses, and the
    * candle closes at refundEntryLevel (that side's entry price).
@@ -3267,11 +3401,10 @@ export function sizeAutoEqualRampMove(input: {
 
 /**
  * Full Auto Mode decision for one close timestamp: null when a
- * manual directive owns the close, when no live trades expire there,
- * or when the larger side does not exceed the threshold (one-sided
- * $0 books and equal totals decide regardless of threshold).
- * Otherwise the majority-loses decision for the combined totals
- * expiring at that exact close.
+ * manual directive owns the close or when no live trades expire
+ * there. Any unequal totals decide (majority loses, minority wins),
+ * one-sided $0 books close toward the $0 side, equal totals are
+ * the refund/loss case.
  */
 export function decideAutoForClose(input: {
   trades: readonly LiveTradeDoc[]
@@ -3433,7 +3566,7 @@ export function decideAutoForClose(input: {
  * confirm wins, changeable until close). If he does not confirm,
  * the candle falls back to Auto Mode exactly as configured: the
  * side with more live dollars loses, the side with fewer profits —
- * subject to the per-market Auto toggle and threshold, which this
+ * subject to the per-market Auto toggle, which this
  * prompt never silently overrides; the panel states plainly which
  * fallback will happen.
  *
@@ -3486,7 +3619,7 @@ export type ConfirmFallbackState =
   | 'auto-decides'
   /** No confirm and Auto is OFF for this market: natural close. */
   | 'auto-off'
-  /** No confirm, Auto on, but larger side at/below threshold. */
+  /** Legacy state, no longer produced (threshold gate removed). */
   | 'threshold-not-met'
   /** No confirm, Auto on, sides exactly equal: candle closes at
       one side's entry price level, that side refunded, the other
@@ -3508,7 +3641,7 @@ export interface ConfirmFallback {
 /**
  * What happens at this close if the owner does not confirm — computed
  * with the SAME rules the scheduler's Auto Mode uses (toggle +
- * threshold + majority-loses), so the prompt never promises a
+ * majority-loses at any amount), so the prompt never promises a
  * fallback the scheduler would not actually fire.
  */
 export function confirmFallback(input: {

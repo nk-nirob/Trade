@@ -149,7 +149,7 @@ import {
   dedupeCandlesByTime,
   effectivePayoutPercent,
   enabledMarkets,
-  equalRefundDirectionForClose,
+  autoSettlementDirectiveForClose,
   findLatestMarket,
   hasAppliedEvents,
   marketIdForSymbol,
@@ -284,13 +284,11 @@ function settlementPriceForPosition(position: Position): number | undefined {
 }
 
 /**
- * Equal UP/DOWN totals settlement marker for one expiring position:
- * the side refunded at that candle close, read from the same admin
- * events every client sees (null = ordinary price settlement).
+ * Auto settlement marker for one expiring position (equal refund or
+ * majority-loses), read from the same admin events every client
+ * sees (null = ordinary price settlement).
  */
-function settlementRefundDirectionForPosition(
-  position: Position,
-): Direction | null {
+function settlementDirectiveForPosition(position: Position) {
   if (position.expiresAt === undefined) return null
   const market =
     findLatestMarket(position.symbol) ??
@@ -298,7 +296,7 @@ function settlementRefundDirectionForPosition(
   if (!market) return null
   const events = getMarketEventsForSettlement(marketIdOf(market), serverNowMs())
   if (events === null) return null
-  return equalRefundDirectionForClose(events, position.expiresAt)
+  return autoSettlementDirectiveForClose(events, position.expiresAt)
 }
 
 /**
@@ -1448,7 +1446,7 @@ export default function Trade({
         serverNowMs(),
         settlementPriceForPosition,
         (symbol) => priceMapRef.current.get(symbol),
-        settlementRefundDirectionForPosition,
+        settlementDirectiveForPosition,
       )
       await refresh()
     })()
@@ -1634,7 +1632,7 @@ export default function Trade({
           serverNowMs(),
           settlementPriceForPosition,
           (symbol) => priceMapRef.current.get(symbol),
-          settlementRefundDirectionForPosition,
+          settlementDirectiveForPosition,
         )
         .then((settled) => {
           recordSettled(settled)

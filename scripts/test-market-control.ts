@@ -14,8 +14,8 @@
  *       at the start belonged to the previous one), stale/other-
  *       market trades never count;
  *   (d) Auto Mode decision: majority side loses (gap against it),
- *       larger side must EXCEED the threshold, equal sides and
- *       at/below threshold decide nothing;
+ *       any unequal amount decides (even $2 vs $1), equal sides
+ *       are the refund/loss case;
  *   (e) adjusted candles for a custom market: a 1m candle equals the
  *       aggregation of its twelve adjusted 5s candles, GAP events
  *       move the price, pending events do not.
@@ -85,12 +85,16 @@ import {
   autoRampEndMs,
   autoRampFactorAt,
   autoRampWindowMs,
+  autoSettlementDirectiveForClose,
   buildAutoEqualEventId,
+  buildAutoMajorityEventId,
   buildAutoRampEventId,
   clampPayoutPercent,
   effectivePayoutPercent,
   equalPinForClose,
   equalRefundDirectionForClose,
+  majorityLosingDirectionForClose,
+  parseAutoMajorityEventId,
   isAutoRampWindow,
   isAutoSweepWindow,
   AUTO_POST_CLOSE_GRACE_MS,
@@ -292,20 +296,25 @@ check('expiring-at-close totals (auto input)', atClose.upUsd === 1000 && atClose
 
 console.log('auto mode decision')
 const upMajority = decideAutoMode({ upUsd: 1250, downUsd: 300 }, 1000)
-check('UP majority over threshold -> GAP DOWN', upMajority?.gapDirection === 'DOWN' && upMajority?.majorityDirection === 'UP')
+check('UP majority -> GAP DOWN', upMajority?.gapDirection === 'DOWN' && upMajority?.majorityDirection === 'UP')
 const downMajority = decideAutoMode({ upUsd: 100, downUsd: 2000 }, 1000)
-check('DOWN majority over threshold -> GAP UP', downMajority?.gapDirection === 'UP' && downMajority?.majorityDirection === 'DOWN')
-check('larger == threshold -> no fire (must exceed)', decideAutoMode({ upUsd: 1000, downUsd: 10 }, 1000) === null)
-check('larger below threshold -> no fire', decideAutoMode({ upUsd: 999, downUsd: 10 }, 1000) === null)
+check('DOWN majority -> GAP UP', downMajority?.gapDirection === 'UP' && downMajority?.majorityDirection === 'DOWN')
+check('larger == old threshold still fires (no gate)', decideAutoMode({ upUsd: 1000, downUsd: 10 }, 1000)?.gapDirection === 'DOWN')
+check('larger below old threshold still fires (no gate)', decideAutoMode({ upUsd: 999, downUsd: 10 }, 1000)?.gapDirection === 'DOWN')
+check('screenshot case 2x$1 UP vs 1x$1 DOWN -> closes DOWN, majority loses',
+  decideAutoMode({ upUsd: 2, downUsd: 1 }, 100)?.gapDirection === 'DOWN' &&
+  decideAutoMode({ upUsd: 2, downUsd: 1 }, 100)?.majorityDirection === 'UP')
+check('reverse 1x$1 UP vs 2x$1 DOWN -> closes UP, majority loses',
+  decideAutoMode({ upUsd: 1, downUsd: 2 }, 100)?.gapDirection === 'UP' &&
+  decideAutoMode({ upUsd: 1, downUsd: 2 }, 100)?.majorityDirection === 'DOWN')
 check('equal sides -> no fire', decideAutoMode({ upUsd: 5000, downUsd: 5000 }, 100) === null)
 check('no trades -> no fire', decideAutoMode({ upUsd: 0, downUsd: 0 }, 100) === null)
-check('small threshold $100 fires', decideAutoMode({ upUsd: 101, downUsd: 0 }, 100)?.gapDirection === 'DOWN')
+check('one-sided small amount fires', decideAutoMode({ upUsd: 101, downUsd: 0 }, 100)?.gapDirection === 'DOWN')
 
 // One-sided book (the owner 2026-12-26): only UP / only DOWN, other side
-// exactly $0 -> candle toward the $0 side, all traded-side trades
-// lose, REGARDLESS of threshold.
-check('only UP below threshold -> DOWN (one-sided, no threshold)', decideAutoMode({ upUsd: 5, downUsd: 0 }, 1000)?.gapDirection === 'DOWN')
-check('only DOWN below threshold -> UP (one-sided, no threshold)', decideAutoMode({ upUsd: 0, downUsd: 5 }, 1000)?.gapDirection === 'UP')
+// exactly $0 -> candle toward the $0 side, all traded-side trades lose.
+check('only UP small amount -> DOWN (one-sided)', decideAutoMode({ upUsd: 5, downUsd: 0 }, 1000)?.gapDirection === 'DOWN')
+check('only DOWN small amount -> UP (one-sided)', decideAutoMode({ upUsd: 0, downUsd: 5 }, 1000)?.gapDirection === 'UP')
 const onlyUp = decideAutoForClose({
   trades: [trade({ id: 'ou1', direction: 'UP', amountUsd: 5, entryPrice: 100 }), trade({ id: 'ou2', direction: 'UP', amountUsd: 7, entryPrice: 101 })],
   events: [], marketId: 'nkb', candleCloseMs: T + 60_000, nowMs: now, thresholdUsd: 1000,
@@ -318,12 +327,68 @@ const onlyDown = decideAutoForClose({
 })
 check('only DOWN at close: kind one-sided, gap UP, extreme = highest DOWN entry',
   onlyDown?.kind === 'one-sided' && onlyDown.decision.gapDirection === 'UP' && onlyDown.majorityEntryExtreme === 100)
-check('one-sided fallback state (auto on, below threshold)',
+check('one-sided fallback state (auto on)',
   confirmFallback({ confirmedDirection: null, autoEnabled: true, thresholdUsd: 1000, totals: { upUsd: 5, downUsd: 0, upCount: 1, downCount: 0 } }).state === 'one-sided')
 check('one-sided + auto OFF -> natural close',
   confirmFallback({ confirmedDirection: null, autoEnabled: false, thresholdUsd: 1000, totals: { upUsd: 5, downUsd: 0, upCount: 1, downCount: 0 } }).state === 'auto-off')
 check('one-sided + manual confirm -> manual wins',
   confirmFallback({ confirmedDirection: 'UP', autoEnabled: true, thresholdUsd: 1000, totals: { upUsd: 5, downUsd: 0, upCount: 1, downCount: 0 } }).state === 'manual')
+
+// Majority settlement marker (2026-12-27): guarantees majority LOSS /
+// minority WIN when the 0.12% cap stops the ramp short of entries.
+{
+  const closeMs = T + 60_000
+  const markerEv = (id: string, executeAtMs: number): MarketEvent => ({
+    id, direction: 'UP', magnitudePct: 0.01, executeAtMs, source: 'auto',
+    actorUid: 'admin', status: 'executed', createdAtMs: executeAtMs,
+    executedAtMs: executeAtMs, marketId: 'nkb', marketSymbol: 'NKB',
+  } as MarketEvent)
+  const upLoses = [markerEv(buildAutoMajorityEventId(60, closeMs, 0, 'UP'), closeMs - 5000)]
+  check('majority marker id round-trips',
+    parseAutoMajorityEventId(upLoses[0].id)?.losingDirection === 'UP')
+  check('majority marker names UP as losing side',
+    majorityLosingDirectionForClose(upLoses, closeMs) === 'UP')
+  const directive = autoSettlementDirectiveForClose(upLoses, closeMs)
+  check('settlement directive is majority UP loses',
+    directive?.kind === 'majority' && directive.losingDirection === 'UP')
+  const cleared = [...upLoses, markerEv(buildAutoMajorityEventId(60, closeMs, 1, null), closeMs - 4000)]
+  check('cleared majority marker -> ordinary settlement',
+    autoSettlementDirectiveForClose(cleared, closeMs) === null)
+  const flipped = [...upLoses, markerEv(buildAutoMajorityEventId(60, closeMs, 1, 'DOWN'), closeMs - 4000)]
+  check('latest majority marker wins on flip',
+    autoSettlementDirectiveForClose(flipped, closeMs)?.kind === 'majority' &&
+    (autoSettlementDirectiveForClose(flipped, closeMs) as { losingDirection?: string }).losingDirection === 'DOWN')
+  check('next auto index counts majority markers',
+    nextAutoEventIndex(flipped, closeMs) === 2)
+  // 2x$1 UP vs 1x$1 DOWN at a close decides majority UP loses.
+  const screenshotTrades: LiveTradeDoc[] = [
+    trade({ id: 'sc1', direction: 'UP', amountUsd: 1, entryPrice: 100 }),
+    trade({ id: 'sc2', direction: 'UP', amountUsd: 1, entryPrice: 100.05 }),
+    trade({ id: 'sc3', direction: 'DOWN', amountUsd: 1, entryPrice: 100.02 }),
+  ]
+  const screenshotDecision = decideAutoForClose({
+    trades: screenshotTrades, events: [], marketId: 'nkb',
+    candleCloseMs: closeMs, nowMs: now, thresholdUsd: 100,
+  })
+  check('screenshot 2x$1 UP vs 1x$1 DOWN: kind majority, gap DOWN, extreme lowest UP',
+    screenshotDecision?.kind === 'majority' &&
+    screenshotDecision.decision.gapDirection === 'DOWN' &&
+    screenshotDecision.decision.majorityDirection === 'UP' &&
+    screenshotDecision.majorityEntryExtreme === 100)
+  const reverseTrades: LiveTradeDoc[] = [
+    trade({ id: 'rv1', direction: 'UP', amountUsd: 1, entryPrice: 100 }),
+    trade({ id: 'rv2', direction: 'DOWN', amountUsd: 1, entryPrice: 100.05 }),
+    trade({ id: 'rv3', direction: 'DOWN', amountUsd: 1, entryPrice: 100.02 }),
+  ]
+  const reverseDecision = decideAutoForClose({
+    trades: reverseTrades, events: [], marketId: 'nkb',
+    candleCloseMs: closeMs, nowMs: now, thresholdUsd: 100,
+  })
+  check('reverse 1x$1 UP vs 2x$1 DOWN: gap UP, extreme highest DOWN',
+    reverseDecision?.kind === 'majority' &&
+    reverseDecision.decision.gapDirection === 'UP' &&
+    reverseDecision.majorityEntryExtreme === 100.05)
+}
 
 console.log('adjusted candles (custom market + GAP)')
 function ev(partial: Partial<MarketEvent> & { id: string }): MarketEvent {
@@ -882,14 +947,13 @@ const manualElsewhere = [ev({ id: buildCandleDirectiveEventId(60, at(14, 31, 0),
 check('manual elsewhere: auto still decides', decideAutoForClose({ trades: trades5m, events: manualElsewhere, marketId: 'nkb', candleCloseMs: close5m, nowMs: at(14, 29, 58), thresholdUsd: 1000 }) !== null)
 // No trades expiring at the close -> no-op (no event spam on 5s cycle).
 check('no trades at close -> no-op', decideAutoForClose({ trades: trades5m, events: [], marketId: 'nkb', candleCloseMs: at(14, 25, 35), nowMs: at(14, 25, 33), thresholdUsd: 1 }) === null)
-// Threshold boundary at a non-1m close: two-sided larger == threshold
-// does not fire; one-sided ($0 other side) fires regardless.
+// Small two-sided book at a non-1m close fires too (no threshold gate).
 const tradesBoundary: LiveTradeDoc[] = [
   trade({ id: 'b1', direction: 'UP', amountUsd: 100, expiryMs: close5s }),
   trade({ id: 'b2', direction: 'DOWN', amountUsd: 10, expiryMs: close5s }),
 ]
-check('larger == threshold at 5s close -> no fire', decideAutoForClose({ trades: tradesBoundary, events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 }) === null)
-check('one-sided at threshold at 5s close -> fires toward $0 side', decideAutoForClose({ trades: [tradesBoundary[0]], events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 })?.kind === 'one-sided')
+check('small majority at 5s close -> fires DOWN', decideAutoForClose({ trades: tradesBoundary, events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 })?.decision.gapDirection === 'DOWN')
+check('one-sided at 5s close -> fires toward $0 side', decideAutoForClose({ trades: [tradesBoundary[0]], events: [], marketId: 'nkb', candleCloseMs: close5s, nowMs: at(14, 25, 33), thresholdUsd: 100 })?.kind === 'one-sided')
 
 
 // Admin closing-time label == Trade chip label == bucket close at
@@ -1005,7 +1069,7 @@ console.log('last-20s confirm prompt')
     totals: majorityTotals,
   })
   check(
-    'no confirm + auto on + over threshold: UP majority loses (gap DOWN)',
+    'no confirm + auto on: UP majority loses (gap DOWN)',
     autoFallback.state === 'auto-decides' &&
       autoFallback.decision?.majorityDirection === 'UP' &&
       autoFallback.decision?.gapDirection === 'DOWN',
@@ -1020,13 +1084,13 @@ console.log('last-20s confirm prompt')
     }).state === 'auto-off',
   )
   check(
-    'no confirm + larger side at threshold: threshold-not-met',
+    'no confirm + larger side below old threshold: still auto-decides',
     confirmFallback({
       confirmedDirection: null,
       autoEnabled: true,
       thresholdUsd: 2000,
       totals: majorityTotals,
-    }).state === 'threshold-not-met',
+    }).state === 'auto-decides',
   )
   check(
     'no confirm + equal sides: equal refund/loss case',
@@ -1189,12 +1253,12 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
     cappedMove !== null && cappedMove.magnitudePct === 0.12 && cappedMove.capped &&
     !cappedMove.crossesMajorityEntries, JSON.stringify(cappedMove))
 
-  // No gap without tap/auto: at/below threshold decides nothing.
-  check('no auto decision at/below threshold (no gap)',
+  // Any amount decides: even far below the old $ threshold.
+  check('auto decision fires at any amount (no threshold gate)',
     decideAutoForClose({
       trades: exampleTrades, events: [], marketId: 'nkb',
       candleCloseMs: closeMs, nowMs: closeMs - 2_000, thresholdUsd: 5000,
-    }) === null)
+    }) !== null)
 }
 
 console.log('slow drift (press = drift, press again = stop/reverse, no margin %)')

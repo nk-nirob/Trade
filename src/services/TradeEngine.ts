@@ -58,7 +58,7 @@ import {
 import { REGISTERED_STARTING_BALANCE_USD } from './WalletService'
 import { MIN_TRADE_USD, type BinarySettlement } from './TradingService'
 import { OTC_PAIRS } from './otcPairs'
-import { findLatestMarket } from './marketControl'
+import { findLatestMarket, type AutoSettlementDirective } from './marketControl'
 import { formatUsd } from '../lib/format'
 import { serverNowMs } from './serverClock'
 import {
@@ -515,7 +515,7 @@ export class TradeEngine {
     now: number,
     settlementPriceFor: (position: Position) => number | undefined,
     entryPriceFor: (symbol: string) => number | undefined = () => undefined,
-    refundDirectionFor: (position: Position) => Direction | null = () => null,
+    directiveFor: (position: Position) => AutoSettlementDirective | Direction | null = () => null,
   ): Promise<SettledTrade[]> {
     const open = await this.trading.listOpenPositions(this.userId)
     const settled: SettledTrade[] = []
@@ -541,7 +541,7 @@ export class TradeEngine {
       const result: BinarySettlement = await this.trading.settleBinaryPosition(
         position.id,
         exitPrice,
-        refundDirectionFor(position),
+        directiveFor(position),
       )
       // Settle against the balance the trade was PLACED in — never the
       // currently active mode. Switching mode mid-trade moves nothing.

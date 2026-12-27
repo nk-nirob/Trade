@@ -6,10 +6,10 @@
  * - Edit payout / min / max and enable/disable ANY market (built-ins
  *   included; disabled = hidden from the picker, open trades still
  *   settle). Custom markets can also be deleted; built-ins cannot.
- * - Per-market Auto Mode: toggle + dollar threshold + deciding gap %.
+ * - Per-market Auto Mode: toggle + deciding gap % (any amount decides).
  *   From 19 seconds before every timeframe candle close (5s-1d),
  *   when the larger side's live total expiring there exceeds the
- *   threshold, the candle ramps slowly against that side so it
+ *   amount, the candle ramps slowly against that side so it
  *   loses — unless a manual UP/DOWN directive owns that close.
  * - Payout % is clamped 30-95% everywhere; per-market Payout Auto
  *   (default ON) makes the effective payout rise/fall around the
@@ -310,7 +310,7 @@ export default function MarketControls({
       </h3>
       <p className="mt-1 max-w-2xl text-sm text-slate-400">
         {view === 'auto'
-          ? 'Set Auto Mode per market: toggle, dollar threshold and deciding gap. Click Save changes to publish.'
+          ? 'Set Auto Mode per market: toggle and deciding gap. Any live amount decides — the larger side loses. Click Save changes to publish.'
           : showAdd
             ? 'Add a market, edit payout and trade limits, and enable or disable any market. Click Save changes to publish.'
             : 'Edit payout and trade limits, and enable or disable any market. Click Save changes to publish.'}
@@ -530,7 +530,8 @@ export default function MarketControls({
                   that side loses and the smaller side wins — wherever the
                   trades were taken, mid-candle included. Only one side
                   traded ($0 on the other): candle closes toward the $0
-                  side and all those trades lose, regardless of threshold.
+                  side and all those trades lose. Any amount decides —
+                  even $2 against $1.
                   Exactly equal UP/DOWN totals: the candle closes at
                   one side&apos;s entry price level, that side is
                   refunded (stake back) and the other side loses. The

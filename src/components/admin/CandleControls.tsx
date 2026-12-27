@@ -269,7 +269,7 @@ const EventHistory = memo(function EventHistory(props: {
                       UP ${event.upTotalUsd.toLocaleString('en-US')} / DOWN $
                       {event.downTotalUsd.toLocaleString('en-US')}
                       {event.thresholdUsd !== undefined
-                        ? ` (threshold $${event.thresholdUsd.toLocaleString('en-US')})`
+                        ? ''
                         : ''}
                     </span>
                   )}
@@ -569,7 +569,7 @@ export default function CandleControls() {
         : fallback.state === 'auto-off'
           ? 'No confirm: Auto Mode is OFF for this market (saved setting), so the candle closes naturally. Turn Auto ON above and Save for the majority-loses fallback.'
           : fallback.state === 'threshold-not-met'
-            ? `No confirm: Auto is ON but the larger live side does not exceed the $${(savedAuto?.thresholdUsd ?? 100).toLocaleString('en-US')} threshold, so the candle closes naturally.`
+            ? 'No confirm: Auto decides from the live totals at this close.'
             : fallback.state === 'equal-sides'
               ? 'No confirm: live UP and DOWN totals are exactly equal, so Auto closes the candle at one side\'s entry price level — that side is refunded (stake back) and the other side loses, not everyone loses.'
               : 'No confirm: no live trades expire at this close, so Auto decides nothing and the candle closes naturally.'
@@ -718,7 +718,7 @@ export default function CandleControls() {
       autoDirtyRef.current = false
       setSuccess(
         `Auto Mode ${autoEnabled ? 'ON' : 'OFF'} for ${market.symbol} ` +
-          `(threshold $${thresholdUsd.toLocaleString('en-US')}, gap ${gapPct}%). ` +
+          `(gap ${gapPct}%). ` +
           'Auto runs by default, even while you are in this panel; keep an admin signed in (panel or Trade) for it to fire.',
       )
     } catch (err) {
@@ -1140,16 +1140,16 @@ export default function CandleControls() {
           </button>
         </div>
         <p className="mt-1 text-xs text-slate-400">
-          Auto Mode decides every timeframe candle close (5s to 1d): if one
-          side&apos;s live total expiring at that close exceeds the threshold,
-          from 19 seconds before the close (the whole candle under 19s) the
+          Auto Mode decides every timeframe candle close (5s to 1d) at any
+          amount — even $2 against $1: from 19 seconds before the close
+          (the whole candle under 19s) the
           candle moves slowly and normally toward the smaller side and
           closes beyond the larger side&apos;s trade entries, so that side
           loses wherever its trades were taken — for example a small red
           candle with more DOWN dollars moves UP to close above every DOWN
           entry. If trades are only on one side and the other side is $0,
           the candle closes toward the $0 side and every traded-side
-          trade loses, regardless of the threshold. Exactly equal
+          trade loses. Exactly equal
           UP/DOWN totals: the candle closes at one side&apos;s entry
           price level (the entry level that also loses the other
           side, otherwise the closer entry level) — that side is
@@ -1157,8 +1157,7 @@ export default function CandleControls() {
           deciding gap % is the margin beyond those entries; one
           candle can be pushed at most 0.12% tall.
           Unless you confirm UP or DOWN in the last 20 seconds, which
-          always wins. Set the threshold to any dollar amount (for example
-          100 or 1000). An admin must be signed in online during the last
+          always wins. An admin must be signed in online during the last
           19 seconds for Auto Mode to fire.
         </p>
         <p className="mt-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-200">

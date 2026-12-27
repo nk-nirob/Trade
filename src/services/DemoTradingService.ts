@@ -21,7 +21,11 @@ import {
   OTC_PAIRS,
   formatDurationMmSs,
 } from './otcPairs'
-import { clampPayoutPercent, findLatestMarket } from './marketControl'
+import {
+  clampPayoutPercent,
+  findLatestMarket,
+  type AutoSettlementDirective,
+} from './marketControl'
 import {
   MAX_TRADE_USD,
   MIN_TRADE_USD,
@@ -244,7 +248,7 @@ export class DemoTradingService implements TradingService {
   async settleBinaryPosition(
     positionId: string,
     exitPriceUsd: number,
-    refundDirection?: Direction | null,
+    directive?: AutoSettlementDirective | Direction | null,
   ): Promise<BinarySettlement> {
     const position = this.positions.get(positionId)
     if (!position) throw new Error('Position not found.')
@@ -262,12 +266,25 @@ export class DemoTradingService implements TradingService {
     // so the other side is LOSS by marker, not left to a close
     // price that might tie or favour it. No marker = ordinary
     // price settlement.
+    // Majority marker (2026-12-27): majority side LOSS, minority
+    // WIN exactly, even when the 0.12% height cap stopped the
+    // last-19s ramp short of crossing the majority entries.
+    const normalized: AutoSettlementDirective | null =
+      directive == null
+        ? null
+        : typeof directive === 'string'
+          ? { kind: 'equal', refundDirection: directive }
+          : directive
     const outcome: BinaryOutcome =
-      refundDirection == null
+      normalized === null
         ? decideBinaryOutcome(position.direction, position.entryPriceUsd, exitPriceUsd)
-        : position.direction === refundDirection
-          ? 'REFUND'
-          : 'LOSS'
+        : normalized.kind === 'equal'
+          ? position.direction === normalized.refundDirection
+            ? 'REFUND'
+            : 'LOSS'
+          : position.direction === normalized.losingDirection
+            ? 'LOSS'
+            : 'WIN'
     const pnl = calculateBinaryPnl(outcome, position.amountUsd, position.payoutPercent)
     const creditUsd =
       outcome === 'WIN'

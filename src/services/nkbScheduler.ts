@@ -79,6 +79,7 @@ import {
   autoRampFactorAt,
   adjustedPriceAtMs,
   buildAutoEqualEventId,
+  buildAutoMajorityEventId,
   buildAutoRampEventId,
   buildCandleHoldEventId,
   candleHoldWindowMs,
@@ -87,6 +88,7 @@ import {
   decideCandleHold,
   equalPinForClose,
   equalRefundDirectionForClose,
+  majorityLosingDirectionForClose,
   isAutoSweepWindow,
   AUTO_POST_CLOSE_GRACE_MS,
   largestTimeframeClosingAt,
@@ -349,6 +351,8 @@ async function fireAutoRampEvents(input: {
   markerRefundDirection: Direction | null | undefined
   /** Refund entry level pinned in the marker id (exact close). */
   markerRefundEntryLevel?: number | null
+  /** Majority marker: undefined = leave; null = clear; side = loses. */
+  markerLosingDirection?: Direction | null | undefined
   startIndex: number
   upUsd: number
   downUsd: number
@@ -371,8 +375,17 @@ async function fireAutoRampEvents(input: {
           input.markerRefundDirection,
           input.markerRefundEntryLevel ?? null,
         )
+  const majorityMarkerId =
+    input.markerLosingDirection === undefined
+      ? null
+      : buildAutoMajorityEventId(
+          input.timeframeSeconds,
+          input.candleCloseMs,
+          input.startIndex + segmentIds.length + (markerId ? 1 : 0),
+          input.markerLosingDirection,
+        )
   await runTransaction(db, async (tx) => {
-    for (const id of [...segmentIds, ...(markerId ? [markerId] : [])]) {
+    for (const id of [...segmentIds, ...(markerId ? [markerId] : []), ...(majorityMarkerId ? [majorityMarkerId] : [])]) {
       const snap = await tx.get(doc(db, marketEventsCollection(input.marketId), id))
       if (snap.exists()) return // another admin client already wrote it
     }
@@ -403,6 +416,16 @@ async function fireAutoRampEvents(input: {
         // Marker only: direction names the refund side, magnitude is
         // the minimum marker and the price engine never applies it.
         direction: input.markerRefundDirection ?? input.direction,
+        magnitudePct: 0.01,
+      })
+    }
+    if (majorityMarkerId) {
+      tx.set(doc(db, marketEventsCollection(input.marketId), majorityMarkerId), {
+        ...base,
+        // Marker only: direction names the losing (majority) side;
+        // settlement guarantees majority LOSS / minority WIN even
+        // when the 0.12% cap stops the ramp short of the entries.
+        direction: input.markerLosingDirection ?? input.direction,
         magnitudePct: 0.01,
       })
     }
@@ -478,22 +501,25 @@ function sweepAutoMode(): void {
         projectedClosePrice,
       })
       const markerNow = equalRefundDirectionForClose(events, candleCloseMs)
+      const majorityNow = majorityLosingDirectionForClose(events, candleCloseMs)
       const startIndex = nextAutoEventIndex(events, candleCloseMs)
       const flightKey = `${marketId}:${candleCloseMs}:${startIndex}`
       if (autoInFlight.has(flightKey)) continue
       if ((autoRetryAfter.get(`${marketId}:${candleCloseMs}`) ?? 0) > now) continue
 
       if (!result) {
-        // Totals stopped being equal (or fell under threshold) after
-        // a marker was written: clear it so settlement is ordinary.
-        if (markerNow !== null && !postClose) {
+        // Totals stopped deciding after a marker was written (or a
+        // manual directive took over): clear markers so settlement
+        // is ordinary / manual.
+        if ((markerNow !== null || majorityNow !== null) && !postClose) {
           autoInFlight.add(flightKey)
           void fireAutoRampEvents({
             market,
             marketId,
-            direction: markerNow,
+            direction: markerNow ?? majorityNow ?? 'UP',
             magnitudesPct: [],
-            markerRefundDirection: null,
+            markerRefundDirection: markerNow !== null ? null : undefined,
+            markerLosingDirection: majorityNow !== null ? null : undefined,
             startIndex,
             upUsd: 0,
             downUsd: 0,
@@ -545,6 +571,12 @@ function sweepAutoMode(): void {
                 pinNow.refundDirection !== result.refundDirection ||
                 pinNow.entryLevel !== result.refundEntryLevel))
           : markerNow !== null
+      // Majority/one-sided: marker guarantees majority LOSS /
+      // minority WIN even when the height cap stops the ramp short
+      // of crossing every majority entry (2026-12-27).
+      const majorityMarkerNeeded =
+        result.kind !== 'equal' &&
+        majorityNow !== result.decision.majorityDirection
       // Height limit: if this candle's auto move already applied
       // the full 0.12%, more segments cannot enlarge it (engine caps
       // per close) — do not spam corrections trying to cross
@@ -554,7 +586,7 @@ function sweepAutoMode(): void {
         result.decision.gapDirection === 'UP'
           ? autoFactor >= 1 + CANDLE_HEIGHT_LIMIT_PCT / 100 - 1e-9
           : autoFactor <= 1 - CANDLE_HEIGHT_LIMIT_PCT / 100 + 1e-9
-      if (((move === null || !move.needed) || autoAtLimit) && !markerNeeded) continue
+      if (((move === null || !move.needed) || autoAtLimit) && !markerNeeded && !majorityMarkerNeeded) continue
       autoInFlight.add(flightKey)
       void fireAutoRampEvents({
         market,
@@ -569,6 +601,9 @@ function sweepAutoMode(): void {
           : undefined,
         markerRefundEntryLevel:
           result.kind === 'equal' ? result.refundEntryLevel : null,
+        markerLosingDirection: majorityMarkerNeeded
+          ? result.decision.majorityDirection
+          : undefined,
         startIndex,
         upUsd: result.decision.upUsd,
         downUsd: result.decision.downUsd,
