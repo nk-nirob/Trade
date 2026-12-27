@@ -31,7 +31,8 @@
     "test:app-mode-login": "node scripts/test-app-mode-login.ts",
     "test:password-flows": "node scripts/test-password-flows.ts",
     "test:seo": "node scripts/test-seo.ts",
-    "test:promo": "node scripts/test-promo-code.ts"
+    "test:promo": "node scripts/test-promo-code.ts",
+    "test:server-auto": "node_modules/.bin/tsc --ignoreConfig scripts/test-server-auto.ts --outDir /tmp/nk-trader-test-server-auto --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck --esModuleInterop && NODE_PATH=$PWD/functions/node_modules node /tmp/nk-trader-test-server-auto/scripts/test-server-auto.js"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

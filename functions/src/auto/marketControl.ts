@@ -1,0 +1,3885 @@
+// GENERATED COPY — do not edit. Source of truth is the client file;
+// refresh with: node scripts/sync-functions-auto.mjs
+/**
+ * marketControl — PURE logic for admin market management, candle
+ * control, live-trade totals and Auto Mode (2026-12-20).
+ *
+ * No Firebase imports here on purpose: everything in this file is a
+ * pure function of its inputs so it is unit-testable in plain node
+ * (scripts/test-market-control.ts). The Firestore sync layers live in
+ * `marketSettings.ts` (settings/markets), `marketEvents.ts`
+ * (markets/{marketId}/events), `liveTrades.ts` (liveTrades) and the
+ * scheduler in `nkbScheduler.ts`.
+ *
+ * PRICE MODEL (generalised from the NKB engine to every market):
+ *   price(t) = deterministic base series(symbol, basePrice, t)
+ *              x product of applied admin-event multipliers
+ * Only 'executing'/'executed' events with executeAtMs <= t apply, so
+ * a pending event never moves a price. Candles aggregate the same
+ * adjusted 5-second series at every timeframe, exactly like
+ * `deterministicPrice` — a 1m candle is its twelve 5s candles.
+ */
+import type { Direction, MarketEvent, OtcPair } from './types'
+import { CHART_TIMEFRAMES, OTC_PAIRS } from './otcPairs'
+import {
+  KNOT_SECONDS,
+  shapeWicks,
+  priceAtSecond,
+  type DeterministicCandle,
+} from './deterministicPrice'
+import { localBucketStartMs } from './localTime'
+import {
+  activeUploadedChart,
+  uploadedChartFingerprint,
+  uploadedExtremeInstantsMs,
+  uploadedPriceAtMs,
+} from './uploadedChart'
+
+export { activeUploadedChart } from './uploadedChart'
+
+/* ------------------------------------------------------------------ */
+/* Market identity                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Stable market id from a symbol: lowercase slug, e.g.
+ * "NKB" -> "nkb" (the existing markets/nkb/events path is preserved),
+ * "USD/BDT (OTC)" -> "usd-bdt-otc", "GBP/USD" -> "gbp-usd".
+ */
+export function marketIdForSymbol(symbol: string): string {
+  const slug = symbol
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '')
+  return slug || 'market'
+}
+
+/** The id of a pair (explicit id wins, else derived from the symbol). */
+export function marketIdOf(pair: Pick<OtcPair, 'id' | 'symbol'>): string {
+  return pair.id && pair.id.trim() ? pair.id : marketIdForSymbol(pair.symbol)
+}
+
+/** Sensible display decimals from the base-price magnitude. */
+export function decimalsForBasePrice(basePrice: number): number {
+  if (!Number.isFinite(basePrice) || basePrice <= 0) return 2
+  if (basePrice >= 100) return 2
+  if (basePrice >= 10) return 3
+  if (basePrice >= 1) return 4
+  if (basePrice >= 0.1) return 5
+  return 6
+}
+
+/* ------------------------------------------------------------------ */
+/* Market settings (Firestore settings/markets document shape)         */
+/* ------------------------------------------------------------------ */
+
+/** An admin-added custom market, stored in settings/markets. */
+export interface CustomMarket {
+  id: string
+  symbol: string
+  /** Manual payout anchor %, clamped 30-95 (see clampPayoutPercent). */
+  payoutPercent: number
+  /** Payout auto mode: effective payout rises/falls around the anchor. Default ON. */
+  payoutAuto?: boolean
+  basePrice: number
+  decimals: number
+  minTradeUsd: number
+  maxTradeUsd: number
+  enabled: boolean
+}
+
+/** Admin overrides for one BUILT-IN market (keyed by market id). */
+export interface MarketOverride {
+  payoutPercent?: number
+  payoutAuto?: boolean
+  minTradeUsd?: number
+  maxTradeUsd?: number
+  enabled?: boolean
+}
+
+/** Per-market Auto Mode setting (keyed by market id). */
+export interface AutoModeSetting {
+  enabled: boolean
+  /** Legacy stored value; no longer gates Auto (any amount decides). */
+  thresholdUsd: number
+  /** Size of the deciding gap move, percent (default 0.2). */
+  gapPct: number
+}
+
+export interface MarketSettings {
+  customMarkets: CustomMarket[]
+  overrides: Record<string, MarketOverride>
+  autoMode: Record<string, AutoModeSetting>
+}
+
+export const EMPTY_MARKET_SETTINGS: MarketSettings = {
+  customMarkets: [],
+  overrides: {},
+  autoMode: {},
+}
+
+export const MAX_CUSTOM_MARKETS = 50
+/**
+ * Default Auto deciding margin beyond the losing entry extreme.
+ * A normal 1m candle here is ~0.06% tall, so the old 0.2% default
+ * made the deciding candle several times normal height (the owner,
+ * 2026-12-27: movement "extremely fast and abnormally large").
+ * 0.05% closes beyond the extreme by about one normal candle body.
+ * Admins can still explicitly configure a larger gap % (<= 0.10% cap).
+ */
+export const DEFAULT_AUTO_GAP_PCT = 0.05
+
+/* ------------------------------------------------------------------ */
+/* Payout %: manual clamp 30-95 + deterministic auto mode              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * the owner's payout rule (2026-12-26): payout % — manual/customize AND
+ * auto mode — always stays within 30%-95%. Every entry point clamps:
+ * admin forms, settings parsing (normalize), validation, merged
+ * built-ins/customs and the settlement snapshot at placement.
+ */
+export const MIN_PAYOUT_PERCENT = 30
+export const MAX_PAYOUT_PERCENT = 95
+
+/** Clamp a payout % into 30-95 (non-finite falls back to the minimum). */
+export function clampPayoutPercent(value: number): number {
+  if (!Number.isFinite(value)) return MIN_PAYOUT_PERCENT
+  return Math.min(MAX_PAYOUT_PERCENT, Math.max(MIN_PAYOUT_PERCENT, value))
+}
+
+function payoutHash01(seedText: string, block: number): number {
+  let h = 0x811c9dc5
+  for (let i = 0; i < seedText.length; i++) {
+    h ^= seedText.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  let x = ((h >>> 0) ^ Math.imul(block | 0, 0x9e3779b1)) >>> 0
+  x = Math.imul(x ^ (x >>> 16), 0x21f0aaad)
+  x = Math.imul(x ^ (x >>> 15), 0x735a2d97)
+  return ((x ^ (x >>> 15)) >>> 0) / 4294967296
+}
+
+/**
+ * Deterministic auto payout for one market at `atMs`: the manual
+ * payout is the anchor and the effective payout rises/falls smoothly
+ * around it (two smooth value-noise scales, ~4-minute and ~37-minute
+ * blocks, combined swing up to ±18 points), always clamped 30-95 and
+ * rounded to a whole percent like the manual values. Pure function of
+ * (symbol, anchor, time) — every device shows the same payout at the
+ * same second, and a trade snapshots the effective value at placement.
+ */
+export function autoPayoutPercent(
+  symbol: string,
+  anchorPayoutPercent: number,
+  atMs: number,
+): number {
+  const anchor = clampPayoutPercent(anchorPayoutPercent)
+  let swing = 0
+  for (const [blockMs, amp] of [
+    [4 * 60_000, 11],
+    [37 * 60_000, 7],
+  ] as const) {
+    const pos = atMs / blockMs
+    const block = Math.floor(pos)
+    const frac = pos - block
+    const smooth = frac * frac * (3 - 2 * frac)
+    const u0 = payoutHash01(`${symbol}|payout|${blockMs}`, block) * 2 - 1
+    const u1 = payoutHash01(`${symbol}|payout|${blockMs}`, block + 1) * 2 - 1
+    swing += amp * (u0 + (u1 - u0) * smooth)
+  }
+  return Math.round(clampPayoutPercent(anchor + swing))
+}
+
+/**
+ * The payout % a user actually sees / trades at right now: auto mode
+ * (default ON per market) rises/falls deterministically around the
+ * manual anchor; OFF shows the clamped manual value exactly.
+ */
+export function effectivePayoutPercent(
+  pair: Pick<OtcPair, 'symbol' | 'payoutPercent' | 'payoutAuto'>,
+  atMs: number,
+): number {
+  if (pair.payoutAuto === false) return clampPayoutPercent(pair.payoutPercent)
+  return autoPayoutPercent(pair.symbol, pair.payoutPercent, atMs)
+}
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+/** Sanitize one stored custom market; null when unusable. */
+function normalizeCustomMarket(raw: unknown): CustomMarket | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const symbol = typeof item.symbol === 'string' ? item.symbol.trim().slice(0, 40) : ''
+  const payoutPercent = num(item.payoutPercent)
+  const basePrice = num(item.basePrice)
+  const minTradeUsd = num(item.minTradeUsd)
+  const maxTradeUsd = num(item.maxTradeUsd)
+  if (!symbol || payoutPercent === null || basePrice === null) return null
+  if (minTradeUsd === null || maxTradeUsd === null) return null
+  if (basePrice <= 0 || minTradeUsd <= 0 || maxTradeUsd < minTradeUsd) return null
+  const decimals = num(item.decimals)
+  return {
+    id: marketIdForSymbol(symbol),
+    symbol,
+    payoutPercent: clampPayoutPercent(payoutPercent),
+    payoutAuto: item.payoutAuto !== false,
+    basePrice,
+    decimals:
+      decimals !== null && decimals >= 0 && decimals <= 8
+        ? Math.round(decimals)
+        : decimalsForBasePrice(basePrice),
+    minTradeUsd,
+    maxTradeUsd,
+    enabled: item.enabled !== false,
+  }
+}
+
+/**
+ * Normalize a stored settings/markets document into safe settings.
+ * Anything malformed is dropped — the app must never crash on a
+ * hand-edited or half-published document; it falls back to the
+ * built-in markets.
+ */
+export function normalizeMarketSettings(data: unknown): MarketSettings {
+  const root = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+  const builtinIds = new Set(OTC_PAIRS.map((p) => marketIdForSymbol(p.symbol)))
+  const builtinSymbols = new Set(OTC_PAIRS.map((p) => p.symbol.toUpperCase()))
+
+  const customMarkets: CustomMarket[] = []
+  const seenIds = new Set<string>()
+  const seenSymbols = new Set<string>()
+  const rawCustom = Array.isArray(root.customMarkets) ? root.customMarkets : []
+  for (const raw of rawCustom.slice(0, MAX_CUSTOM_MARKETS)) {
+    const market = normalizeCustomMarket(raw)
+    if (!market) continue
+    if (builtinIds.has(market.id) || seenIds.has(market.id)) continue
+    if (builtinSymbols.has(market.symbol.toUpperCase())) continue
+    if (seenSymbols.has(market.symbol.toUpperCase())) continue
+    seenIds.add(market.id)
+    seenSymbols.add(market.symbol.toUpperCase())
+    customMarkets.push(market)
+  }
+
+  const overrides: Record<string, MarketOverride> = {}
+  const rawOverrides =
+    root.overrides && typeof root.overrides === 'object'
+      ? (root.overrides as Record<string, unknown>)
+      : {}
+  for (const [id, raw] of Object.entries(rawOverrides)) {
+    if (!builtinIds.has(id) || !raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    const override: MarketOverride = {}
+    const payout = num(item.payoutPercent)
+    const min = num(item.minTradeUsd)
+    const max = num(item.maxTradeUsd)
+    if (payout !== null) override.payoutPercent = clampPayoutPercent(payout)
+    if (typeof item.payoutAuto === 'boolean') override.payoutAuto = item.payoutAuto
+    if (min !== null && min > 0) override.minTradeUsd = min
+    if (max !== null && max > 0) override.maxTradeUsd = max
+    if (typeof item.enabled === 'boolean') override.enabled = item.enabled
+    if (Object.keys(override).length > 0) overrides[id] = override
+  }
+
+  const autoMode: Record<string, AutoModeSetting> = {}
+  const rawAuto =
+    root.autoMode && typeof root.autoMode === 'object'
+      ? (root.autoMode as Record<string, unknown>)
+      : {}
+  for (const [id, raw] of Object.entries(rawAuto)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) continue
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    const threshold = num(item.thresholdUsd)
+    const gap = num(item.gapPct)
+    autoMode[id] = {
+      enabled: item.enabled === true,
+      thresholdUsd: threshold !== null && threshold > 0 ? threshold : 100,
+      gapPct: gap !== null && gap > 0 ? clamp(gap, 0.01, CANDLE_HEIGHT_LIMIT_PCT) : DEFAULT_AUTO_GAP_PCT,
+    }
+  }
+
+  return { customMarkets, overrides, autoMode }
+}
+
+/**
+ * The full market list: built-ins (with admin overrides applied)
+ * followed by custom markets. Disabled markets stay in the list with
+ * `enabled: false` — callers filter for the picker, but prices must
+ * keep ticking so open trades on a disabled market still settle.
+ */
+export function mergeMarkets(settings: MarketSettings): OtcPair[] {
+  const builtins = OTC_PAIRS.map((pair) => {
+    const id = marketIdForSymbol(pair.symbol)
+    const override = settings.overrides[id]
+    return {
+      ...pair,
+      id,
+      custom: false,
+      enabled: override?.enabled !== false,
+      payoutPercent: clampPayoutPercent(override?.payoutPercent ?? pair.payoutPercent),
+      payoutAuto: override?.payoutAuto !== false,
+      minTradeUsd: override?.minTradeUsd ?? pair.minTradeUsd,
+      maxTradeUsd: Math.max(
+        override?.minTradeUsd ?? pair.minTradeUsd,
+        override?.maxTradeUsd ?? pair.maxTradeUsd,
+      ),
+    }
+  })
+  const customs = settings.customMarkets.map((market) => ({
+    symbol: market.symbol,
+    payoutPercent: clampPayoutPercent(market.payoutPercent),
+    payoutAuto: market.payoutAuto !== false,
+    basePrice: market.basePrice,
+    decimals: market.decimals,
+    kind: 'demo' as const,
+    minTradeUsd: market.minTradeUsd,
+    maxTradeUsd: market.maxTradeUsd,
+    id: market.id,
+    enabled: market.enabled,
+    custom: true,
+  }))
+  return [...builtins, ...customs]
+}
+
+/** Markets a user may pick/trade right now. */
+export function enabledMarkets(markets: readonly OtcPair[]): OtcPair[] {
+  return markets.filter((m) => m.enabled !== false)
+}
+
+/**
+ * Validate settings typed by the admin; returns the exact document
+ * payload to store. Throws a user-facing message for anything
+ * unusable (duplicate names, bad ranges, …).
+ */
+export function validateMarketSettings(input: MarketSettings): MarketSettings {
+  if (input.customMarkets.length > MAX_CUSTOM_MARKETS) {
+    throw new Error(`You can have at most ${MAX_CUSTOM_MARKETS} custom markets.`)
+  }
+  const builtinSymbols = new Set(OTC_PAIRS.map((p) => p.symbol.toUpperCase()))
+  const builtinIds = new Set(OTC_PAIRS.map((p) => marketIdForSymbol(p.symbol)))
+  const seenSymbols = new Set<string>()
+  const seenIds = new Set<string>()
+  const customMarkets = input.customMarkets.map((market) => {
+    const symbol = market.symbol.trim()
+    if (!symbol) throw new Error('Every custom market needs a name.')
+    if (symbol.length > 40) throw new Error('Market names can be at most 40 characters.')
+    const id = marketIdForSymbol(symbol)
+    if (builtinSymbols.has(symbol.toUpperCase()) || builtinIds.has(id)) {
+      throw new Error(`"${symbol}" already exists as a built-in market.`)
+    }
+    if (seenSymbols.has(symbol.toUpperCase()) || seenIds.has(id)) {
+      throw new Error(`Duplicate market name "${symbol}".`)
+    }
+    seenSymbols.add(symbol.toUpperCase())
+    seenIds.add(id)
+    if (!Number.isFinite(market.payoutPercent)) {
+      throw new Error(`Payout for ${symbol} must be a number (it is clamped to 30%-95%).`)
+    }
+    if (!Number.isFinite(market.basePrice) || market.basePrice <= 0) {
+      throw new Error(`Base price for ${symbol} must be above 0.`)
+    }
+    if (!Number.isFinite(market.minTradeUsd) || market.minTradeUsd <= 0) {
+      throw new Error(`Minimum trade for ${symbol} must be above $0.`)
+    }
+    if (!Number.isFinite(market.maxTradeUsd) || market.maxTradeUsd < market.minTradeUsd) {
+      throw new Error(`Maximum trade for ${symbol} must be at least its minimum.`)
+    }
+    return {
+      id,
+      symbol,
+      payoutPercent: clampPayoutPercent(market.payoutPercent),
+      payoutAuto: market.payoutAuto !== false,
+      basePrice: market.basePrice,
+      decimals: decimalsForBasePrice(market.basePrice),
+      minTradeUsd: market.minTradeUsd,
+      maxTradeUsd: market.maxTradeUsd,
+      enabled: market.enabled !== false,
+    }
+  })
+
+  const overrides: Record<string, MarketOverride> = {}
+  for (const pair of OTC_PAIRS) {
+    const id = marketIdForSymbol(pair.symbol)
+    const raw = input.overrides[id]
+    if (!raw) continue
+    const override: MarketOverride = {}
+    if (raw.payoutPercent !== undefined) {
+      if (!Number.isFinite(raw.payoutPercent)) {
+        throw new Error(`Payout for ${pair.symbol} must be a number (it is clamped to 30%-95%).`)
+      }
+      override.payoutPercent = clampPayoutPercent(raw.payoutPercent)
+    }
+    if (raw.payoutAuto !== undefined) override.payoutAuto = raw.payoutAuto
+    const min = raw.minTradeUsd ?? pair.minTradeUsd
+    const max = raw.maxTradeUsd ?? pair.maxTradeUsd
+    if (!Number.isFinite(min) || min <= 0) {
+      throw new Error(`Minimum trade for ${pair.symbol} must be above $0.`)
+    }
+    if (!Number.isFinite(max) || max < min) {
+      throw new Error(`Maximum trade for ${pair.symbol} must be at least its minimum.`)
+    }
+    if (raw.minTradeUsd !== undefined) override.minTradeUsd = raw.minTradeUsd
+    if (raw.maxTradeUsd !== undefined) override.maxTradeUsd = raw.maxTradeUsd
+    if (raw.enabled !== undefined) override.enabled = raw.enabled
+    if (Object.keys(override).length > 0) overrides[id] = override
+  }
+
+  const autoMode: Record<string, AutoModeSetting> = {}
+  for (const [id, raw] of Object.entries(input.autoMode)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) continue
+    if (!Number.isFinite(raw.thresholdUsd) || raw.thresholdUsd <= 0) {
+      throw new Error('Auto Mode threshold must be above $0.')
+    }
+    if (!Number.isFinite(raw.gapPct) || raw.gapPct <= 0 || raw.gapPct > CANDLE_HEIGHT_LIMIT_PCT) {
+      throw new Error('Auto Mode gap must be between 0.01% and 0.10% (candle height limit).')
+    }
+    autoMode[id] = {
+      enabled: raw.enabled === true,
+      thresholdUsd: raw.thresholdUsd,
+      gapPct: raw.gapPct,
+    }
+  }
+
+  return { customMarkets, overrides, autoMode }
+}
+
+/* ------------------------------------------------------------------ */
+/* Slow drift directive (press = slow continuous move)                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * the owner's drift rule (2026-12-20): pressing Drift UP / DOWN must NOT
+ * jump the candle at once. One press starts an even SLOWER drift in
+ * that direction — a little up, a little down from the natural
+ * deterministic series, but net movement keeps going the selected
+ * way until he presses again. Pressing the same direction again
+ * stops the drift; pressing the opposite direction reverses it.
+ * There is no margin % setting: the rate is fixed at
+ * DRIFT_RATE_PCT_PER_10S (0.1% per 10 seconds = 0.01%/second, five
+ * times slower than the previous 0.5%-per-10s default), gentle
+ * enough that the base series' natural wiggle stays visible along
+ * the way. The decisive move is reserved for the last-20-seconds
+ * Confirm UP / Confirm DOWN, which closes the confirmed colour no
+ * matter how far price sits from the open.
+ *
+ * A drift is an ordinary executed event (source 'gap', existing
+ * fields only — no firestore.rules change) whose document id
+ * encodes the directive:
+ *   drift-{createdMs}-{sequence}       start drifting (direction)
+ *   drift-stop-{createdMs}-{sequence}  stop drifting
+ * The price function INTEGRATES drift segments: a segment that
+ * started at S contributes a factor of
+ * 1 ± min(rate x elapsed/10s, 0.12)/100 at any time t, capped at 0.10%
+ * total per segment (the candle-height limit; at the
+ * fixed rate the cap is reached after ~8 minutes and the drift then rests). The
+ * segment ends at the next drift event (stop or reverse) and its
+ * factor then stays frozen, exactly like a gap that arrived
+ * gradually. Because the factor is a pure function of the event
+ * list and t, every device — including a late-joining client,
+ * historical candles and settlement at expiry — computes the
+ * identical price. The stored magnitudePct is ignored for drift
+ * (legacy events written with a selected margin % drift at the
+ * same fixed slow rate).
+ */
+export const DRIFT_RATE_WINDOW_MS = 10_000
+/**
+ * Fixed slow drift rate: 0.02% per 10 seconds (0.002%/second).
+ * The old 0.1%/10s compounded to ~0.6% inside one 1m candle —
+ * roughly ten normal candle bodies — which read as a giant,
+ * abnormally fast candle (the owner, 2026-12-27). At the new rate
+ * a full minute of drift moves ~0.10%, about two normal bodies,
+ * gliding gradually the whole way. The rate a segment runs at is
+ * stored in its start event's magnitudePct, so segments written
+ * before this change keep their historical rate and history does
+ * not move (see driftRateForEvent).
+ */
+export const DRIFT_RATE_PCT_PER_10S = 0.02
+/** Rate every pre-2026-12-27 drift segment ran at (history anchor). */
+export const LEGACY_DRIFT_RATE_PCT_PER_10S = 0.1
+
+/**
+ * Drift rate for one start event: the rate stored at press time.
+ * Only the two rates this app has ever written are honoured;
+ * anything else (legacy margin-sized magnitudes) keeps the
+ * historical fixed rate, exactly as the engine computed it then.
+ */
+export function driftRateForEvent(event: MarketEvent): number {
+  if (event.magnitudePct === DRIFT_RATE_PCT_PER_10S) return DRIFT_RATE_PCT_PER_10S
+  return LEGACY_DRIFT_RATE_PCT_PER_10S
+}
+/**
+ * Candle-height limit (the owner, 2026-12-27, screenshot): the big
+ * circled candles must never happen in Auto Mode or Admin control;
+ * the small circled candle is the maximum height, however many
+ * times he pushes. Second screenshot same day: candles still too
+ * big — the big circled candle is ~1.75x the small marked one, so
+ * the cap drops from 0.2% to 0.10% (estimate, disclosed), and that
+ * full height is only reached in the last 19 seconds of the minute
+ * (growth warp + push envelope below); before that, smaller. It binds EVERY push source equally —
+ * Auto deciding ramp/gap, Confirm ramp, drift, GAP taps, chained
+ * and already-stored oversized events — and the combined event
+ * multiplier change inside any one minute is clamped to it in
+ * computeEventMultiplier, so sources cannot compound past it.
+ * Pushing past it shows "Candle height limit crossed".
+ */
+export const CANDLE_HEIGHT_LIMIT_PCT = 0.10
+export const MAX_ADMIN_CANDLE_MOVE_PCT = CANDLE_HEIGHT_LIMIT_PCT
+
+/** Clamp one pushed factor to the 0.10% candle-height limit. */
+export function clampCandleHeightFactor(
+  factor: number,
+  limitPct: number = CANDLE_HEIGHT_LIMIT_PCT,
+): number {
+  if (!Number.isFinite(factor) || factor <= 0) return 1
+  return Math.min(1 + limitPct / 100, Math.max(1 - limitPct / 100, factor))
+}
+/** Total drift cap per segment (%) — the Admin candle-size limit. */
+export const MAX_DRIFT_TOTAL_PCT = MAX_ADMIN_CANDLE_MOVE_PCT
+
+const DRIFT_START_ID_RE = /^drift-(\d+)-(\d+)$/
+const DRIFT_STOP_ID_RE = /^drift-stop-(\d+)-(\d+)$/
+
+/** Deterministic id for a drift start/stop directive event. */
+export function buildDriftEventId(
+  action: 'start' | 'stop',
+  createdAtMs: number,
+  sequence: number,
+): string {
+  return action === 'start'
+    ? `drift-${createdAtMs}-${sequence}`
+    : `drift-stop-${createdAtMs}-${sequence}`
+}
+
+/** Parse a drift event id; null when it is not a drift directive. */
+export function parseDriftEventId(
+  eventId: string,
+): { action: 'start' | 'stop'; createdAtMs: number; sequence: number } | null {
+  const start = DRIFT_START_ID_RE.exec(eventId)
+  if (start) {
+    return { action: 'start', createdAtMs: Number(start[1]), sequence: Number(start[2]) }
+  }
+  const stop = DRIFT_STOP_ID_RE.exec(eventId)
+  if (stop) {
+    return { action: 'stop', createdAtMs: Number(stop[1]), sequence: Number(stop[2]) }
+  }
+  return null
+}
+
+/** True when the event is a drift start/stop directive. */
+export function isDriftEvent(e: MarketEvent): boolean {
+  return parseDriftEventId(e.id) !== null
+}
+
+export interface DriftSegment {
+  direction: Direction
+  /** Fixed drift rate (% per 10 seconds) — DRIFT_RATE_PCT_PER_10S. */
+  ratePct: number
+  startMs: number
+  /** Stop/reverse instant; null while the drift is still running. */
+  endMs: number | null
+  startEventId: string
+}
+
+/**
+ * Drift segments from the applied drift events, in time order. A
+ * start closes any segment already running at that instant (that
+ * is how reversing works — one tap, no separate stop needed); a
+ * stop closes the running segment and is ignored when none runs.
+ */
+const driftSegmentsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; segments: DriftSegment[] }
+>()
+
+export function driftSegments(events: readonly MarketEvent[]): DriftSegment[] {
+  const cached = driftSegmentsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.segments
+  const segments = computeDriftSegments(events)
+  driftSegmentsCache.set(events, { length: events.length, segments })
+  return segments
+}
+
+function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
+  const driftEvents = events
+    .filter((e) => isAppliedEvent(e) && isDriftEvent(e))
+    .slice()
+    .sort(
+      (a, b) =>
+        a.executeAtMs - b.executeAtMs ||
+        a.createdAtMs - b.createdAtMs ||
+        (parseDriftEventId(a.id)?.sequence ?? 0) -
+          (parseDriftEventId(b.id)?.sequence ?? 0),
+    )
+  const segments: DriftSegment[] = []
+  let open: DriftSegment | null = null
+  for (const event of driftEvents) {
+    const parsed = parseDriftEventId(event.id)
+    if (parsed === null) continue
+    if (open !== null) {
+      open.endMs = event.executeAtMs
+      segments.push(open)
+      open = null
+    }
+    if (parsed.action === 'start') {
+      open = {
+        direction: event.direction,
+        ratePct: driftRateForEvent(event),
+        startMs: event.executeAtMs,
+        endMs: null,
+        startEventId: event.id,
+      }
+    }
+  }
+  if (open !== null) segments.push(open)
+  return segments
+}
+
+/** Drift % accumulated by one segment up to `atMs` (capped). */
+export function driftSegmentPctAt(segment: DriftSegment, atMs: number): number {
+  const effectiveMs = segment.endMs !== null ? Math.min(atMs, segment.endMs) : atMs
+  const elapsedMs = effectiveMs - segment.startMs
+  if (elapsedMs <= 0) return 0
+  return Math.min(
+    (segment.ratePct * elapsedMs) / DRIFT_RATE_WINDOW_MS,
+    MAX_DRIFT_TOTAL_PCT,
+  )
+}
+
+function driftFactorFromSegments(
+  segments: readonly DriftSegment[],
+  atMs: number,
+): number {
+  let factor = 1
+  for (const segment of segments) {
+    if (atMs <= segment.startMs) continue
+    const pct = driftSegmentPctAt(segment, atMs)
+    if (pct > 0) factor *= 1 + (segment.direction === 'UP' ? 1 : -1) * (pct / 100)
+  }
+  return factor
+}
+
+/** Combined drift multiplier at `atMs` (1 when no drift has run). */
+export function driftFactorAt(events: readonly MarketEvent[], atMs: number): number {
+  return driftFactorFromSegments(driftSegments(events), atMs)
+}
+
+export interface ActiveDrift {
+  direction: Direction
+  ratePct: number
+  startMs: number
+  /** Drift % accumulated so far in this segment. */
+  driftedPct: number
+  /** True once the 0.10% height limit is reached (drift rests). */
+  capped: boolean
+}
+
+/** The drift running at `nowMs`, or null when none is active. */
+export function activeDrift(
+  events: readonly MarketEvent[],
+  nowMs: number,
+): ActiveDrift | null {
+  for (const segment of driftSegments(events)) {
+    if (segment.startMs > nowMs) continue
+    if (segment.endMs !== null && segment.endMs <= nowMs) continue
+    const driftedPct = driftSegmentPctAt(segment, nowMs)
+    return {
+      direction: segment.direction,
+      ratePct: segment.ratePct,
+      startMs: segment.startMs,
+      driftedPct,
+      capped: driftedPct >= MAX_DRIFT_TOTAL_PCT,
+    }
+  }
+  return null
+}
+
+/* ------------------------------------------------------------------ */
+/* Adjusted price series (deterministic base x event multipliers)      */
+/* ------------------------------------------------------------------ */
+
+/** An event only moves the price once it has been applied. */
+export function isAppliedEvent(e: MarketEvent): boolean {
+  return e.status === 'executed' || e.status === 'executing'
+}
+
+export function hasAppliedEvents(events: readonly MarketEvent[]): boolean {
+  return events.some(isAppliedEvent)
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Auto Mode slow ramp (last 19 seconds, tiny wicks, equal refund)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * the owner's Auto Mode refinements (2026-12-26):
+ * - No last-instant deciding GAP. From 19 seconds before the close
+ *   (or the whole candle on timeframes shorter than 19s) the candle
+ *   moves SLOWLY / NORMALLY toward the minority side, completing by
+ *   the close and crossing the majority side's entry extreme — so
+ *   the majority loses wherever its trades were taken, mid-candle
+ *   entries included. Trades taken after the ramp starts are folded
+ *   in by correction segments: the scheduler re-decides from the
+ *   latest totals and glides the projected close to the new target.
+ * - The ramp is a smoothstep factor (like the confirm ramp), never an
+ *   instant jump, and it completes just before the close, so the
+ *   deciding move leaves a very small/short wick: high/low come from
+ *   the natural series plus the ramp path endpoints only — no
+ *   pre/post jump extremes are folded in for auto events. A manual
+ *   GAP tap can still gap instantly.
+ * - Exactly equal UP/DOWN live totals (both > $0, equal to the cent):
+ *   not everyone loses. the owner clarified (2026-12-26 evening): the
+ *   candle closes AT one side's entry price level — where that
+ *   side's trade was opened — so that side is REFUNDED (stake back,
+ *   P&L $0, outcome REFUND) and the other side loses. The ramp
+ *   glides the projected close to that entry level (not beyond the
+ *   losing extreme), and a settlement marker event every client
+ *   reads the same way guarantees the outcomes when entries differ
+ *   or the 0.10% height cap keeps the close short of the level. This
+ *   applies whenever Auto is enabled for the market (no threshold
+ *   for the equal case — the owner set none).
+ *
+ * Event ids (source 'auto', existing fields only, no rules change):
+ *   auto-ramp-{timeframeSeconds}-{candleCloseMs}-{index}
+ *     one ramp segment; index counts existing segments for that
+ *     close, so duplicate admin clients writing the same correction
+ *     collide on the same id and the transaction keeps one.
+ *   auto-equal-{timeframeSeconds}-{candleCloseMs}-{index}-{up|down|none}
+ *     settlement marker: the named side is refunded at that close
+ *     ('none' clears an earlier marker when totals stop being equal).
+ *     The marker never moves the price (magnitude is the 0.01 marker).
+ * A manual Confirm directive for the same close truncates any auto
+ * ramp at the press instant (factor freezes where it reached) and
+ * voids the equal marker — manual confirm stays decisive.
+ */
+export const AUTO_RAMP_WINDOW_MS = 19_000
+/** Stop writing auto segments this close to the close (delivery). */
+export const AUTO_RAMP_CUTOFF_MS = 250
+
+/** Ramp window for a candle: last 19s, or the whole short candle. */
+export function autoRampWindowMs(timeframeSeconds: number): number {
+  return Math.min(AUTO_RAMP_WINDOW_MS, timeframeSeconds * 1000)
+}
+
+/** True when the auto ramp for this close may start / be corrected. */
+export function isAutoRampWindow(
+  nowMs: number,
+  candleCloseMs: number,
+  timeframeSeconds: number,
+): boolean {
+  const msToClose = candleCloseMs - nowMs
+  return msToClose <= autoRampWindowMs(timeframeSeconds) && msToClose >= AUTO_RAMP_CUTOFF_MS
+}
+
+/**
+ * Post-close grace for the Auto sweep (the owner's $1 UP + $1 DOWN test,
+ * 2026-12-26): a trade placed in the last 1-2 seconds publishes to
+ * liveTrades and reaches the admin client by snapshot — that can
+ * land just AFTER the candle close. Settlement waits 3s, so the
+ * sweep keeps deciding a close for this long after it: the equal
+ * refund marker (and only the marker — a ramp segment starting
+ * after the close cannot move that candle) can still be written
+ * and reach the trader before settlement. Without this, a
+ * last-second equal pair silently settled by ordinary price.
+ */
+export const AUTO_POST_CLOSE_GRACE_MS = 2000
+
+/** Sweep window: ramp window, the final instants, + post-close grace. */
+export function isAutoSweepWindow(
+  nowMs: number,
+  candleCloseMs: number,
+  timeframeSeconds: number,
+): boolean {
+  const msToClose = candleCloseMs - nowMs
+  return (
+    msToClose <= autoRampWindowMs(timeframeSeconds) &&
+    msToClose >= -AUTO_POST_CLOSE_GRACE_MS
+  )
+}
+
+export function buildAutoRampEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  index: number,
+): string {
+  return `auto-ramp-${timeframeSeconds}-${candleCloseMs}-${index}`
+}
+
+const AUTO_RAMP_ID_RE = /^auto-ramp-(\d+)-(\d+)-(\d+)$/
+
+export function parseAutoRampEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  index: number
+} | null {
+  const match = AUTO_RAMP_ID_RE.exec(eventId)
+  if (!match) return null
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  const index = Number(match[3])
+  if (timeframeSeconds <= 0 || candleCloseMs <= 0) return null
+  return { timeframeSeconds, candleCloseMs, index }
+}
+
+export function isAutoRampEvent(e: MarketEvent): boolean {
+  return parseAutoRampEventId(e.id) !== null
+}
+
+/**
+ * Exact float64 <-> 16 hex chars, so the refund entry level can
+ * ride inside the marker event id with ZERO rounding (Firestore
+ * rules allow no extra event fields, and magnitudePct is capped
+ * at 15 — an entry price like 122.52 cannot ride there). the owner
+ * (2026-12-26 late): the equal close must land EXACTLY on the
+ * refund side's entry line, not slightly above/below/between the
+ * two trades — the pin below needs the level bit-exact.
+ */
+function encodeEntryLevelHex(level: number): string {
+  const view = new DataView(new ArrayBuffer(8))
+  view.setFloat64(0, level)
+  let hex = ''
+  for (let i = 0; i < 8; i++) hex += view.getUint8(i).toString(16).padStart(2, '0')
+  return hex
+}
+
+function decodeEntryLevelHex(hex: string): number | null {
+  if (!/^[0-9a-f]{16}$/.test(hex)) return null
+  const view = new DataView(new ArrayBuffer(8))
+  for (let i = 0; i < 8; i++) view.setUint8(i, parseInt(hex.slice(i * 2, i * 2 + 2), 16))
+  const level = view.getFloat64(0)
+  return Number.isFinite(level) && level > 0 ? level : null
+}
+
+export function buildAutoEqualEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  index: number,
+  refundDirection: Direction | null,
+  refundEntryLevel?: number | null,
+): string {
+  const side = refundDirection === null ? 'none' : refundDirection.toLowerCase()
+  const base = `auto-equal-${timeframeSeconds}-${candleCloseMs}-${index}-${side}`
+  if (
+    refundDirection === null ||
+    refundEntryLevel === null ||
+    refundEntryLevel === undefined ||
+    !Number.isFinite(refundEntryLevel) ||
+    refundEntryLevel <= 0
+  ) {
+    return base
+  }
+  return `${base}-${encodeEntryLevelHex(refundEntryLevel)}`
+}
+
+const AUTO_EQUAL_ID_RE = /^auto-equal-(\d+)-(\d+)-(\d+)-(up|down|none)(?:-([0-9a-f]{16}))?$/
+
+export function parseAutoEqualEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  index: number
+  refundDirection: Direction | null
+  /** Refund side's entry price level, bit-exact; null on old ids. */
+  refundEntryLevel: number | null
+} | null {
+  const match = AUTO_EQUAL_ID_RE.exec(eventId)
+  if (!match) return null
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  if (timeframeSeconds <= 0 || candleCloseMs <= 0) return null
+  return {
+    timeframeSeconds,
+    candleCloseMs,
+    index: Number(match[3]),
+    refundDirection:
+      match[4] === 'none' ? null : match[4] === 'up' ? 'UP' : 'DOWN',
+    refundEntryLevel: match[5] ? decodeEntryLevelHex(match[5]) : null,
+  }
+}
+
+export function isAutoEqualEvent(e: MarketEvent): boolean {
+  return parseAutoEqualEventId(e.id) !== null
+}
+
+/**
+ * Instant an auto ramp completes: just before the close (hold-back
+ * 2% of the span, clamped 25ms..250ms), so the full target is in
+ * place for settlement and almost no post-ramp movement can grow a
+ * wick beyond the close.
+ */
+export function autoRampEndMs(startMs: number, candleCloseMs: number): number {
+  const durationMs = candleCloseMs - startMs
+  if (durationMs <= 0) return startMs
+  const holdBackMs = Math.min(Math.max(durationMs * 0.02, 25), 250, durationMs * 0.5)
+  return candleCloseMs - holdBackMs
+}
+
+export interface AutoRampSegment {
+  eventId: string
+  direction: Direction
+  timeframeSeconds: number
+  candleCloseMs: number
+  index: number
+  startMs: number
+  endMs: number
+  /** Compounded factor this segment contributes at completion. */
+  fullFactor: number
+  /** Manual confirm for the same close froze the ramp here. */
+  truncateMs: number | null
+}
+
+const autoRampSegmentsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; segments: AutoRampSegment[] }
+>()
+
+/** Auto ramp segments from the applied events, in start order. */
+export function autoRampSegments(
+  events: readonly MarketEvent[],
+): AutoRampSegment[] {
+  const cached = autoRampSegmentsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.segments
+  // Manual confirm instants per close: a confirm truncates the auto
+  // ramp for that close (manual stays decisive, latest confirm wins
+  // through its own ramp + hold).
+  const manualAtByClose = new Map<number, number>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const directive = parseCandleDirectiveEventId(event.id)
+    if (directive === null) continue
+    const existing = manualAtByClose.get(directive.candleCloseMs)
+    if (existing === undefined || event.executeAtMs < existing) {
+      manualAtByClose.set(directive.candleCloseMs, event.executeAtMs)
+    }
+  }
+  const segments: AutoRampSegment[] = []
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const parsed = parseAutoRampEventId(event.id)
+    if (parsed === null) continue
+    const manualAt = manualAtByClose.get(parsed.candleCloseMs)
+    segments.push({
+      eventId: event.id,
+      direction: event.direction,
+      timeframeSeconds: parsed.timeframeSeconds,
+      candleCloseMs: parsed.candleCloseMs,
+      index: parsed.index,
+      startMs: event.executeAtMs,
+      endMs: autoRampEndMs(event.executeAtMs, parsed.candleCloseMs),
+      fullFactor:
+        1 + (event.direction === 'UP' ? 1 : -1) * (event.magnitudePct / 100),
+      truncateMs:
+        manualAt === undefined
+          ? null
+          : Math.max(event.executeAtMs, manualAt),
+    })
+  }
+  segments.sort(
+    (a, b) => a.startMs - b.startMs || a.candleCloseMs - b.candleCloseMs || a.index - b.index,
+  )
+  autoRampSegmentsCache.set(events, { length: events.length, segments })
+  return segments
+}
+
+/** Eased ramp progress 0..1 of one auto segment at `atMs`. */
+export function autoRampProgressAt(segment: AutoRampSegment, atMs: number): number {
+  let effectiveMs = Math.min(atMs, segment.endMs)
+  if (segment.truncateMs !== null) effectiveMs = Math.min(effectiveMs, segment.truncateMs)
+  if (effectiveMs <= segment.startMs) return 0
+  const spanMs = segment.endMs - segment.startMs
+  if (spanMs <= 0) return 1
+  const raw = Math.min(1, (effectiveMs - segment.startMs) / spanMs)
+  return raw * raw * (3 - 2 * raw)
+}
+
+function autoRampFactorFromSegments(
+  segments: readonly AutoRampSegment[],
+  atMs: number,
+): number {
+  // Per-close cap: however many correction segments Auto wrote for
+  // one candle (including old oversized ones), their combined
+  // applied effect on that candle never exceeds the 0.10% height
+  // limit — the already-happened big candle renders within limit
+  // on every device with no removal tap needed.
+  const byClose = new Map<number, number>()
+  for (const segment of segments) {
+    if (atMs <= segment.startMs) continue
+    const progress = autoRampProgressAt(segment, atMs)
+    if (progress > 0) {
+      byClose.set(
+        segment.candleCloseMs,
+        (byClose.get(segment.candleCloseMs) ?? 1) *
+          Math.pow(segment.fullFactor, progress),
+      )
+    }
+  }
+  let factor = 1
+  for (const groupFactor of byClose.values()) {
+    factor *= clampCandleHeightFactor(groupFactor)
+  }
+  return factor
+}
+
+/** Combined auto-ramp multiplier at `atMs` (1 when none running). */
+export function autoRampFactorAt(
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  return autoRampFactorFromSegments(autoRampSegments(events), atMs)
+}
+
+/**
+ * Applied (0.10%-clamped) auto-ramp factor of ONE close's segments at
+ * `atMs` — the equal pin counts this against the height limit so
+ * segments + pin together never push a candle past 0.10%.
+ */
+export function autoRampGroupFactorAt(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+  atMs: number,
+): number {
+  let group = 1
+  for (const segment of autoRampSegments(events)) {
+    if (segment.candleCloseMs !== candleCloseMs) continue
+    if (atMs <= segment.startMs) continue
+    const progress = autoRampProgressAt(segment, atMs)
+    if (progress > 0) group *= Math.pow(segment.fullFactor, progress)
+  }
+  return clampCandleHeightFactor(group)
+}
+
+/** Next segment/marker index for one close (duplicate-client guard). */
+export function nextAutoEventIndex(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): number {
+  let max = -1
+  for (const event of events) {
+    const ramp = parseAutoRampEventId(event.id)
+    if (ramp !== null && ramp.candleCloseMs === candleCloseMs) {
+      max = Math.max(max, ramp.index)
+    }
+    const equal = parseAutoEqualEventId(event.id)
+    if (equal !== null && equal.candleCloseMs === candleCloseMs) {
+      max = Math.max(max, equal.index)
+    }
+    const majority = parseAutoMajorityEventId(event.id)
+    if (majority !== null && majority.candleCloseMs === candleCloseMs) {
+      max = Math.max(max, majority.index)
+    }
+  }
+  return max + 1
+}
+
+/**
+ * The equal-totals refund side in force for one close, from the
+ * latest applied marker — or null when there is no marker, the
+ * marker was cleared ('none'), or a manual Confirm after the marker
+ * took the close over. Every client settles from this same answer:
+ * refund side = stake back / P&L $0 / REFUND, other side = LOSS.
+ * The candle itself closes at the refund side's entry price level;
+ * the marker keeps the outcomes exact when that side's entries
+ * differ from each other or the height cap intervenes.
+ */
+interface LatestEqualMarker {
+  index: number
+  executeAtMs: number
+  timeframeSeconds: number
+  candleCloseMs: number
+  refund: Direction | null
+  refundEntryLevel: number | null
+}
+
+/** Latest equal marker for one close, or null (cleared/manual-void). */
+function latestEqualMarkerForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): LatestEqualMarker | null {
+  let latest: LatestEqualMarker | null = null
+  let manualAt: number | null = null
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const marker = parseAutoEqualEventId(event.id)
+    if (marker !== null && Math.abs(marker.candleCloseMs - candleCloseMs) <= 999) {
+      if (
+        latest === null ||
+        marker.index > latest.index ||
+        (marker.index === latest.index && event.executeAtMs > latest.executeAtMs)
+      ) {
+        latest = {
+          index: marker.index,
+          executeAtMs: event.executeAtMs,
+          timeframeSeconds: marker.timeframeSeconds,
+          candleCloseMs: marker.candleCloseMs,
+          refund: marker.refundDirection,
+          refundEntryLevel: marker.refundEntryLevel,
+        }
+      }
+      continue
+    }
+    const directive = parseCandleDirectiveEventId(event.id)
+    if (directive !== null && Math.abs(directive.candleCloseMs - candleCloseMs) <= 999) {
+      if (manualAt === null || event.executeAtMs > manualAt) manualAt = event.executeAtMs
+    }
+  }
+  if (latest === null) return null
+  if (manualAt !== null && manualAt > latest.executeAtMs) return null
+  return latest
+}
+
+export function equalRefundDirectionForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): Direction | null {
+  return latestEqualMarkerForClose(events, candleCloseMs)?.refund ?? null
+}
+
+/* ------------------------------------------------------------------ */
+/* Majority settlement marker (2026-12-27)                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Majority/one-sided settlement guarantee, mirroring the equal
+ * marker: the last-19s ramp moves the candle toward the minority
+ * side and aims beyond the majority entries, but the 0.10% height
+ * cap can stop it short when entries sit farther than the cap
+ * allows — then price alone could still profit the majority. The
+ * marker event (source 'auto', existing fields only) names the
+ * LOSING (majority) side for that close; every client settles
+ * majority trades LOSS and minority trades WIN exactly, whatever
+ * the capped close price did. 'none' clears it when totals stop
+ * deciding that way; a manual Confirm after the marker voids it.
+ *   auto-majority-{timeframeSeconds}-{candleCloseMs}-{index}-{up|down|none}[-{targetHex}]
+ *
+ * Height-close PIN (the owner, 2026-12-27 evening): direction toward
+ * the minority was right, but majority DOWN trades taken from above
+ * still profited BY PRICE — the natural series had run opposite, so
+ * the 0.10% push cap was spent just getting back toward the open and
+ * the close never became the height-limit candle beyond the entries.
+ * The marker now also carries the exact close target bit-exact
+ * (farther of open +/- height limit and majority extreme + margin,
+ * clamped to the height limit from the open). The engine glides a
+ * residual pin factor in the last 19s so price(close-1ms) == target
+ * exactly: body height from the open is the height limit, majority
+ * loses by price whenever its entries sit inside that height, and
+ * the marker settlement remains the backstop when they sit beyond.
+ */
+export function buildAutoMajorityEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  index: number,
+  losingDirection: Direction | null,
+  targetLevel?: number | null,
+): string {
+  const side = losingDirection === null ? 'none' : losingDirection.toLowerCase()
+  const base = `auto-majority-${timeframeSeconds}-${candleCloseMs}-${index}-${side}`
+  if (
+    losingDirection === null ||
+    targetLevel === null ||
+    targetLevel === undefined ||
+    !Number.isFinite(targetLevel) ||
+    targetLevel <= 0
+  ) {
+    return base
+  }
+  return `${base}-${encodeEntryLevelHex(targetLevel)}`
+}
+
+const AUTO_MAJORITY_ID_RE =
+  /^auto-majority-(\d+)-(\d+)-(\d+)-(up|down|none)(?:-([0-9a-f]{16}))?$/
+
+export function parseAutoMajorityEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  index: number
+  losingDirection: Direction | null
+  /** Exact height-close target level, bit-exact; null on old ids. */
+  targetLevel: number | null
+} | null {
+  const match = AUTO_MAJORITY_ID_RE.exec(eventId)
+  if (!match) return null
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  if (timeframeSeconds <= 0 || candleCloseMs <= 0) return null
+  return {
+    timeframeSeconds,
+    candleCloseMs,
+    index: Number(match[3]),
+    losingDirection:
+      match[4] === 'none' ? null : match[4] === 'up' ? 'UP' : 'DOWN',
+    targetLevel: match[5] ? decodeEntryLevelHex(match[5]) : null,
+  }
+}
+
+export function isAutoMajorityEvent(e: MarketEvent): boolean {
+  return parseAutoMajorityEventId(e.id) !== null
+}
+
+interface LatestMajorityMarker {
+  index: number
+  executeAtMs: number
+  timeframeSeconds: number
+  candleCloseMs: number
+  losing: Direction | null
+  targetLevel: number | null
+}
+
+function latestMajorityMarkerForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): LatestMajorityMarker | null {
+  let latest: LatestMajorityMarker | null = null
+  let manualAt: number | null = null
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const marker = parseAutoMajorityEventId(event.id)
+    if (marker !== null && Math.abs(marker.candleCloseMs - candleCloseMs) <= 999) {
+      if (
+        latest === null ||
+        marker.index > latest.index ||
+        (marker.index === latest.index && event.executeAtMs > latest.executeAtMs)
+      ) {
+        latest = {
+          index: marker.index,
+          executeAtMs: event.executeAtMs,
+          timeframeSeconds: marker.timeframeSeconds,
+          candleCloseMs: marker.candleCloseMs,
+          losing: marker.losingDirection,
+          targetLevel: marker.targetLevel,
+        }
+      }
+      continue
+    }
+    const directive = parseCandleDirectiveEventId(event.id)
+    if (directive !== null && Math.abs(directive.candleCloseMs - candleCloseMs) <= 999) {
+      if (manualAt === null || event.executeAtMs > manualAt) manualAt = event.executeAtMs
+    }
+  }
+  if (latest === null) return null
+  if (manualAt !== null && manualAt > latest.executeAtMs) return null
+  return latest
+}
+
+/** Majority (losing) side marked for one close, or null. */
+export function majorityLosingDirectionForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): Direction | null {
+  return latestMajorityMarkerForClose(events, candleCloseMs)?.losing ?? null
+}
+
+export interface MajorityClosePin {
+  losingDirection: Direction
+  targetLevel: number
+  timeframeSeconds: number
+  candleCloseMs: number
+  startMs: number
+  endMs: number
+}
+
+function majorityPinFromMarker(
+  marker: LatestMajorityMarker,
+): MajorityClosePin | null {
+  if (marker.losing === null || marker.targetLevel === null) return null
+  const windowStartMs =
+    marker.candleCloseMs - autoRampWindowMs(marker.timeframeSeconds)
+  const startMs =
+    marker.executeAtMs < marker.candleCloseMs
+      ? Math.max(windowStartMs, marker.executeAtMs)
+      : windowStartMs
+  return {
+    losingDirection: marker.losing,
+    targetLevel: marker.targetLevel,
+    timeframeSeconds: marker.timeframeSeconds,
+    candleCloseMs: marker.candleCloseMs,
+    startMs,
+    endMs: autoRampEndMs(startMs, marker.candleCloseMs),
+  }
+}
+
+/** Height-close pin in force for one close, or null. */
+export function majorityPinForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): MajorityClosePin | null {
+  const marker = latestMajorityMarkerForClose(events, candleCloseMs)
+  return marker === null ? null : majorityPinFromMarker(marker)
+}
+
+const majorityPinsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; pins: MajorityClosePin[] }
+>()
+
+/** Every close's majority height-close pin, in close order. */
+export function majorityClosePins(
+  events: readonly MarketEvent[],
+): MajorityClosePin[] {
+  const cached = majorityPinsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.pins
+  const closes = new Set<number>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const marker = parseAutoMajorityEventId(event.id)
+    if (marker !== null && marker.losingDirection !== null) {
+      closes.add(marker.candleCloseMs)
+    }
+  }
+  const pins: MajorityClosePin[] = []
+  for (const closeMs of closes) {
+    const pin = majorityPinForClose(events, closeMs)
+    if (pin !== null) pins.push(pin)
+  }
+  pins.sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+  for (let i = 1; i < pins.length; i++) {
+    if (pins[i].startMs < pins[i - 1].candleCloseMs) {
+      pins[i] = {
+        ...pins[i],
+        startMs: pins[i - 1].candleCloseMs,
+        endMs: autoRampEndMs(pins[i - 1].candleCloseMs, pins[i].candleCloseMs),
+      }
+    }
+  }
+  majorityPinsCache.set(events, { length: events.length, pins })
+  return pins
+}
+
+/**
+ * Clamp an Auto deciding target to the height limit from the candle
+ * open: the close becomes the height-limit candle (open +/- 0.10%)
+ * and crosses majority entries inside that height; entries beyond
+ * it are settled by the majority marker instead of a taller candle.
+ */
+export function autoHeightCloseTarget(
+  direction: Direction,
+  targetPrice: number,
+  candleOpenPrice: number | null | undefined,
+): number {
+  if (
+    candleOpenPrice === null ||
+    candleOpenPrice === undefined ||
+    !Number.isFinite(candleOpenPrice) ||
+    candleOpenPrice <= 0 ||
+    !Number.isFinite(targetPrice) ||
+    targetPrice <= 0
+  ) {
+    return targetPrice
+  }
+  const limit = CANDLE_HEIGHT_LIMIT_PCT / 100
+  return direction === 'UP'
+    ? Math.min(targetPrice, candleOpenPrice * (1 + limit))
+    : Math.max(targetPrice, candleOpenPrice * (1 - limit))
+}
+
+/**
+ * The Auto settlement directive in force for one close — equal
+ * refund or majority-loses, whichever marker is latest (index,
+ * then write instant). Null = ordinary price settlement.
+ */
+export type AutoSettlementDirective =
+  | { kind: 'equal'; refundDirection: Direction }
+  | { kind: 'majority'; losingDirection: Direction }
+
+export function autoSettlementDirectiveForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): AutoSettlementDirective | null {
+  const equal = latestEqualMarkerForClose(events, candleCloseMs)
+  const majority = latestMajorityMarkerForClose(events, candleCloseMs)
+  if (equal !== null && majority !== null) {
+    const equalWins =
+      equal.index > majority.index ||
+      (equal.index === majority.index && equal.executeAtMs >= majority.executeAtMs)
+    if (equalWins) {
+      return equal.refund === null
+        ? null
+        : { kind: 'equal', refundDirection: equal.refund }
+    }
+    return majority.losing === null
+      ? null
+      : { kind: 'majority', losingDirection: majority.losing }
+  }
+  if (equal?.refund != null) return { kind: 'equal', refundDirection: equal.refund }
+  if (majority?.losing != null) {
+    return { kind: 'majority', losingDirection: majority.losing }
+  }
+  return null
+}
+
+/**
+ * Equal-close PIN (the owner, 2026-12-26 late: "closing happens
+ * slightly above or below or between the 2 trades — closing does
+ * not happen on any one side's trade"). The correction-segment
+ * ramp alone could miss the entry line: the 0.01% minimum event
+ * magnitude overshot tiny corrections, the 0.005% deadband left
+ * the close off the line, the per-close 0.10% group clamp truncated
+ * stacked corrections, a stale snapshot re-aimed from old totals,
+ * and a last-second pair decided in the post-close grace got a
+ * marker with NO price move at all. The pin removes every one of
+ * those misses: the marker carries the refund entry level
+ * bit-exact in its id, and the price engine glides a residual
+ * factor (smoothstep, last-19s window, tiny wick) chosen so
+ * price(close - 1ms) == entry level EXACTLY, whatever the
+ * segments/natural series did. A marker written in the post-close
+ * grace pins retroactively over the last-19s window, so the
+ * closed candle's close edge sits on the refund entry line on
+ * every device. The 0.10% candle-height limit still wins: when the
+ * entry sits farther than the limit allows (counting the auto
+ * segments already applied for that close), the pin stops at the
+ * limit and the settlement marker still refunds/loses exactly.
+ */
+export interface EqualClosePin {
+  refundDirection: Direction
+  entryLevel: number
+  timeframeSeconds: number
+  candleCloseMs: number
+  /** Glide start: marker write instant, or window start if late. */
+  startMs: number
+  /** Glide end: just before the close (full factor by close-1). */
+  endMs: number
+}
+
+function pinFromMarker(marker: LatestEqualMarker): EqualClosePin | null {
+  if (marker.refund === null || marker.refundEntryLevel === null) return null
+  const windowStartMs = marker.candleCloseMs - autoRampWindowMs(marker.timeframeSeconds)
+  // Pre-close marker: glide from its write instant (no rewriting
+  // the already-seen path). Post-close grace marker: glide
+  // retroactively over the whole ramp window so the closed candle
+  // still lands on the entry line.
+  const startMs =
+    marker.executeAtMs < marker.candleCloseMs
+      ? Math.max(windowStartMs, marker.executeAtMs)
+      : windowStartMs
+  return {
+    refundDirection: marker.refund,
+    entryLevel: marker.refundEntryLevel,
+    timeframeSeconds: marker.timeframeSeconds,
+    candleCloseMs: marker.candleCloseMs,
+    startMs,
+    endMs: autoRampEndMs(startMs, marker.candleCloseMs),
+  }
+}
+
+/** Pin in force for one close, or null (no marker/level/manual). */
+export function equalPinForClose(
+  events: readonly MarketEvent[],
+  candleCloseMs: number,
+): EqualClosePin | null {
+  const marker = latestEqualMarkerForClose(events, candleCloseMs)
+  return marker === null ? null : pinFromMarker(marker)
+}
+
+const equalPinsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; pins: EqualClosePin[] }
+>()
+
+/** Every close's pin (latest marker per close), in close order. */
+export function equalClosePins(
+  events: readonly MarketEvent[],
+): EqualClosePin[] {
+  const cached = equalPinsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.pins
+  const closes = new Set<number>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const marker = parseAutoEqualEventId(event.id)
+    if (marker !== null && marker.refundDirection !== null) {
+      closes.add(marker.candleCloseMs)
+    }
+  }
+  const pins: EqualClosePin[] = []
+  for (const closeMs of closes) {
+    const pin = equalPinForClose(events, closeMs)
+    if (pin !== null) pins.push(pin)
+  }
+  pins.sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+  // Overlapping windows (closes seconds apart): a later pin must
+  // not start gliding before the earlier pin's close, or its
+  // partial factor would pull the earlier close off its entry.
+  for (let i = 1; i < pins.length; i++) {
+    if (pins[i].startMs < pins[i - 1].candleCloseMs) {
+      pins[i] = {
+        ...pins[i],
+        startMs: pins[i - 1].candleCloseMs,
+        endMs: autoRampEndMs(pins[i - 1].candleCloseMs, pins[i].candleCloseMs),
+      }
+    }
+  }
+  equalPinsCache.set(events, { length: events.length, pins })
+  return pins
+}
+
+/** Eased pin progress 0..1 at `atMs` (full from endMs onwards). */
+export function equalPinProgressAt(
+  pin: { startMs: number; endMs: number },
+  atMs: number,
+): number {
+  if (atMs <= pin.startMs) return 0
+  if (atMs >= pin.endMs) return 1
+  const spanMs = pin.endMs - pin.startMs
+  if (spanMs <= 0) return 1
+  const raw = Math.min(1, (atMs - pin.startMs) / spanMs)
+  return raw * raw * (3 - 2 * raw)
+}
+
+/**
+ * Same-instant instant-event groups with each group's net factor
+ * clamped to the 0.10% candle-height limit. This is the engine
+ * guarantee behind "you remove it" (the owner, 2026-12-26): an old
+ * oversized GAP / chained push already in Firestore renders
+ * within the limit on every device immediately — no removal
+ * option, no tap from the owner. Later separate pushes are their own
+ * groups (the Admin Panel blocks pushing one candle past the
+ * limit; see candleHeightLimitState).
+ */
+export interface CappedInstantGroup {
+  executeAtMs: number
+  factor: number
+}
+
+const instantGroupsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; groups: CappedInstantGroup[] }
+>()
+
+export function cappedInstantGroups(
+  events: readonly MarketEvent[],
+): CappedInstantGroup[] {
+  const cached = instantGroupsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.groups
+  const byInstant = new Map<number, number>()
+  for (const e of events) {
+    if (
+      !isAppliedEvent(e) ||
+      isDriftEvent(e) ||
+      isConfirmRampEvent(e) ||
+      isAutoRampEvent(e) ||
+      isAutoEqualEvent(e) ||
+      isAutoMajorityEvent(e)
+    ) {
+      continue
+    }
+    const factor =
+      1 + (e.direction === 'UP' ? 1 : -1) * (e.magnitudePct / 100)
+    byInstant.set(e.executeAtMs, (byInstant.get(e.executeAtMs) ?? 1) * factor)
+  }
+  const groups = [...byInstant.entries()]
+    .map(([executeAtMs, factor]) => ({
+      executeAtMs,
+      factor: clampCandleHeightFactor(factor),
+    }))
+    .sort((a, b) => a.executeAtMs - b.executeAtMs)
+  instantGroupsCache.set(events, { length: events.length, groups })
+  return groups
+}
+
+/** Capped instant-event multiplier at `atMs`. */
+export function instantEventFactorAt(
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  let factor = 1
+  for (const group of cappedInstantGroups(events)) {
+    if (group.executeAtMs > atMs) break
+    factor *= group.factor
+  }
+  return factor
+}
+
+/** Raw combined event multiplier before the height limiter. */
+function rawEventMultiplier(events: readonly MarketEvent[], atMs: number): number {
+  return (
+    instantEventFactorAt(events, atMs) *
+    driftFactorAt(events, atMs) *
+    confirmRampFactorAt(events, atMs) *
+    autoRampFactorAt(events, atMs)
+  )
+}
+
+const MINUTE_MS = 60_000
+const minuteBaseCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; bases: Map<number, number> }
+>()
+
+/**
+ * Applied multiplier at a minute start, carrying the limiter
+ * forward minute by minute so the price never jumps at a minute
+ * boundary: each minute the combined push (GAP + Drift + Confirm
+ * + Auto, however many times pressed, including old oversized
+ * stored events) may change the multiplier by at most the
+ * 0.10% candle-height limit from that minute's start.
+ */
+function appliedMultiplierAtMinuteStart(
+  events: readonly MarketEvent[],
+  minuteStartMs: number,
+): number {
+  let earliest = Infinity
+  for (const e of events) {
+    if (isAppliedEvent(e) && e.executeAtMs < earliest) earliest = e.executeAtMs
+  }
+  if (!Number.isFinite(earliest) || minuteStartMs <= earliest) {
+    return rawEventMultiplier(events, minuteStartMs)
+  }
+  let cache = minuteBaseCache.get(events)
+  if (cache === undefined || cache.length !== events.length) {
+    cache = { length: events.length, bases: new Map() }
+    minuteBaseCache.set(events, cache)
+  }
+  const hit = cache.bases.get(minuteStartMs)
+  if (hit !== undefined) return hit
+  // Walk forward from the latest cached minute (or the first event
+  // minute) so long histories stay O(minutes since first event)
+  // once, then cached.
+  let startMinute = Math.floor(earliest / MINUTE_MS) * MINUTE_MS
+  let applied = rawEventMultiplier(events, startMinute)
+  for (const [minute, value] of cache.bases) {
+    if (minute <= minuteStartMs && minute > startMinute) {
+      startMinute = minute
+      applied = value
+    }
+  }
+  for (let m = startMinute; m < minuteStartMs; m += MINUTE_MS) {
+    const rawStart = rawEventMultiplier(events, m)
+    const rawEnd = rawEventMultiplier(events, m + MINUTE_MS)
+    const ratio = rawStart > 0 ? rawEnd / rawStart : 1
+    applied *= clampCandleHeightFactor(ratio)
+    cache.bases.set(m + MINUTE_MS, applied)
+  }
+  return applied
+}
+
+/**
+ * Event multiplier at `atMs`: capped same-instant instant groups
+ * times drift / confirm-ramp / auto-ramp factors, then the
+ * candle-height limiter — the combined change inside any one
+ * minute never exceeds 0.10%, however many pushes or sources
+ * compound, so no candle can become giant (the owner,
+ * 2026-12-27). 1 when nothing has fired.
+ */
+/**
+ * Push growth envelope (the owner, 2026-12-27): full candle height
+ * only in the last 19 seconds, smaller before. A push applied
+ * inside a minute shows 70% of its move before the last 19s and
+ * grows to 100% by the close; pushes from earlier minutes are
+ * already in the base at full size, so nothing jumps at boundaries
+ * and settlement at the close sees the full move.
+ */
+export function candleGrowthEnvelope(atMs: number): number {
+  const elapsedSec = (atMs - Math.floor(atMs / MINUTE_MS) * MINUTE_MS) / 1000
+  if (elapsedSec <= 41) return 0.7
+  return 0.7 + (0.3 * Math.min(18, elapsedSec - 41)) / 18
+}
+
+export function computeEventMultiplier(
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  const minuteStartMs = Math.floor(atMs / MINUTE_MS) * MINUTE_MS
+  const rawStart = rawEventMultiplier(events, minuteStartMs)
+  const raw = rawEventMultiplier(events, atMs)
+  if (rawStart <= 0 || raw <= 0) return raw
+  const base = appliedMultiplierAtMinuteStart(events, minuteStartMs)
+  const clamped = clampCandleHeightFactor(raw / rawStart)
+  return base * Math.exp(Math.log(clamped) * candleGrowthEnvelope(atMs))
+}
+
+/**
+ * How far Admin/Auto pushes have already moved the running candle
+ * (event-multiplier change since bucket start, projected to the
+ * close so an in-flight confirm ramp counts in full), and whether
+ * pushing further in `direction` would cross the 0.10% candle-height
+ * limit. The Admin Panel shows "Candle height limit crossed" and
+ * blocks the push when this is true (the owner, 2026-12-26).
+ */
+export function candleHeightLimitState(
+  events: readonly MarketEvent[],
+  bucketStartMs: number,
+  closeMs: number,
+  nowMs: number,
+  direction: Direction,
+): { pushedPct: number; limitCrossed: boolean } {
+  const startFactor = computeEventMultiplier(events, bucketStartMs)
+  const projectedFactor = computeEventMultiplier(
+    events,
+    Math.max(nowMs, closeMs - 1),
+  )
+  const ratio = startFactor > 0 ? projectedFactor / startFactor : 1
+  const pushedPct = (ratio - 1) * 100
+  const limitCrossed =
+    direction === 'UP'
+      ? pushedPct >= CANDLE_HEIGHT_LIMIT_PCT - 1e-9
+      : pushedPct <= -CANDLE_HEIGHT_LIMIT_PCT + 1e-9
+  return { pushedPct, limitCrossed }
+}
+
+/**
+ * Base series price at `atMs` BEFORE admin-event multipliers: the
+ * Admin-uploaded OHLC chart when one is enabled for this market
+ * (uploadedChart.ts — deterministic, looping, same on every
+ * device), otherwise the built-in deterministic series.
+ */
+export function basePriceAtMs(symbol: string, basePrice: number, atMs: number): number {
+  const uploaded = activeUploadedChart(symbol)
+  if (uploaded !== null) return uploadedPriceAtMs(uploaded, atMs)
+  return priceAtSecond(symbol, basePrice, Math.floor(atMs / 1000))
+}
+
+/**
+ * Full pin factors per (events, symbol, basePrice): each pin's
+ * factor is level / (price at its close-1 without this pin,
+ * earlier pins included). Equal pins stay clamped so segments +
+ * pin stay inside the 0.10% push limit. Majority height-close
+ * pins are NOT push-clamped — the natural series may have run
+ * opposite and spent the push budget getting back to the open —
+ * instead their target is clamped to open +/- 0.10%, so the
+ * closed body is exactly the height-limit candle and crosses
+ * majority entries inside that height. Cached because candle
+ * building calls adjustedPriceAtMs thousands of times per build.
+ */
+interface ClosePin {
+  kind: 'equal' | 'majority'
+  level: number
+  losingDirection: Direction | null
+  timeframeSeconds: number
+  candleCloseMs: number
+  startMs: number
+  endMs: number
+}
+
+const closePinFactorsCache = new WeakMap<
+  readonly MarketEvent[],
+  Map<string, { length: number; factors: number[] }>
+>()
+
+function closePins(events: readonly MarketEvent[]): ClosePin[] {
+  const pins: ClosePin[] = [
+    ...equalClosePins(events).map((pin) => ({
+      kind: 'equal' as const,
+      level: pin.entryLevel,
+      losingDirection: null,
+      timeframeSeconds: pin.timeframeSeconds,
+      candleCloseMs: pin.candleCloseMs,
+      startMs: pin.startMs,
+      endMs: pin.endMs,
+    })),
+    ...majorityClosePins(events).map((pin) => ({
+      kind: 'majority' as const,
+      level: pin.targetLevel,
+      losingDirection: pin.losingDirection,
+      timeframeSeconds: pin.timeframeSeconds,
+      candleCloseMs: pin.candleCloseMs,
+      startMs: pin.startMs,
+      endMs: pin.endMs,
+    })),
+  ]
+  pins.sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+  return pins
+}
+
+function closePinFactors(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  pins: readonly ClosePin[],
+): number[] {
+  let byKey = closePinFactorsCache.get(events)
+  if (byKey === undefined) {
+    byKey = new Map()
+    closePinFactorsCache.set(events, byKey)
+  }
+  const key = `${symbol}|${basePrice}`
+  const cached = byKey.get(key)
+  if (cached !== undefined && cached.length === events.length) return cached.factors
+  const factors: number[] = []
+  let earlierPinFactor = 1
+  for (const pin of pins) {
+    const refMs = pin.candleCloseMs - 1
+    const refPrice =
+      basePriceAtMs(symbol, basePrice, refMs) *
+      computeEventMultiplier(events, refMs) *
+      earlierPinFactor
+    let level = pin.level
+    if (pin.kind === 'majority') {
+      // Body-height clamp from the (minute) candle open, computed
+      // without this pin so the pin cannot move its own reference.
+      const openMs =
+        pin.candleCloseMs - Math.min(pin.timeframeSeconds, 60) * 1000
+      const openPrice =
+        basePriceAtMs(symbol, basePrice, openMs) *
+        computeEventMultiplier(events, openMs) *
+        earlierPinFactor
+      const deciding: Direction =
+        pin.losingDirection === 'DOWN' ? 'UP' : 'DOWN'
+      level = autoHeightCloseTarget(deciding, level, openPrice)
+    }
+    let factor = refPrice > 0 ? level / refPrice : 1
+    if (pin.kind === 'equal') {
+      // Height limit wins: segments already applied for this close
+      // plus the pin must stay within +/-0.10% combined.
+      const groupFactor = autoRampGroupFactorAt(events, pin.candleCloseMs, refMs)
+      const cap = CANDLE_HEIGHT_LIMIT_PCT / 100
+      factor = Math.min((1 + cap) / groupFactor, Math.max((1 - cap) / groupFactor, factor))
+    }
+    if (!Number.isFinite(factor) || factor <= 0) factor = 1
+    factors.push(factor)
+    earlierPinFactor *= factor
+  }
+  byKey.set(key, { length: events.length, factors })
+  return factors
+}
+
+/** Adjusted price of one market at `atMs` (epoch ms). */
+export function adjustedPriceAtMs(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  let price = basePriceAtMs(symbol, basePrice, atMs) * computeEventMultiplier(events, atMs)
+  const pins = closePins(events)
+  if (pins.length === 0) return price
+  const factors = closePinFactors(symbol, basePrice, events, pins)
+  for (let i = 0; i < pins.length; i++) {
+    const progress = equalPinProgressAt(pins[i], atMs)
+    if (progress > 0) price *= Math.pow(factors[i], progress)
+  }
+  return price
+}
+
+/**
+ * THE running-candle open price, shared by the Trade chart candle,
+ * Admin candle control and the hold scheduler: the adjusted price at
+ * the exact bucket start. One computation, so an Admin UP/DOWN tap
+ * sized against this open flips the exact candle users see.
+ */
+export function runningCandleOpenPrice(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  bucketStartMs: number,
+): number {
+  return adjustedPriceAtMs(symbol, basePrice, events, bucketStartMs)
+}
+
+/**
+ * Settlement price for a trade expiring at `expiryMs`: the adjusted
+ * price in the final instant BEFORE expiry. For a candle-close expiry
+ * this is exactly the chart candle's close (last sampled second), so
+ * settlement direction always matches the closed candle's colour.
+ * Admin events timestamped at or before that instant count even if
+ * their Firestore snapshot reached this client after the close —
+ * events after expiry never count. Pair with the settlement grace in
+ * TradeEngine so a last-moment tap can still arrive and decide.
+ */
+export function settlementPriceAtExpiryMs(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  expiryMs: number,
+): number {
+  return adjustedPriceAtMs(symbol, basePrice, events, expiryMs - 1)
+}
+
+/**
+ * Shape a candle range's wicks (the owner, 2026-12-27: one big wick
+ * on the excursion side, none/a hair on the other, big wick capped
+ * like the picture — see deterministicPrice.shapeWicks). Applied
+ * AFTER includeEventExtremes, so the extreme an Admin/Auto move
+ * reached stays as the dominant wick when price moves away, capped
+ * instead of giant; uploaded-chart candles are exempt (their wicks
+ * follow the uploaded picture exactly).
+ */
+function shapeRangeWicks(
+  symbol: string,
+  open: number,
+  close: number,
+  range: { high: number; low: number },
+): void {
+  if (activeUploadedChart(symbol) !== null) return
+  const shaped = shapeWicks({ time: 0, open, high: range.high, low: range.low, close })
+  range.high = shaped.high
+  range.low = shaped.low
+}
+
+/**
+ * High/low of the DISPLAYED adjusted price path inside
+ * [fromMs, toMs], sampled at knot boundaries (step capped).
+ * The owner (2026-12-27): "wick upore niche shore jay kn" — the old
+ * range rescaled raw knot extremes by the CURRENT growth factor,
+ * so the wick crept as the factor rose in the last 19s and shrank
+ * when it reset next minute on longer timeframes. Sampling the
+ * displayed path makes extremes monotonic: a formed wick never
+ * moves again.
+ */
+function adjustedPathRange(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  fromMs: number,
+  toMs: number,
+): { high: number; low: number } {
+  const spanSec = Math.max(0, Math.floor((toMs - fromMs) / 1000))
+  const stepSec = Math.max(
+    KNOT_SECONDS,
+    Math.ceil(spanSec / 240 / KNOT_SECONDS) * KNOT_SECONDS,
+  )
+  let high = -Infinity
+  let low = Infinity
+  for (let t = fromMs; t <= toMs; t += stepSec * 1000) {
+    const price = adjustedPriceAtMs(symbol, basePrice, events, t)
+    if (price > high) high = price
+    if (price < low) low = price
+  }
+  const endPrice = adjustedPriceAtMs(symbol, basePrice, events, toMs)
+  if (endPrice > high) high = endPrice
+  if (endPrice < low) low = endPrice
+  return { high, low }
+}
+
+/**
+ * Fold every applied event inside (fromMs, toMs] into a candle's
+ * high/low using the exact price immediately BEFORE and AFTER each
+ * event jump. This is what leaves the wick behind: price pushed UP
+ * across the open keeps its lower wick (pre-event low), price pushed
+ * DOWN keeps its upper wick (pre-event high), on every timeframe.
+ */
+function includeEventExtremes(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  fromMs: number,
+  toMs: number,
+  range: { high: number; low: number },
+): void {
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]
+    if (!isAppliedEvent(e)) continue
+    // Auto ramp / equal-marker events never jump: folding pre/post
+    // extremes for them would inflate the wick (the owner: auto candles
+    // keep very small wicks). Their path extremes are sampled at the
+    // segment end below, exactly where the smooth ramp arrived.
+    if (isAutoRampEvent(e) || isAutoEqualEvent(e)) continue
+    if (e.executeAtMs <= fromMs || e.executeAtMs > toMs) continue
+    const before = adjustedPriceAtMs(symbol, basePrice, events, e.executeAtMs - 1)
+    const after = adjustedPriceAtMs(symbol, basePrice, events, e.executeAtMs)
+    if (before > range.high) range.high = before
+    if (after > range.high) range.high = after
+    if (before < range.low) range.low = before
+    if (after < range.low) range.low = after
+  }
+  // Drift path extremes: a drift segment's start/stop instants are
+  // sampled above (the price is continuous there), and the instant
+  // a segment reaches its 15% cap is sampled here, so the wick
+  // always reaches as far as the slow drift actually pushed price.
+  for (const segment of driftSegments(events)) {
+    if (segment.ratePct <= 0) continue
+    const capMs =
+      segment.startMs +
+      (MAX_DRIFT_TOTAL_PCT / segment.ratePct) * DRIFT_RATE_WINDOW_MS
+    if (capMs <= fromMs || capMs > toMs) continue
+    if (segment.endMs !== null && capMs > segment.endMs) continue
+    const atCap = adjustedPriceAtMs(symbol, basePrice, events, capMs)
+    if (atCap > range.high) range.high = atCap
+    if (atCap < range.low) range.low = atCap
+  }
+  // Auto-ramp path extremes: monotonic smooth factor, extremes at
+  // the segment end / manual-truncate instant only.
+  for (const segment of autoRampSegments(events)) {
+    for (const instantMs of [segment.endMs, segment.truncateMs]) {
+      if (instantMs === null || instantMs <= fromMs || instantMs > toMs) continue
+      const price = adjustedPriceAtMs(symbol, basePrice, events, instantMs)
+      if (price > range.high) range.high = price
+      if (price < range.low) range.low = price
+    }
+  }
+  // Equal-pin path extremes: same monotonic glide; sample the pin
+  // end (where price sits exactly on the refund entry level).
+  for (const pin of equalClosePins(events)) {
+    if (pin.endMs <= fromMs || pin.endMs > toMs) continue
+    const price = adjustedPriceAtMs(symbol, basePrice, events, pin.endMs)
+    if (price > range.high) range.high = price
+    if (price < range.low) range.low = price
+  }
+  // Confirm-ramp path extremes: the ramp factor is monotonic, so its
+  // extremes land at the segment end / supersede instant — sample
+  // those so the wick reaches as far as the slow confirm move went.
+  for (const segment of confirmRampSegments(events)) {
+    for (const instantMs of [segment.endMs, segment.truncateMs]) {
+      if (instantMs === null || instantMs <= fromMs || instantMs > toMs) continue
+      const price = adjustedPriceAtMs(symbol, basePrice, events, instantMs)
+      if (price > range.high) range.high = price
+      if (price < range.low) range.low = price
+    }
+  }
+  // Uploaded-chart extremes: the instants the uploaded path touches
+  // a row high/low, so the uploaded wicks appear exactly (with any
+  // event multiplier on top) at the base interval and above.
+  const uploaded = activeUploadedChart(symbol)
+  if (uploaded !== null) {
+    for (const instantMs of uploadedExtremeInstantsMs(uploaded, fromMs, toMs)) {
+      const price = adjustedPriceAtMs(symbol, basePrice, events, instantMs)
+      if (price > range.high) range.high = price
+      if (price < range.low) range.low = price
+    }
+  }
+}
+
+
+/** Adjusted 5-second candle (reference implementation). */
+export function adjustedFiveSecondCandle(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  knotIndex: number,
+): DeterministicCandle {
+  const startSec = knotIndex * KNOT_SECONDS
+  const endSec = startSec + KNOT_SECONDS - 1
+  const open = adjustedPriceAtMs(symbol, basePrice, events, startSec * 1000)
+  // Close is the final instant before bucket end, so an Admin tap in
+  // the last second (even last 0.2s) is inside this candle's close.
+  const close = adjustedPriceAtMs(symbol, basePrice, events, (endSec + 1) * 1000 - 1)
+  const path = adjustedPathRange(symbol, basePrice, events, startSec * 1000, (endSec + 1) * 1000 - 1)
+  const range = {
+    high: Math.max(path.high, open, close),
+    low: Math.min(path.low, open, close),
+  }
+  includeEventExtremes(symbol, basePrice, events, startSec * 1000, (endSec + 1) * 1000 - 1, range)
+  shapeRangeWicks(symbol, open, close, range)
+  return { time: startSec, open, high: range.high, low: range.low, close }
+}
+
+const ADJUSTED_CACHE_MAX = 10000
+const adjustedCache = new Map<string, DeterministicCandle>()
+
+/**
+ * Permanent-wick memory (the owner, 2026-12-27): furthest high/low
+ * ever computed for a bucket in this session, per applied-event
+ * set. Merged into every live/closed rebuild whose event set
+ * includes the remembered one (events only ever get added), so a
+ * wick can never shrink or disappear on reversal, glide, event
+ * snapshot or timeframe switch. Raw extremes are deterministic,
+ * so a refresh recomputes the same furthest points from the
+ * path/event extremes.
+ */
+const wickMemory = new Map<
+  string,
+  { ids: ReadonlySet<string>; high: number; low: number }[]
+>()
+function rememberWick(
+  key: string,
+  candle: DeterministicCandle,
+  events: readonly MarketEvent[],
+): DeterministicCandle {
+  // Monotonic per event-set lineage (the owner, 2026-12-27: wick
+  // must never move): extremes remembered for any subset of the
+  // current applied events merge in, so adding events (snapshot,
+  // reversal push) can never shrink a formed wick. The old code
+  // capped entries at 8 and shifted the oldest out — on a busy
+  // candle the remembered extreme was dropped and the wick
+  // visibly shrank. Now subset entries are pruned into the current
+  // maximal set instead of being dropped.
+  const ids = new Set(events.filter(isAppliedEvent).map((e) => e.id))
+  const entries = wickMemory.get(key) ?? []
+  let high = candle.high
+  let low = candle.low
+  for (const entry of entries) {
+    let subset = true
+    for (const id of entry.ids) {
+      if (!ids.has(id)) { subset = false; break }
+    }
+    if (subset) {
+      high = Math.max(high, entry.high)
+      low = Math.min(low, entry.low)
+    }
+  }
+  const kept = entries.filter((entry) => {
+    for (const id of entry.ids) {
+      if (!ids.has(id)) return true // different lineage, keep
+    }
+    return false // subset of current: merged above, prune
+  })
+  kept.push({ ids, high, low })
+  if (kept.length > 64) kept.splice(0, kept.length - 64)
+  if (!wickMemory.has(key) && wickMemory.size >= ADJUSTED_CACHE_MAX) {
+    const oldest = wickMemory.keys().next()
+    if (!oldest.done) wickMemory.delete(oldest.value)
+  }
+  wickMemory.set(key, kept)
+  return { ...candle, high, low }
+}
+
+/**
+ * Signature of the applied-event set, cached by array identity:
+ * building 2000 adjusted candles used to re-filter/map/sort/join
+ * the whole event list for EVERY candle's cache key — on a phone
+ * with a long Admin event history that alone froze entry.
+ */
+const eventsSignatureCache = new WeakMap<readonly MarketEvent[], string>()
+
+function eventsSignature(events: readonly MarketEvent[]): string {
+  const cached = eventsSignatureCache.get(events)
+  if (cached !== undefined) return cached
+  const signature = events
+    .filter(isAppliedEvent)
+    .map((e) => `${e.id}:${e.executeAtMs}:${e.direction}:${e.magnitudePct}:${e.status}`)
+    .sort()
+    .join('|')
+  eventsSignatureCache.set(events, signature)
+  return signature
+}
+
+/**
+ * Fully-closed adjusted candle. Same construction as
+ * `deterministicPrice.closedCandle` on the adjusted series: extremes
+ * are the adjusted knot prices inside the bucket, both sides of each
+ * event jump inside it, and the close.
+ */
+export function adjustedClosedCandle(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  bucketStartSec: number,
+  bucketSeconds: number,
+): DeterministicCandle {
+  const key = `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${eventsSignature(events)}|${bucketSeconds}|${bucketStartSec}`
+  const cached = adjustedCache.get(key)
+  if (cached !== undefined) return { ...cached }
+
+  let candle: DeterministicCandle
+  if (bucketSeconds % KNOT_SECONDS !== 0) {
+    const endSec = bucketStartSec + bucketSeconds
+    const open = adjustedPriceAtMs(symbol, basePrice, events, bucketStartSec * 1000)
+    const close = adjustedPriceAtMs(symbol, basePrice, events, endSec * 1000 - 1)
+    let high = Math.max(open, close)
+    let low = Math.min(open, close)
+    for (let s = bucketStartSec + 1; s < endSec - 1; s++) {
+      const p = adjustedPriceAtMs(symbol, basePrice, events, s * 1000)
+      high = Math.max(high, p)
+      low = Math.min(low, p)
+    }
+    const range = { high, low }
+    includeEventExtremes(symbol, basePrice, events, bucketStartSec * 1000, endSec * 1000 - 1, range)
+    shapeRangeWicks(symbol, open, close, range)
+      candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
+  } else {
+    const bucketStartMs = bucketStartSec * 1000
+    const bucketEndMs = (bucketStartSec + bucketSeconds) * 1000
+    // Exact bucket-start price: identical to the open Admin candle
+    // control computes, so UP/DOWN sizing crosses the chart open.
+    const open = adjustedPriceAtMs(symbol, basePrice, events, bucketStartMs)
+    // Final instant before bucket end (not the last second's start):
+    // a last-moment Admin tap inside the final second must be in the
+    // closed candle's close, matching settlement at expiry-1ms.
+    const close = adjustedPriceAtMs(
+      symbol,
+      basePrice,
+      events,
+      (bucketStartSec + bucketSeconds) * 1000 - 1,
+    )
+    const path = adjustedPathRange(symbol, basePrice, events, bucketStartMs, bucketEndMs - 1)
+    const range = {
+      high: Math.max(path.high, open, close),
+      low: Math.min(path.low, open, close),
+    }
+    includeEventExtremes(symbol, basePrice, events, bucketStartMs, bucketEndMs - 1, range)
+    shapeRangeWicks(symbol, open, close, range)
+      candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
+  }
+
+  candle = rememberWick(
+    `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
+    candle,
+    events,
+  )
+  if (adjustedCache.size >= ADJUSTED_CACHE_MAX) {
+    const oldest = adjustedCache.keys().next()
+    if (!oldest.done) adjustedCache.delete(oldest.value)
+  }
+  adjustedCache.set(key, { ...candle })
+  return candle
+}
+
+/** Still-open adjusted candle; becomes the closed candle at bucket end. */
+export function adjustedLiveCandle(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  bucketStartSec: number,
+  bucketSeconds: number,
+  nowMs: number,
+): DeterministicCandle {
+  const nowSec = Math.floor(nowMs / 1000)
+  const bucketEndSec = bucketStartSec + bucketSeconds
+  if (nowSec >= bucketEndSec) {
+    return adjustedClosedCandle(symbol, basePrice, events, bucketStartSec, bucketSeconds)
+  }
+  const bucketStartMs = bucketStartSec * 1000
+  const open = adjustedPriceAtMs(symbol, basePrice, events, bucketStartMs)
+  const close = adjustedPriceAtMs(symbol, basePrice, events, nowMs)
+  // Extremes of the displayed path up to now (monotonic — the wick
+  // only extends, never moves up/down afterwards).
+  const path = adjustedPathRange(symbol, basePrice, events, bucketStartMs, nowMs)
+  const range = {
+    high: Math.max(path.high, open, close),
+    low: Math.min(path.low, open, close),
+  }
+  includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
+  shapeRangeWicks(symbol, open, close, range)
+  return rememberWick(
+    `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
+    { time: bucketStartSec, open, high: range.high, low: range.low, close },
+    events,
+  )
+}
+
+/** Chart candle array: count-1 closed adjusted candles + the live one. */
+export function buildAdjustedChartCandles(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  bucketSeconds: number,
+  lastBucketStartSec: number,
+  nowMs: number,
+  count: number,
+): DeterministicCandle[] {
+  const candles: DeterministicCandle[] = []
+  for (let i = count - 2; i >= 0; i--) {
+    candles.push(
+      adjustedClosedCandle(
+        symbol,
+        basePrice,
+        events,
+        lastBucketStartSec - (i + 1) * bucketSeconds,
+        bucketSeconds,
+      ),
+    )
+  }
+  candles.push(
+    adjustedLiveCandle(symbol, basePrice, events, lastBucketStartSec, bucketSeconds, nowMs),
+  )
+  return candles
+}
+
+/* ------------------------------------------------------------------ */
+/* Live trade totals + Auto Mode decision                              */
+/* ------------------------------------------------------------------ */
+
+/** One open LIVE (Real-mode) trade, as published to liveTrades/{id}. */
+export interface LiveTradeDoc {
+  id: string
+  uid: string
+  marketId: string
+  symbol: string
+  direction: Direction
+  amountUsd: number
+  entryPrice: number
+  expiryMs: number
+  createdAtMs: number
+  /** Trade timeframe/duration seconds (repeated-candle alerts). */
+  timeframeSeconds?: number
+}
+
+export interface DirectionTotals {
+  upUsd: number
+  downUsd: number
+  upCount: number
+  downCount: number
+}
+
+export const EMPTY_TOTALS: DirectionTotals = {
+  upUsd: 0,
+  downUsd: 0,
+  upCount: 0,
+  downCount: 0,
+}
+
+function addToTotals(totals: DirectionTotals, trade: LiveTradeDoc): void {
+  if (trade.direction === 'UP') {
+    totals.upUsd += trade.amountUsd
+    totals.upCount += 1
+  } else {
+    totals.downUsd += trade.amountUsd
+    totals.downCount += 1
+  }
+}
+
+function roundTotals(totals: DirectionTotals): DirectionTotals {
+  return {
+    ...totals,
+    upUsd: Math.round(totals.upUsd * 100) / 100,
+    downUsd: Math.round(totals.downUsd * 100) / 100,
+  }
+}
+
+/**
+ * Totals for the Admin panel: open live trades on one market whose
+ * expiry falls inside the CURRENT candle of the selected timeframe.
+ * The window is (bucketStartMs, bucketEndMs] — a local-time trade
+ * expiring exactly at the candle close belongs to THAT candle (it
+ * settles on its close), while one expiring exactly at the bucket
+ * start belonged to the previous candle. Stale docs (expiry already
+ * past, e.g. a disconnected client that never deleted its doc) are
+ * excluded.
+ */
+export function totalsForCandle(
+  trades: readonly LiveTradeDoc[],
+  marketId: string,
+  bucketStartMs: number,
+  bucketSeconds: number,
+  nowMs: number,
+): DirectionTotals {
+  const bucketEndMs = bucketStartMs + bucketSeconds * 1000
+  const totals = { ...EMPTY_TOTALS }
+  for (const trade of trades) {
+    if (trade.marketId !== marketId) continue
+    if (trade.expiryMs <= nowMs) continue
+    if (trade.expiryMs <= bucketStartMs || trade.expiryMs > bucketEndMs) continue
+    addToTotals(totals, trade)
+  }
+  return roundTotals(totals)
+}
+
+/**
+ * Totals of open live trades on one market expiring AT one candle
+ * close (Auto Mode's input). Local-time expiries are exact minute
+ * marks; a sub-second tolerance absorbs clock rounding. Stale docs
+ * (expiry in the past) never count.
+ */
+export function totalsExpiringAtClose(
+  trades: readonly LiveTradeDoc[],
+  marketId: string,
+  candleCloseMs: number,
+  nowMs: number,
+): DirectionTotals {
+  const totals = { ...EMPTY_TOTALS }
+  for (const trade of trades) {
+    if (trade.marketId !== marketId) continue
+    if (trade.expiryMs <= nowMs) continue
+    if (Math.abs(trade.expiryMs - candleCloseMs) > 999) continue
+    addToTotals(totals, trade)
+  }
+  return roundTotals(totals)
+}
+
+export interface AutoModeDecision {
+  /** Direction of the deciding move (opposite the losing side). */
+  gapDirection: Direction
+  /** The side with more dollars — the side that must lose. */
+  majorityDirection: Direction
+  upUsd: number
+  downUsd: number
+}
+
+/**
+ * the owner's Auto Mode rule (corrected 2026-12-27): ANY unequal live
+ * totals decide — the side with MORE total dollars loses and the
+ * side with FEWER total dollars wins, in the last 19 seconds, even
+ * $2 UP vs $1 DOWN or a single real trader. The old dollar
+ * threshold (default $100) silently left small books to close
+ * naturally, so the majority profited — that gate is removed; the
+ * stored thresholdUsd is kept only for settings compatibility and
+ * no longer gates the decision. Equal sides are NOT decided here —
+ * they are the refund/loss case in decideAutoForClose. Auto toggle
+ * OFF still means no decision; that gate lives in the scheduler /
+ * confirmFallback, not here.
+ */
+export function decideAutoMode(
+  totals: Pick<DirectionTotals, 'upUsd' | 'downUsd'>,
+  // Kept for call-site/settings compatibility; no longer a gate.
+  _thresholdUsd?: number,
+): AutoModeDecision | null {
+  const { upUsd, downUsd } = totals
+  if (upUsd === downUsd) return null
+  const majorityDirection: Direction = upUsd > downUsd ? 'UP' : 'DOWN'
+  return {
+    gapDirection: majorityDirection === 'UP' ? 'DOWN' : 'UP',
+    majorityDirection,
+    upUsd,
+    downUsd,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Free signals (2026-12-26)                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * the owner's free-signal rule: an auto signal for every market and
+ * timeframe whose direction is the side that PROFITS under Auto
+ * Mode — the minority-dollar side, because the majority side loses.
+ * Live totals are admin-read only, so an admin client publishes
+ * aggregate signal entries (settings/signals — direction/strength
+ * only, never the dollar totals) and users read those. When Auto
+ * Mode cannot decide (off, no live trades, larger side at/below the
+ * (any unequal live totals decide), or no admin client
+ * online), the signal falls back to
+ * the candle's trend direction and is LABELLED a trend signal —
+ * never dressed up as an auto signal. Exactly equal totals above
+ * are the refund/loss case: direction null, "wait".
+ */
+export type SignalSource = 'auto' | 'trend' | 'wait'
+
+export interface SignalDecision {
+  direction: Direction | null
+  source: SignalSource
+  /** 50-95. Auto signals scale with the dollar imbalance; trend caps at 65. */
+  strength: number
+}
+
+/** Trend fallback from a candle's open vs its projected close. */
+export function trendSignal(
+  openPrice: number,
+  projectedClosePrice: number,
+): SignalDecision {
+  if (
+    !Number.isFinite(openPrice) ||
+    !Number.isFinite(projectedClosePrice) ||
+    openPrice <= 0 ||
+    projectedClosePrice === openPrice
+  ) {
+    return { direction: null, source: 'wait', strength: 50 }
+  }
+  const movePct = Math.abs(projectedClosePrice / openPrice - 1) * 100
+  return {
+    direction: projectedClosePrice > openPrice ? 'UP' : 'DOWN',
+    source: 'trend',
+    strength: Math.round(Math.min(65, 50 + movePct * 30)),
+  }
+}
+
+/**
+ * The signal for one market/timeframe candle close: minority side
+ * when Auto Mode will decide it, wait on exact equality, otherwise
+ * the labelled trend fallback.
+ */
+export function decideSignal(input: {
+  totals: Pick<DirectionTotals, 'upUsd' | 'downUsd'>
+  thresholdUsd: number
+  autoEnabled: boolean
+  trend: SignalDecision
+}): SignalDecision {
+  const { upUsd, downUsd } = input.totals
+  if (input.autoEnabled) {
+    if (upUsd === downUsd && upUsd > 0) {
+      return { direction: null, source: 'wait', strength: 50 }
+    }
+    const decision = decideAutoMode(input.totals, input.thresholdUsd)
+    if (decision !== null) {
+      const total = upUsd + downUsd
+      const imbalance = total > 0 ? Math.abs(upUsd - downUsd) / total : 0
+      return {
+        direction: decision.gapDirection,
+        source: 'auto',
+        strength: Math.round(Math.min(95, 55 + imbalance * 40)),
+      }
+    }
+  }
+  return input.trend
+}
+
+/** One published signal entry (settings/signals; no dollar totals). */
+export interface SignalEntry {
+  marketId: string
+  symbol: string
+  timeframeSeconds: number
+  direction: Direction | null
+  source: SignalSource
+  strength: number
+  /** Candle close this signal is for, epoch ms. */
+  expiryMs: number
+}
+
+/* ------------------------------------------------------------------ */
+/* Running-candle direction control                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * the owner's running-candle rule: pick a market + candle time, tap
+ * UP candle / DOWN candle, and the CURRENTLY RUNNING candle of that
+ * timeframe becomes green (price above its open) or red (price below
+ * its open) immediately — and must still be that colour when it
+ * closes.
+ *
+ * The instant move and the pre-close hold correction are ordinary
+ * executed events (source 'gap', so no firestore.rules change), but
+ * with a deterministic document id that encodes the directive:
+ *   candle-{timeframeSeconds}-{candleCloseMs}-{marginBp}-{createdMs}
+ * e.g. candle-60-1767000060000-10-1767000030000 = 1m candle closing
+ * at …060000, margin 0.10%. The admin-client scheduler reads the
+ * latest such directive per market/timeframe/candle and, shortly
+ * before the close, fires a corrective event
+ * (candle-hold-{timeframeSeconds}-{candleCloseMs}-{directiveCreatedMs})
+ * if price drifted back across the open. Deterministic ids make
+ * duplicate admin clients harmless (transaction checks existence).
+ */
+
+export interface CandleDirectionMove {
+  /**
+   * Price after the tap: beyond the open by at least margin%, and at
+   * least margin% away from the pre-tap price in the chosen direction,
+   * so every tap visibly moves the candle — even when it already had
+   * the chosen colour.
+   */
+  targetPrice: number
+  /** First event magnitude (%) — magnitudesPct[0], kept for callers
+   * that only need a representative size. */
+  magnitudePct: number
+  /**
+   * Event magnitude(s) (%) to apply now, compounding exactly to the
+   * target. The TOTAL move never exceeds MAX_ADMIN_CANDLE_MOVE_PCT
+   * (0.10%) — chained events may not compound past the Admin
+   * candle-size limit, so no giant candle can be created.
+   */
+  magnitudesPct: number[]
+  /** True when price was already beyond the open by the full margin. */
+  alreadyBeyondMargin: boolean
+  /** True when the 0.10% candle-height limit shortened the move:
+   * price was too far from the open for the confirmed colour to be
+   * guaranteed within the 0.10% height limit (cap wins). */
+  capped: boolean
+}
+
+/**
+ * The local-time candle is the 1-minute candle: local-time trades
+ * expire on Dhaka clock minute boundaries (see planLocalTrade in
+ * localTime.ts, 60s candle). The Admin running-candle control
+ * defaults to this timeframe so UP/DOWN taps target the local-time
+ * candle with no selection needed first.
+ */
+export const LOCAL_TIME_CANDLE_SECONDS = 60
+
+/**
+ * Bucket (start + close) of the running candle of `timeframeSeconds`
+ * containing `nowMs`, on Asia/Dhaka-clock boundaries — the same bucket
+ * math the chart and local-time trade expiry use, so for the 1m
+ * local-time candle the close is exactly the minute mark local-time
+ * trades expire on.
+ */
+export function runningCandleBucket(
+  nowMs: number,
+  timeframeSeconds: number,
+): { bucketStartMs: number; closeMs: number } {
+  const bucketStartMs = localBucketStartMs(nowMs, timeframeSeconds)
+  return { bucketStartMs, closeMs: bucketStartMs + timeframeSeconds * 1000 }
+}
+
+/**
+ * Automatic Confirm margin: Confirm UP/DOWN lands price this far
+ * beyond the candle open — the full height limit (the owner,
+ * 2026-12-27: controlling a candle creates the height-limit candle
+ * in the last 19 seconds, even with a single real trader; the
+ * growth envelope keeps it smaller before that). the owner removed the margin % setting
+ * (2026-12-20) — sizing is automatic. Since 2026-12-26 the total
+ * Confirm move is capped at MAX_ADMIN_CANDLE_MOVE_PCT (0.10%) so the
+ * candle never becomes giant; in normal conditions (price near the
+ * open) the confirmed colour still closes, and only an extreme
+ * distance from the open can prevent the flip.
+ */
+export const CONFIRM_MARGIN_PCT = CANDLE_HEIGHT_LIMIT_PCT
+/*
+ * Margin history: this was 0.5% — about eight normal candle bodies
+ * beyond the open, and the minimum visible move per press was also
+ * 0.5%. One Confirm therefore stretched the candle 5-7 inches on
+ * screen (the owner, 2026-12-27). 0.05% is about one normal body:
+ * the confirmed colour still closes, the move glides gradually,
+ * and the candle stays a realistic size. Directives already
+ * written carry their margin in their event id, so historical
+ * candles and holds are unchanged.
+ */
+
+/**
+ * One-command-one-result gate (the owner, 2026-12-27: one UP/DOWN
+ * press sometimes produced 2-3 candles/moves). A single physical
+ * press can reach the handler more than once (touch + synthesized
+ * click, double-tap, a second admin tab) and every invocation used
+ * to write its own event with a fresh sequence number, stacking
+ * the move. The gate admits an identical command key only once
+ * while its write is in flight and for a short window after it
+ * starts; a different key (opposite direction, STOP, another
+ * market/candle) is always admitted immediately, so changing
+ * direction or stopping never waits. A deliberate repeat of the
+ * same command after the window still works.
+ */
+export const CANDLE_COMMAND_DEDUPE_WINDOW_MS = 400
+
+export class CandleCommandGate {
+  private readonly inFlight = new Set<string>()
+  private readonly lastStartedAtMs = new Map<string, number>()
+
+  /** True when this command may execute; false = duplicate, skip. */
+  tryAcquire(key: string, nowMs: number): boolean {
+    if (this.inFlight.has(key)) return false
+    const last = this.lastStartedAtMs.get(key)
+    if (last !== undefined && nowMs - last < CANDLE_COMMAND_DEDUPE_WINDOW_MS) {
+      return false
+    }
+    this.inFlight.add(key)
+    this.lastStartedAtMs.set(key, nowMs)
+    // Bound memory: keys are per market/candle, prune old ones.
+    if (this.lastStartedAtMs.size > 200) {
+      for (const [k, at] of this.lastStartedAtMs) {
+        if (nowMs - at > 60_000) this.lastStartedAtMs.delete(k)
+      }
+    }
+    return true
+  }
+
+  /** Mark the write finished; the dedupe window runs from start. */
+  complete(key: string): void {
+    this.inFlight.delete(key)
+  }
+}
+
+/** Unique id of one candle: market + timeframe + bucket start. */
+export function candleId(
+  symbol: string,
+  timeframeSeconds: number,
+  bucketStartSec: number,
+): string {
+  return `${symbol}|${timeframeSeconds}|${bucketStartSec}`
+}
+
+/**
+ * Guarantee one candle per bucket time, ascending: if a rebuild,
+ * backfill or tick race ever produces the same bucket twice, the
+ * LAST (freshest) copy wins and no duplicate candle can render.
+ */
+export function dedupeCandlesByTime<T extends { time: unknown }>(
+  candles: readonly T[],
+): T[] {
+  const byTime = new Map<string, T>()
+  for (const candle of candles) byTime.set(String(candle.time), candle)
+  return [...byTime.values()].sort(
+    (a, b) => Number(a.time) - Number(b.time),
+  )
+}
+
+/** Smallest event magnitude the price engine writes (percent). */
+export const CANDLE_ARM_MARKER_PCT = 0.01
+/** Event magnitude cap enforced by firestore.rules. */
+export const MAX_EVENT_MAGNITUDE_PCT = 15
+
+/** Clamp one manual GAP tap to the 0.10% candle-height limit. */
+export function clampAdminGapPct(magnitudePct: number): number {
+  if (!Number.isFinite(magnitudePct) || magnitudePct <= 0) return 0
+  return Math.min(magnitudePct, MAX_ADMIN_CANDLE_MOVE_PCT)
+}
+
+/**
+ * Trim a list of manual-action magnitudes so their compounded total
+ * never exceeds MAX_ADMIN_CANDLE_MOVE_PCT — defence in depth so a
+ * chained Confirm can never compound into a giant candle even if a
+ * caller passes old chained magnitudes.
+ */
+export function capAdminMagnitudes(
+  direction: Direction,
+  magnitudesPct: readonly number[],
+  limitPct: number = MAX_ADMIN_CANDLE_MOVE_PCT,
+): number[] {
+  const capFactor =
+    direction === 'UP' ? 1 + limitPct / 100 : 1 - limitPct / 100
+  const out: number[] = []
+  let factor = 1
+  for (const pct of magnitudesPct) {
+    if (!Number.isFinite(pct) || pct <= 0) continue
+    const step = 1 + (direction === 'UP' ? 1 : -1) * (pct / 100)
+    const next = factor * step
+    const beyond = direction === 'UP' ? next > capFactor : next < capFactor
+    if (!beyond) {
+      out.push(pct)
+      factor = next
+      continue
+    }
+    const allowedFactor = capFactor / factor
+    const allowedPct =
+      direction === 'UP' ? (allowedFactor - 1) * 100 : (1 - allowedFactor) * 100
+    if (allowedPct >= CANDLE_ARM_MARKER_PCT) out.push(allowedPct)
+    break
+  }
+  return out.length > 0 ? out : [CANDLE_ARM_MARKER_PCT]
+}
+
+/**
+ * Split a required price factor into event magnitudes that each
+ * respect the 15% rules cap and compound back to the factor, so a
+ * Confirm from farther than 15% away still crosses the open in one
+ * tap (several same-instant capped events). Equal geometric chunks
+ * keep every magnitude comfortably inside the cap and above the
+ * minimum marker.
+ */
+export function chainEventMagnitudes(direction: Direction, factor: number): number[] {
+  if (!Number.isFinite(factor) || factor <= 0) return []
+  const maxChunkFactor =
+    direction === 'UP' ? 1 + MAX_EVENT_MAGNITUDE_PCT / 100 : 1 - MAX_EVENT_MAGNITUDE_PCT / 100
+  const chunks =
+    direction === 'UP'
+      ? Math.max(1, Math.ceil(Math.log(factor) / Math.log(maxChunkFactor)))
+      : Math.max(1, Math.ceil(Math.log(factor) / Math.log(maxChunkFactor)))
+  const chunkFactor = Math.pow(factor, 1 / chunks)
+  const magnitude =
+    direction === 'UP' ? (chunkFactor - 1) * 100 : (1 - chunkFactor) * 100
+  return Array.from({ length: chunks }, () =>
+    Math.min(Math.max(magnitude, CANDLE_ARM_MARKER_PCT), MAX_EVENT_MAGNITUDE_PCT),
+  )
+}
+
+function sizeCandleMove(
+  direction: Direction,
+  openPrice: number,
+  currentPrice: number,
+  marginPct: number,
+  requireVisibleMove: boolean,
+): CandleDirectionMove | null {
+  if (!Number.isFinite(openPrice) || openPrice <= 0) return null
+  if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null
+  if (!Number.isFinite(marginPct) || marginPct <= 0 || marginPct > MAX_EVENT_MAGNITUDE_PCT) {
+    return null
+  }
+  const marginTargetPrice =
+    direction === 'UP'
+      ? openPrice * (1 + marginPct / 100)
+      : openPrice * (1 - marginPct / 100)
+  const alreadyBeyondMargin =
+    direction === 'UP'
+      ? currentPrice >= marginTargetPrice
+      : currentPrice <= marginTargetPrice
+  // A manual tap must MOVE the candle in the chosen direction by at
+  // least the selected margin — never a near-invisible marker — while
+  // also landing beyond the open by that margin. Tapping UP then DOWN
+  // then UP therefore flips the colour visibly on every tap, and the
+  // last tap's target is the colour the hold defends to the close.
+  const visibleTargetPrice =
+    direction === 'UP'
+      ? currentPrice * (1 + marginPct / 100)
+      : currentPrice * (1 - marginPct / 100)
+  const desiredTargetPrice = requireVisibleMove
+    ? direction === 'UP'
+      ? Math.max(marginTargetPrice, visibleTargetPrice)
+      : Math.min(marginTargetPrice, visibleTargetPrice)
+    : marginTargetPrice
+  // Height-limit candle (the owner, 2026-12-27): target is open +/-
+  // the 0.10% limit. One action may move up to TWICE the limit so a
+  // change-of-mind reversal can travel from one height limit to
+  // the opposite one inside the same candle (the first extreme
+  // stays as the permanent wick); the combined per-minute limiter
+  // still caps net push at 0.10%. Extremely far from the open, the
+  // cap wins and the colour may not flip.
+  const moveCapPct = MAX_ADMIN_CANDLE_MOVE_PCT * 2
+  const capTargetPrice =
+    direction === 'UP'
+      ? currentPrice * (1 + moveCapPct / 100)
+      : currentPrice * (1 - moveCapPct / 100)
+  const targetPrice =
+    direction === 'UP'
+      ? Math.min(desiredTargetPrice, capTargetPrice)
+      : Math.max(desiredTargetPrice, capTargetPrice)
+  const capped = targetPrice !== desiredTargetPrice
+  const magnitudesPct = capAdminMagnitudes(
+    direction,
+    chainEventMagnitudes(direction, targetPrice / currentPrice),
+    moveCapPct,
+  )
+  return {
+    targetPrice,
+    magnitudePct: magnitudesPct[0] ?? CANDLE_ARM_MARKER_PCT,
+    magnitudesPct,
+    alreadyBeyondMargin,
+    capped,
+  }
+}
+
+/**
+ * Size a manual UP candle / DOWN candle tap: lands beyond the open
+ * by at least `marginPct` AND moves at least `marginPct` from the
+ * pre-tap price in the chosen direction, so the flip is unmistakable
+ * on the Trade chart. Null on unusable inputs.
+ */
+export function candleDirectionMove(
+  direction: Direction,
+  openPrice: number,
+  currentPrice: number,
+  marginPct: number,
+): CandleDirectionMove | null {
+  return sizeCandleMove(direction, openPrice, currentPrice, marginPct, true)
+}
+
+/**
+ * Hold-correction decision shortly before the close: the corrective
+ * move when the candle is NOT beyond its open by the margin on the
+ * chosen side, else null (direction already holds — no event).
+ */
+export function decideCandleHold(
+  direction: Direction,
+  openPrice: number,
+  currentPrice: number,
+  marginPct: number,
+): CandleDirectionMove | null {
+  // Hold corrections only restore the margin beyond the open; they do
+  // not add another visible step when the colour already holds.
+  const move = sizeCandleMove(direction, openPrice, currentPrice, marginPct, false)
+  if (move === null || move.alreadyBeyondMargin) return null
+  return move
+}
+
+/**
+ * Pre-close window for the hold check: late enough that the
+ * correction decides the close, early enough to reach every client
+ * before settlement. Short candles get a proportionally shorter
+ * window; the scheduler sweeps fast enough not to miss it.
+ */
+export function candleHoldWindowMs(timeframeSeconds: number): {
+  startMs: number
+  endMs: number
+} {
+  const startMs = Math.min(3500, Math.max(900, timeframeSeconds * 250))
+  const endMs = Math.min(1200, Math.max(300, timeframeSeconds * 80))
+  return { startMs, endMs: Math.min(endMs, startMs - 300) }
+}
+
+/**
+ * Deterministic id for a running-candle directive event. The optional
+ * per-client sequence suffix keeps rapid UP -> DOWN -> UP taps in the
+ * same millisecond as separate events (never one overwriting another),
+ * while preserving their order for latest-tap-wins.
+ */
+export function buildCandleDirectiveEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  marginPct: number,
+  createdAtMs: number,
+  sequence = 0,
+): string {
+  const marginBp = Math.round(marginPct * 100)
+  const base = `candle-${timeframeSeconds}-${candleCloseMs}-${marginBp}-${createdAtMs}`
+  return sequence > 0 ? `${base}-${sequence}` : base
+}
+
+/**
+ * Deterministic id for a SLOW confirm directive (the owner, 2026-12-20):
+ * Confirm UP/DOWN no longer jumps the price at once — whichever he
+ * presses, the price moves SLOWLY that way and still closes that
+ * colour. Same fields as the legacy directive id with a `ramp-`
+ * infix, so latest-tap-wins, hold and Auto suppression read it
+ * exactly like a directive, while the price engine ramps its factor
+ * in gradually (see confirmRampSegments). Legacy `candle-…` ids
+ * keep their instant meaning, so historical candles never change.
+ */
+export function buildCandleRampDirectiveEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  marginPct: number,
+  createdAtMs: number,
+  sequence = 0,
+): string {
+  const marginBp = Math.round(marginPct * 100)
+  const base = `candle-ramp-${timeframeSeconds}-${candleCloseMs}-${marginBp}-${createdAtMs}`
+  return sequence > 0 ? `${base}-${sequence}` : base
+}
+
+/** Deterministic id for the pre-close hold correction of a directive. */
+export function buildCandleHoldEventId(
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  directiveCreatedAtMs: number,
+  directiveSequence = 0,
+): string {
+  const base = `candle-hold-${timeframeSeconds}-${candleCloseMs}-${directiveCreatedAtMs}`
+  return directiveSequence > 0 ? `${base}-${directiveSequence}` : base
+}
+
+export interface CandleDirective {
+  eventId: string
+  marketId: string
+  direction: Direction
+  timeframeSeconds: number
+  marginPct: number
+  candleCloseMs: number
+  createdAtMs: number
+  /** Same-millisecond tap order from the directive id (0 = legacy). */
+  sequence: number
+  /** True for a slow confirm ramp (candle-ramp-… id). */
+  ramp: boolean
+}
+
+const CANDLE_DIRECTIVE_ID_RE = /^candle-(ramp-)?(\d+)-(\d+)-(\d+)-(\d+)(?:-(\d+))?$/
+
+/** Parse a directive event id; null when it is not a candle directive. */
+export function parseCandleDirectiveEventId(
+  eventId: string,
+): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  marginPct: number
+  createdAtMs: number
+  sequence: number
+  ramp: boolean
+} | null {
+  const match = CANDLE_DIRECTIVE_ID_RE.exec(eventId)
+  if (!match) return null
+  const ramp = match[1] !== undefined
+  const timeframeSeconds = Number(match[2])
+  const candleCloseMs = Number(match[3])
+  const marginPct = Number(match[4]) / 100
+  const createdAtMs = Number(match[5])
+  const sequence = match[6] === undefined ? 0 : Number(match[6])
+  if (timeframeSeconds <= 0 || candleCloseMs <= 0 || marginPct <= 0) return null
+  return { timeframeSeconds, candleCloseMs, marginPct, createdAtMs, sequence, ramp }
+}
+
+/**
+ * Active running-candle directives for one market: the LATEST tap
+ * per timeframe + candle close whose candle has not closed yet.
+ * Tapping UP then DOWN on the same candle replaces the directive —
+ * the last tap wins.
+ */
+export function latestCandleDirectives(
+  events: readonly MarketEvent[],
+  marketId: string,
+  nowMs: number,
+): CandleDirective[] {
+  const byKey = new Map<string, CandleDirective>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const parsed = parseCandleDirectiveEventId(event.id)
+    if (parsed === null) continue
+    if (parsed.candleCloseMs <= nowMs) continue
+    const directive: CandleDirective = {
+      eventId: event.id,
+      marketId,
+      direction: event.direction,
+      timeframeSeconds: parsed.timeframeSeconds,
+      marginPct: parsed.marginPct,
+      candleCloseMs: parsed.candleCloseMs,
+      createdAtMs: parsed.createdAtMs,
+      sequence: parsed.sequence,
+      ramp: parsed.ramp,
+    }
+    const key = `${directive.timeframeSeconds}:${directive.candleCloseMs}`
+    const existing = byKey.get(key)
+    if (
+      !existing ||
+      directive.createdAtMs > existing.createdAtMs ||
+      (directive.createdAtMs === existing.createdAtMs &&
+        directive.sequence > existing.sequence)
+    ) {
+      byKey.set(key, directive)
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.candleCloseMs - b.candleCloseMs)
+}
+
+/* ------------------------------------------------------------------ */
+/* Slow confirm ramp (press = gradual move, colour still guaranteed)   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * the owner's confirm rule (2026-12-20): "jeita te chap dibo oidik a
+ * ashte ashte move korte thakbe" — whichever Confirm UP / DOWN he
+ * presses, the price moves SLOWLY in that direction (no instant
+ * jump) and the candle still closes that colour, however far price
+ * sits from the open.
+ *
+ * A confirm writes a ramp directive (candle-ramp-… id) plus, when
+ * the move needs more than one 15%-capped event, chained
+ * candle-ramp-chain-… events — same sizing as before. The price
+ * engine does NOT apply them instantly: their compounded factor
+ * ramps in with a smoothstep from the press instant and completes
+ * shortly BEFORE the close (confirmRampEndMs), so settlement at
+ * expiry-1ms sees the full target beyond the open and the colour
+ * is guaranteed. The factor is a pure function of the event list
+ * and t — identical on every device, in historical candles, and
+ * for late-joining clients.
+ *
+ * Change of mind: a later confirm for the same close truncates the
+ * earlier ramp at the new press instant (its factor freezes where
+ * it had reached) and the new ramp glides from there to the new
+ * target — smooth reversal, latest confirm wins. The pre-close
+ * hold correction still guards the final colour if the base
+ * series moves against the confirmed side after the ramp ends.
+ */
+const CANDLE_RAMP_CHAIN_ID_RE = /^candle-ramp-chain-(\d+)-(\d+)-(\d+)-(\d+)-(\d+)$/
+
+/** Parse a ramp chain event id; null when it is not one. */
+export function parseCandleRampChainEventId(eventId: string): {
+  timeframeSeconds: number
+  candleCloseMs: number
+  createdAtMs: number
+  sequence: number
+  index: number
+} | null {
+  const match = CANDLE_RAMP_CHAIN_ID_RE.exec(eventId)
+  if (!match) return null
+  return {
+    timeframeSeconds: Number(match[1]),
+    candleCloseMs: Number(match[2]),
+    createdAtMs: Number(match[3]),
+    sequence: Number(match[4]),
+    index: Number(match[5]),
+  }
+}
+
+/** True when the event belongs to a slow confirm ramp. */
+export function isConfirmRampEvent(e: MarketEvent): boolean {
+  if (parseCandleRampChainEventId(e.id) !== null) return true
+  return parseCandleDirectiveEventId(e.id)?.ramp === true
+}
+
+/**
+ * Instant a confirm ramp completes: shortly before the close, so
+ * the full target is in place for settlement. The hold-back is 5%
+ * of the press-to-close span, clamped to 25ms..1s (a 20s confirm
+ * finishes 1s before close; a last-moment confirm still finishes
+ * before close). A press at/after the close completes instantly.
+ */
+export function confirmRampEndMs(startMs: number, candleCloseMs: number): number {
+  const durationMs = candleCloseMs - startMs
+  if (durationMs <= 0) return startMs
+  const holdBackMs = Math.min(
+    Math.max(durationMs * 0.05, 25),
+    1000,
+    durationMs * 0.5,
+  )
+  return candleCloseMs - holdBackMs
+}
+
+export interface ConfirmRampSegment {
+  eventId: string
+  direction: Direction
+  timeframeSeconds: number
+  candleCloseMs: number
+  startMs: number
+  /** Ramp completion instant (before the close). */
+  endMs: number
+  /** Compounded factor of directive + chain events at completion. */
+  fullFactor: number
+  /** Later confirm for the same close froze this ramp here. */
+  truncateMs: number | null
+  sequence: number
+}
+
+const confirmRampSegmentsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; segments: ConfirmRampSegment[] }
+>()
+
+/** Confirm ramp segments from the applied events, in press order. */
+export function confirmRampSegments(
+  events: readonly MarketEvent[],
+): ConfirmRampSegment[] {
+  const cached = confirmRampSegmentsCache.get(events)
+  if (cached !== undefined && cached.length === events.length) return cached.segments
+  const byKey = new Map<string, ConfirmRampSegment>()
+  for (const event of events) {
+    if (!isAppliedEvent(event)) continue
+    const directive = parseCandleDirectiveEventId(event.id)
+    const chain =
+      directive?.ramp === true ? null : parseCandleRampChainEventId(event.id)
+    if (directive?.ramp !== true && chain === null) continue
+    const timeframeSeconds = directive?.timeframeSeconds ?? chain!.timeframeSeconds
+    const candleCloseMs = directive?.candleCloseMs ?? chain!.candleCloseMs
+    const createdAtMs = directive?.createdAtMs ?? chain!.createdAtMs
+    const sequence = directive?.sequence ?? chain!.sequence
+    const key = `${timeframeSeconds}:${candleCloseMs}:${createdAtMs}:${sequence}`
+    const factor = 1 + (event.direction === 'UP' ? 1 : -1) * (event.magnitudePct / 100)
+    const existing = byKey.get(key)
+    if (existing) {
+      existing.fullFactor *= factor
+      existing.startMs = Math.min(existing.startMs, event.executeAtMs)
+    } else {
+      byKey.set(key, {
+        eventId: event.id,
+        direction: event.direction,
+        timeframeSeconds,
+        candleCloseMs,
+        startMs: event.executeAtMs,
+        endMs: confirmRampEndMs(event.executeAtMs, candleCloseMs),
+        fullFactor: factor,
+        truncateMs: null,
+        sequence,
+      })
+    }
+  }
+  const segments = [...byKey.values()].sort(
+    (a, b) =>
+      a.startMs - b.startMs ||
+      a.candleCloseMs - b.candleCloseMs ||
+      a.sequence - b.sequence,
+  )
+  for (const segment of segments) {
+    segment.endMs = confirmRampEndMs(segment.startMs, segment.candleCloseMs)
+  }
+  // Change of mind: a later confirm for the same close freezes the
+  // earlier ramp where it had reached at the new press instant.
+  for (let i = 0; i < segments.length; i++) {
+    for (let j = i + 1; j < segments.length; j++) {
+      if (segments[j].candleCloseMs !== segments[i].candleCloseMs) continue
+      if (segments[j].startMs > segments[i].startMs) {
+        segments[i].truncateMs = segments[j].startMs
+        break
+      }
+    }
+  }
+  confirmRampSegmentsCache.set(events, { length: events.length, segments })
+  return segments
+}
+
+/** Eased ramp progress 0..1 of one segment at `atMs`. */
+export function confirmRampProgressAt(
+  segment: ConfirmRampSegment,
+  atMs: number,
+): number {
+  let effectiveMs = Math.min(atMs, segment.endMs)
+  if (segment.truncateMs !== null) {
+    effectiveMs = Math.min(effectiveMs, segment.truncateMs)
+  }
+  if (effectiveMs <= segment.startMs) return 0
+  const spanMs = segment.endMs - segment.startMs
+  if (spanMs <= 0) return 1
+  const raw = Math.min(1, (effectiveMs - segment.startMs) / spanMs)
+  // Smoothstep: gentle start, steady middle, gentle arrival.
+  return raw * raw * (3 - 2 * raw)
+}
+
+function confirmRampFactorFromSegments(
+  segments: readonly ConfirmRampSegment[],
+  atMs: number,
+): number {
+  // Per-close cap (see autoRampFactorFromSegments): repeated
+  // Confirm pushes on one candle — and any old oversized chained
+  // confirm — apply at most the 0.10% candle-height limit in total.
+  const byClose = new Map<number, number>()
+  for (const segment of segments) {
+    if (atMs <= segment.startMs) continue
+    const progress = confirmRampProgressAt(segment, atMs)
+    if (progress > 0) {
+      byClose.set(
+        segment.candleCloseMs,
+        (byClose.get(segment.candleCloseMs) ?? 1) *
+          Math.pow(segment.fullFactor, progress),
+      )
+    }
+  }
+  let factor = 1
+  for (const groupFactor of byClose.values()) {
+    factor *= clampCandleHeightFactor(groupFactor)
+  }
+  return factor
+}
+
+/** Combined confirm-ramp multiplier at `atMs` (1 when none running). */
+export function confirmRampFactorAt(
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  return confirmRampFactorFromSegments(confirmRampSegments(events), atMs)
+}
+
+/* ------------------------------------------------------------------ */
+/* Auto Mode across every timeframe (manual directive wins)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * the owner's rule (2026-12-20): "At whichever timeframe I give UP or
+ * DOWN, only that timeframe's candle becomes UP or DOWN; the rest
+ * stay on the auto system — whichever side has more dollar trades,
+ * that side loses."
+ *
+ * Local-time trades expire on the selected chart timeframe's candle
+ * close, so Auto Mode decides EVERY timeframe's candle close, not
+ * just 1m. Timeframe closes coincide (a minute mark is also a
+ * 5s/10s/15s/30s close) and every trade expiring at one timestamp
+ * settles on the same price, so the decision is made ONCE per
+ * (market, close timestamp) from the combined totals expiring
+ * there — never stacked per timeframe. The event id encodes the
+ * largest timeframe closing at that timestamp for history:
+ *   auto-{timeframeSeconds}-{candleCloseMs}
+ * The 1m close keeps its legacy id `auto-{candleCloseMs}` so a
+ * deploy straddling a close can never double-fire. Source stays
+ * 'auto' with the existing fields — no firestore.rules change.
+ *
+ * MANUAL WINS: if the owner directed any timeframe's candle closing at
+ * timestamp T (running-candle UP/DOWN tap), Auto Mode is suppressed
+ * for that market at T — one price series cannot close two ways at
+ * the same instant, and his tap (plus its hold correction) decides.
+ */
+
+/** Every timeframe Auto Mode decides (the chart timeframe list). */
+export const AUTO_TIMEFRAME_SECONDS: readonly number[] = CHART_TIMEFRAMES.map(
+  (t) => t.seconds,
+)
+
+/**
+ * Legacy decision-window names kept for callers: the auto decision
+ * is now the 19-second ramp window (see AUTO_RAMP_WINDOW_MS /
+ * isAutoRampWindow). `timeframeSeconds` caps the window at the
+ * candle duration on short timeframes.
+ */
+export function isAutoDecisionWindow(
+  nowMs: number,
+  candleCloseMs: number,
+  timeframeSeconds: number = LOCAL_TIME_CANDLE_SECONDS,
+): boolean {
+  return isAutoRampWindow(nowMs, candleCloseMs, timeframeSeconds)
+}
+
+/**
+ * Next candle-close timestamp Auto Mode must consider: every
+ * timeframe close is a 5s Asia/Dhaka-clock boundary, so the next 5s
+ * boundary is the next possible decision point.
+ */
+export function nextAutoCloseMs(nowMs: number): number {
+  return runningCandleBucket(nowMs, AUTO_TIMEFRAME_SECONDS[0]).closeMs
+}
+
+/**
+ * Largest timeframe whose candle closes exactly at `candleCloseMs`
+ * (e.g. an hour mark -> 3600, a plain 5m mark -> 300). Falls back to
+ * the smallest timeframe for a non-boundary timestamp.
+ */
+export function largestTimeframeClosingAt(candleCloseMs: number): number {
+  let largest = AUTO_TIMEFRAME_SECONDS[0]
+  for (const tf of AUTO_TIMEFRAME_SECONDS) {
+    if (runningCandleBucket(candleCloseMs - 1, tf).closeMs === candleCloseMs) {
+      largest = tf
+    }
+  }
+  return largest
+}
+
+/** Deterministic Auto Mode event id (legacy form kept for 1m). */
+export function buildAutoEventId(timeframeSeconds: number, candleCloseMs: number): string {
+  return timeframeSeconds === LOCAL_TIME_CANDLE_SECONDS
+    ? `auto-${candleCloseMs}`
+    : `auto-${timeframeSeconds}-${candleCloseMs}`
+}
+
+const AUTO_EVENT_ID_RE = /^auto-(\d+)(?:-(\d+))?$/
+
+/** Parse an Auto Mode event id; legacy `auto-{close}` means 1m. */
+export function parseAutoEventId(
+  eventId: string,
+): { timeframeSeconds: number; candleCloseMs: number } | null {
+  const match = AUTO_EVENT_ID_RE.exec(eventId)
+  if (!match) return null
+  if (match[2] === undefined) {
+    const candleCloseMs = Number(match[1])
+    return candleCloseMs > 0
+      ? { timeframeSeconds: LOCAL_TIME_CANDLE_SECONDS, candleCloseMs }
+      : null
+  }
+  const timeframeSeconds = Number(match[1])
+  const candleCloseMs = Number(match[2])
+  if (!AUTO_TIMEFRAME_SECONDS.includes(timeframeSeconds) || candleCloseMs <= 0) return null
+  return { timeframeSeconds, candleCloseMs }
+}
+
+/**
+ * True when a manual running-candle directive exists for a candle
+ * of this market closing at `candleCloseMs` (any timeframe) — Auto
+ * Mode must then stay silent at that timestamp.
+ */
+export function hasManualDirectiveAtClose(
+  events: readonly MarketEvent[],
+  marketId: string,
+  candleCloseMs: number,
+  nowMs: number,
+): boolean {
+  return latestCandleDirectives(events, marketId, nowMs).some(
+    (d) => d.candleCloseMs === candleCloseMs,
+  )
+}
+
+export interface AutoCloseDecision {
+  /**
+   * 'majority': larger side loses, smaller profits.
+   * 'one-sided': only one side traded, other exactly $0 — candle
+   * closes toward the $0 side, every traded-side trade loses.
+   * 'equal': totals exactly equal — refundDirection is refunded,
+   * the other side (decision.majorityDirection) loses, and the
+   * candle closes at refundEntryLevel (that side's entry price).
+   */
+  kind: 'majority' | 'one-sided' | 'equal'
+  /** Equal case only: side refunded at settlement; else null. */
+  refundDirection: Direction | null
+  /**
+   * Equal case only: the refund side's entry price level the
+   * candle must close at (its extreme entry — highest UP entry /
+   * lowest DOWN entry — so closing there also makes the other
+   * side lose by price whenever the entries allow it). Null when
+   * no refund-side trade carries a usable entry price, and for
+   * non-equal decisions.
+   */
+  refundEntryLevel: number | null
+  decision: AutoModeDecision
+  /** Largest timeframe closing at this timestamp (history label). */
+  timeframeSeconds: number
+  candleCloseMs: number
+  /**
+   * Entry extreme of the majority side expiring at this close: the
+   * HIGHEST entry when DOWN is the majority (the deciding gap UP
+   * must close above it so every DOWN trade loses), the LOWEST
+   * entry when UP is the majority (gap DOWN must close below it).
+   * Null when no majority trade carries a usable entry price.
+   */
+  majorityEntryExtreme: number | null
+}
+
+export interface AutoGapMove {
+  /** Price the deciding gap aims to reach. */
+  targetPrice: number
+  /** Event magnitude (%) to apply, capped at the 15% event cap. */
+  magnitudePct: number
+  /** True when crossing the majority entries needs more than 15%. */
+  capped: boolean
+  /**
+   * True when the applied move actually lands beyond every majority
+   * entry (false only when the 15% cap prevents full crossing).
+   */
+  crossesMajorityEntries: boolean
+}
+
+/**
+ * Size the Auto Mode deciding gap (the owner, 2026-12-20): not merely a
+ * fixed % — the gap must CROSS the majority side's entry prices so
+ * the majority really loses. His example: the candle is running
+ * small red, but DOWN has more trade dollars, so Auto gaps UP and
+ * closes ABOVE every DOWN trade's entry; DOWN loses, the smaller UP
+ * side profits. Symmetrically, an UP majority gaps DOWN to close
+ * below every UP entry.
+ *
+ * The saved deciding-gap % is both the margin beyond the majority
+ * entry extreme and the minimum move from the current price, so the
+ * close never lands exactly on an entry (a tie) and the move is
+ * always at least the configured gap. The 15% event cap still
+ * applies: when the majority entries sit farther than that, the
+ * move is capped and `crossesMajorityEntries` is false — disclosed
+ * in the panel copy, never silently promised.
+ */
+export function sizeAutoGapMove(input: {
+  gapDirection: Direction
+  majorityEntryExtreme: number | null
+  currentPrice: number
+  /** Candle (minute) open: deciding close reaches the height limit from it. */
+  candleOpenPrice?: number | null
+  /** Saved deciding-gap %: margin beyond the extreme + minimum move. */
+  gapPct: number
+}): AutoGapMove | null {
+  const { gapDirection, majorityEntryExtreme, currentPrice } = input
+  if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null
+  if (!Number.isFinite(input.gapPct) || input.gapPct <= 0) return null
+  const marginPct = Math.min(input.gapPct, MAX_EVENT_MAGNITUDE_PCT)
+  const extreme =
+    majorityEntryExtreme !== null &&
+    Number.isFinite(majorityEntryExtreme) &&
+    majorityEntryExtreme > 0
+      ? majorityEntryExtreme
+      : null
+  const openPrice =
+    input.candleOpenPrice !== null && input.candleOpenPrice !== undefined &&
+    Number.isFinite(input.candleOpenPrice) && input.candleOpenPrice > 0
+      ? input.candleOpenPrice
+      : null
+  let targetPrice: number
+  let rawPct: number
+  if (gapDirection === 'UP') {
+    const crossTarget = extreme !== null ? extreme * (1 + marginPct / 100) : null
+    const minMoveTarget = currentPrice * (1 + marginPct / 100)
+    // Height-limit candle (the owner, 2026-12-27): even one real
+    // trader -> the deciding close reaches open + height limit.
+    const heightTarget = openPrice !== null ? openPrice * (1 + CANDLE_HEIGHT_LIMIT_PCT / 100) : null
+    targetPrice = Math.max(crossTarget ?? 0, minMoveTarget, heightTarget ?? 0)
+    rawPct = (targetPrice / currentPrice - 1) * 100
+  } else {
+    const crossTarget = extreme !== null ? extreme * (1 - marginPct / 100) : null
+    const minMoveTarget = currentPrice * (1 - marginPct / 100)
+    const heightTarget = openPrice !== null ? openPrice * (1 - CANDLE_HEIGHT_LIMIT_PCT / 100) : null
+    targetPrice = Math.min(crossTarget ?? Infinity, minMoveTarget, heightTarget ?? Infinity)
+    rawPct = (1 - targetPrice / currentPrice) * 100
+  }
+  const capped = rawPct > CANDLE_HEIGHT_LIMIT_PCT
+  const magnitudePct = Math.min(
+    Math.max(rawPct, CANDLE_ARM_MARKER_PCT),
+    CANDLE_HEIGHT_LIMIT_PCT,
+  )
+  const effectivePrice =
+    gapDirection === 'UP'
+      ? currentPrice * (1 + magnitudePct / 100)
+      : currentPrice * (1 - magnitudePct / 100)
+  const crossesMajorityEntries =
+    extreme === null
+      ? true
+      : gapDirection === 'UP'
+        ? effectivePrice > extreme
+        : effectivePrice < extreme
+  return { targetPrice, magnitudePct, capped, crossesMajorityEntries }
+}
+
+export interface AutoRampMove {
+  /** Price the ramp aims to close at (beyond the entry extreme). */
+  targetPrice: number
+  /** Additional factor the new segment(s) must contribute by close. */
+  factor: number
+  /** Segment magnitudes (%) to write now, each within the 15% cap. */
+  magnitudesPct: number[]
+  /** False when the projected close already crosses the extreme. */
+  needed: boolean
+}
+
+/**
+ * Exact auto-segment magnitude for a factor (already clamped to
+ * the 0.10% height limit, so one segment always suffices). NO 0.01%
+ * minimum floor: chainEventMagnitudes floored tiny corrections
+ * UP to 0.01%, overshooting the refund entry line by up to 2x the
+ * needed move (the owner: close landed slightly above/below the
+ * entry). Firestore rules only require magnitudePct > 0.
+ */
+export function exactAutoMagnitudes(factor: number): number[] {
+  const magnitudePct = Math.abs(factor - 1) * 100
+  return magnitudePct > 0 ? [magnitudePct] : []
+}
+
+/**
+ * Size one auto-ramp correction (the owner, 2026-12-26): the projected
+ * close (deterministic series + every event already written, exact
+ * because the series is a pure function of time) must land beyond
+ * the losing side's entry extreme by the saved gap % margin. The
+ * new segment factor is target / projectedClose, ramped smoothly
+ * from now to just before the close — no instant gap, tiny wick.
+ * When the projected close already crosses, nothing is written
+ * (the majority is already losing; later trades re-trigger a
+ * correction from the latest totals). Unlike the old deciding gap
+ * there is no minimum move from the current price: forcing extra
+ * movement only grows the wick. Chained capped segments cover
+ * targets farther than one 15% event.
+ */
+export function sizeAutoRampMove(input: {
+  direction: Direction
+  /** Losing side's entry extreme; null = margin move from projected. */
+  entryExtreme: number | null
+  projectedClosePrice: number
+  /** Candle (minute) open: deciding close reaches the height limit from it. */
+  candleOpenPrice?: number | null
+  /** Saved gap %: margin beyond the entry extreme. */
+  gapPct: number
+}): AutoRampMove | null {
+  const { direction, entryExtreme, projectedClosePrice } = input
+  if (!Number.isFinite(projectedClosePrice) || projectedClosePrice <= 0) return null
+  if (!Number.isFinite(input.gapPct) || input.gapPct <= 0) return null
+  const marginPct = Math.min(input.gapPct, MAX_EVENT_MAGNITUDE_PCT)
+  const extreme =
+    entryExtreme !== null && Number.isFinite(entryExtreme) && entryExtreme > 0
+      ? entryExtreme
+      : null
+  const crossTarget =
+    direction === 'UP'
+      ? (extreme ?? projectedClosePrice) * (1 + marginPct / 100)
+      : (extreme ?? projectedClosePrice) * (1 - marginPct / 100)
+  // Height-limit candle (the owner, 2026-12-27): "1 jon o jodi real
+  // a trade kore tahole o last 19 second height limit er candle
+  // create hobe auto mode a o" — even a single real trader, the
+  // last-19s deciding ramp closes at open +/- the 0.10% height
+  // limit (or beyond the losing entries, whichever is farther).
+  const openPrice =
+    input.candleOpenPrice !== null && input.candleOpenPrice !== undefined &&
+    Number.isFinite(input.candleOpenPrice) && input.candleOpenPrice > 0
+      ? input.candleOpenPrice
+      : null
+  const heightTarget =
+    openPrice === null
+      ? null
+      : direction === 'UP'
+        ? openPrice * (1 + CANDLE_HEIGHT_LIMIT_PCT / 100)
+        : openPrice * (1 - CANDLE_HEIGHT_LIMIT_PCT / 100)
+  const targetPrice =
+    heightTarget === null
+      ? crossTarget
+      : direction === 'UP'
+        ? Math.max(crossTarget, heightTarget)
+        : Math.min(crossTarget, heightTarget)
+  const alreadyCrossed =
+    direction === 'UP'
+      ? projectedClosePrice >= targetPrice
+      : projectedClosePrice <= targetPrice
+  if (alreadyCrossed) {
+    return { targetPrice, factor: 1, magnitudesPct: [], needed: false }
+  }
+  const factor = targetPrice / projectedClosePrice
+  // Sub-0.005% corrections are noise; the close already effectively
+  // sits on target and writing a segment would only spam events.
+  if (Math.abs(factor - 1) < 0.00005) {
+    return { targetPrice, factor: 1, magnitudesPct: [], needed: false }
+  }
+  // Segment may move up to twice the limit (reversal from one
+  // height limit to the opposite); the combined per-minute
+  // limiter still caps net push at 0.10%.
+  const cappedFactor = clampCandleHeightFactor(factor, CANDLE_HEIGHT_LIMIT_PCT * 2)
+  return {
+    targetPrice,
+    factor: cappedFactor,
+    magnitudesPct: exactAutoMagnitudes(cappedFactor),
+    needed: true,
+  }
+}
+
+/**
+ * Size the equal-totals ramp (the owner, 2026-12-26 evening): unlike
+ * the majority ramp, which closes BEYOND the losing extreme, the
+ * equal case closes exactly AT the refund side's entry price
+ * level — where its trade was opened — so that side is refunded
+ * and the other side loses. The new segment factor is
+ * refundEntryLevel / projectedClose, ramped smoothly from now to
+ * just before the close (slow move, tiny wick). The 0.10% candle
+ * height limit still wins: when the entry level sits farther than
+ * the limit allows, the move is capped (`reachesEntryLevel`
+ * false) and the settlement marker still refunds the refund side
+ * and loses the other side exactly.
+ */
+export interface AutoEqualRampMove extends AutoRampMove {
+  /** Direction price must move to reach the entry level. */
+  direction: Direction
+  /** False only when the 0.10% height cap stops short of the level. */
+  reachesEntryLevel: boolean
+}
+
+export function sizeAutoEqualRampMove(input: {
+  refundEntryLevel: number | null
+  projectedClosePrice: number
+}): AutoEqualRampMove | null {
+  const { refundEntryLevel, projectedClosePrice } = input
+  if (!Number.isFinite(projectedClosePrice) || projectedClosePrice <= 0) return null
+  if (
+    refundEntryLevel === null ||
+    !Number.isFinite(refundEntryLevel) ||
+    refundEntryLevel <= 0
+  ) {
+    return null
+  }
+  const direction: Direction =
+    refundEntryLevel >= projectedClosePrice ? 'UP' : 'DOWN'
+  const rawFactor = refundEntryLevel / projectedClosePrice
+  // Already closing at the entry level within float noise. The old
+  // 0.005% deadband left the close visibly off the entry line
+  // (the owner, 2026-12-26 late) — corrections are now exact-magnitude
+  // and the marker pin exactifies any residual, so only true
+  // float noise is skipped.
+  if (Math.abs(rawFactor - 1) < 1e-9) {
+    return {
+      targetPrice: refundEntryLevel,
+      factor: 1,
+      magnitudesPct: [],
+      needed: false,
+      direction,
+      reachesEntryLevel: true,
+    }
+  }
+  const cappedFactor = clampCandleHeightFactor(rawFactor)
+  return {
+    targetPrice: refundEntryLevel,
+    factor: cappedFactor,
+    magnitudesPct: exactAutoMagnitudes(cappedFactor),
+    needed: true,
+    direction,
+    reachesEntryLevel: Math.abs(cappedFactor - rawFactor) < 1e-12,
+  }
+}
+
+/**
+ * Full Auto Mode decision for one close timestamp: null when a
+ * manual directive owns the close or when no live trades expire
+ * there. Any unequal totals decide (majority loses, minority wins),
+ * one-sided $0 books close toward the $0 side, equal totals are
+ * the refund/loss case.
+ */
+export function decideAutoForClose(input: {
+  trades: readonly LiveTradeDoc[]
+  events: readonly MarketEvent[]
+  marketId: string
+  candleCloseMs: number
+  nowMs: number
+  thresholdUsd: number
+  /**
+   * Projected close price (for the equal case: the refund side is
+   * chosen from here — see the equal branch below).
+   */
+  projectedClosePrice?: number
+}): AutoCloseDecision | null {
+  if (
+    hasManualDirectiveAtClose(input.events, input.marketId, input.candleCloseMs, input.nowMs)
+  ) {
+    return null
+  }
+  const totals = totalsExpiringAtClose(
+    input.trades,
+    input.marketId,
+    input.candleCloseMs,
+    input.nowMs,
+  )
+  if (totals.upCount + totals.downCount === 0) return null
+
+  // Entry extremes per side among trades expiring at this close:
+  // UP loses only below its LOWEST entry, DOWN only above its
+  // HIGHEST entry — the ramp must cross the extreme so EVERY trade
+  // on the losing side loses, wherever mid-candle it was taken.
+  let upExtreme: number | null = null
+  let downExtreme: number | null = null
+  // Refund candidate levels for the equal case: the entry level a
+  // refunded side would close at — highest UP entry / lowest DOWN
+  // entry, the levels most likely to also lose the other side by
+  // price when the candle closes there.
+  let upHighestEntry: number | null = null
+  let downLowestEntry: number | null = null
+  for (const trade of input.trades) {
+    if (trade.marketId !== input.marketId) continue
+    if (trade.expiryMs <= input.nowMs) continue
+    if (Math.abs(trade.expiryMs - input.candleCloseMs) > 999) continue
+    if (!Number.isFinite(trade.entryPrice) || trade.entryPrice <= 0) continue
+    if (trade.direction === 'UP') {
+      upExtreme = upExtreme === null ? trade.entryPrice : Math.min(upExtreme, trade.entryPrice)
+      upHighestEntry =
+        upHighestEntry === null ? trade.entryPrice : Math.max(upHighestEntry, trade.entryPrice)
+    } else {
+      downExtreme =
+        downExtreme === null ? trade.entryPrice : Math.max(downExtreme, trade.entryPrice)
+      downLowestEntry =
+        downLowestEntry === null ? trade.entryPrice : Math.min(downLowestEntry, trade.entryPrice)
+    }
+  }
+
+  // Equal totals (both sides > $0, equal to the cent — totals are
+  // cent-rounded): the owner's rule (2026-12-26 evening) — the candle
+  // closes AT one side's entry price level, that side is refunded
+  // and the other side loses, whenever Auto is enabled (no
+  // threshold for this case). Which side refunds: prefer the side
+  // whose entry level, closed at, also makes the other side lose
+  // by price (refund UP at its highest entry above every DOWN
+  // entry, or refund DOWN at its lowest entry below every UP
+  // entry); when both or neither qualify, the entry level closer
+  // to the projected close wins (smaller, more normal move), and
+  // an exact tie (or no projection) refunds UP. When entries
+  // differ inside the refund side, the marker refunds every one
+  // of its trades and loses every trade on the other side, so the
+  // outcomes are exact even when the close level is only one of
+  // several entry prices.
+  if (totals.upUsd > 0 && totals.upUsd === totals.downUsd) {
+    const projected = input.projectedClosePrice
+    const hasProjection =
+      projected !== undefined && Number.isFinite(projected) && projected > 0
+    interface RefundCandidate {
+      direction: Direction
+      level: number
+      /** Closing at this level loses the other side by price too. */
+      otherLosesByPrice: boolean
+      distance: number
+    }
+    const candidates: RefundCandidate[] = []
+    if (upHighestEntry !== null) {
+      candidates.push({
+        direction: 'UP',
+        level: upHighestEntry,
+        otherLosesByPrice: downExtreme !== null && upHighestEntry > downExtreme,
+        distance: hasProjection ? Math.abs(Math.log(upHighestEntry / projected)) : 0,
+      })
+    }
+    if (downLowestEntry !== null) {
+      candidates.push({
+        direction: 'DOWN',
+        level: downLowestEntry,
+        otherLosesByPrice: upExtreme !== null && downLowestEntry < upExtreme,
+        distance: hasProjection ? Math.abs(Math.log(downLowestEntry / projected)) : 0,
+      })
+    }
+    candidates.sort(
+      (a, b) =>
+        Number(b.otherLosesByPrice) - Number(a.otherLosesByPrice) ||
+        a.distance - b.distance ||
+        (a.direction === 'UP' ? -1 : 1),
+    )
+    const chosen = candidates[0] ?? null
+    const refundDirection: Direction = chosen?.direction ?? 'UP'
+    const lossDirection: Direction = refundDirection === 'UP' ? 'DOWN' : 'UP'
+    const refundEntryLevel = chosen?.level ?? null
+    // Ramp direction is toward the refund entry level from the
+    // projected close (it is not always the refund side's own
+    // direction); with no level/projection keep the legacy shape.
+    const gapDirection: Direction =
+      refundEntryLevel !== null && hasProjection && refundEntryLevel !== projected
+        ? refundEntryLevel > projected
+          ? 'UP'
+          : 'DOWN'
+        : refundDirection
+    return {
+      kind: 'equal',
+      refundDirection,
+      refundEntryLevel,
+      decision: {
+        gapDirection,
+        majorityDirection: lossDirection,
+        upUsd: totals.upUsd,
+        downUsd: totals.downUsd,
+      },
+      timeframeSeconds: largestTimeframeClosingAt(input.candleCloseMs),
+      candleCloseMs: input.candleCloseMs,
+      majorityEntryExtreme: lossDirection === 'UP' ? upExtreme : downExtreme,
+    }
+  }
+
+  const decision = decideAutoMode(totals, input.thresholdUsd)
+  if (decision === null) return null
+  return {
+    kind: totals.upUsd === 0 || totals.downUsd === 0 ? 'one-sided' : 'majority',
+    refundDirection: null,
+    refundEntryLevel: null,
+    decision,
+    timeframeSeconds: largestTimeframeClosingAt(input.candleCloseMs),
+    candleCloseMs: input.candleCloseMs,
+    majorityEntryExtreme:
+      decision.majorityDirection === 'UP' ? upExtreme : downExtreme,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Last-20-seconds direction confirm prompt                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * the owner's confirm workflow (2026-12-20): margin-beyond-open stays as
+ * it is, but direction is CONFIRMED in the last 20 seconds — the
+ * Admin panel asks him to confirm UP or DOWN for the selected
+ * market + timeframe candle; whichever he confirms, that colour
+ * candle closes (existing directive + margin sizing + hold, latest
+ * confirm wins, changeable until close). If he does not confirm,
+ * the candle falls back to Auto Mode exactly as configured: the
+ * side with more live dollars loses, the side with fewer profits —
+ * subject to the per-market Auto toggle, which this
+ * prompt never silently overrides; the panel states plainly which
+ * fallback will happen.
+ *
+ * Timeframes shorter than 20s (5s/10s/15s) have no "last 20
+ * seconds", so the prompt window is min(20s, candle duration): on
+ * those candles
+ * the prompt is up for the whole candle. The prompt resets every
+ * candle because it is derived from the running bucket + the latest
+ * directive for that exact close.
+ */
+export const CONFIRM_PROMPT_WINDOW_MS = 20_000
+
+/** Prompt window for a timeframe: last 20s, capped at candle length. */
+export function confirmPromptWindowMs(timeframeSeconds: number): number {
+  return Math.min(CONFIRM_PROMPT_WINDOW_MS, timeframeSeconds * 1000)
+}
+
+/** True when the confirm prompt must show for this candle close. */
+export function isConfirmPromptWindow(
+  nowMs: number,
+  candleCloseMs: number,
+  timeframeSeconds: number,
+): boolean {
+  const msToClose = candleCloseMs - nowMs
+  return msToClose > 0 && msToClose <= confirmPromptWindowMs(timeframeSeconds)
+}
+
+/**
+ * Direction already confirmed for this exact candle, or null when
+ * nothing is confirmed yet. Latest confirm wins. (A margin drift
+ * press is NOT a confirm — it only drifts slowly.)
+ */
+export function confirmedDirectionForCandle(
+  events: readonly MarketEvent[],
+  marketId: string,
+  timeframeSeconds: number,
+  candleCloseMs: number,
+  nowMs: number,
+): Direction | null {
+  const directive = latestCandleDirectives(events, marketId, nowMs).find(
+    (d) => d.timeframeSeconds === timeframeSeconds && d.candleCloseMs === candleCloseMs,
+  )
+  return directive?.direction ?? null
+}
+
+export type ConfirmFallbackState =
+  /** the owner confirmed — that colour closes, Auto suppressed. */
+  | 'manual'
+  /** No confirm: Auto will decide, majority side loses. */
+  | 'auto-decides'
+  /** No confirm and Auto is OFF for this market: natural close. */
+  | 'auto-off'
+  /** Legacy state, no longer produced (threshold gate removed). */
+  | 'threshold-not-met'
+  /** No confirm, Auto on, sides exactly equal: candle closes at
+      one side's entry price level, that side refunded, the other
+      loses (auto ramp + settlement marker). */
+  | 'equal-sides'
+  /** No confirm and no live trades expire at this close. */
+  | 'no-live-trades'
+  /** No confirm, Auto on, only one side traded ($0 other side):
+      candle closes toward the $0 side, all traded-side trades
+      lose, regardless of threshold. */
+  | 'one-sided'
+
+export interface ConfirmFallback {
+  state: ConfirmFallbackState
+  /** Set when state is 'auto-decides': side that loses / gap fired. */
+  decision: AutoModeDecision | null
+}
+
+/**
+ * What happens at this close if the owner does not confirm — computed
+ * with the SAME rules the scheduler's Auto Mode uses (toggle +
+ * majority-loses at any amount), so the prompt never promises a
+ * fallback the scheduler would not actually fire.
+ */
+export function confirmFallback(input: {
+  confirmedDirection: Direction | null
+  autoEnabled: boolean
+  thresholdUsd: number
+  totals: DirectionTotals
+}): ConfirmFallback {
+  if (input.confirmedDirection !== null) return { state: 'manual', decision: null }
+  if (!input.autoEnabled) return { state: 'auto-off', decision: null }
+  const { upUsd, downUsd, upCount, downCount } = input.totals
+  if (upCount + downCount === 0) return { state: 'no-live-trades', decision: null }
+  if (upUsd > 0 && upUsd === downUsd) return { state: 'equal-sides', decision: null }
+  const decision = decideAutoMode(input.totals, input.thresholdUsd)
+  if (decision !== null && (upUsd === 0 || downUsd === 0)) {
+    return { state: 'one-sided', decision }
+  }
+  if (decision === null) return { state: 'threshold-not-met', decision: null }
+  return { state: 'auto-decides', decision }
+}
+
+/* ------------------------------------------------------------------ */
+/* Latest-markets cache (pure; filled by marketSettings sync)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * In-memory cache of the latest merged market list. It lives in this
+ * pure module (not the Firestore sync layer) so the trading engine
+ * can read admin-edited limits without importing Firebase — that
+ * keeps the engine unit-testable in plain node. `marketSettings`
+ * updates it on every snapshot; until then it holds the built-ins.
+ */
+let cachedMarkets: OtcPair[] = mergeMarkets(EMPTY_MARKET_SETTINGS)
+
+export function setCachedMarkets(markets: OtcPair[]): void {
+  cachedMarkets = markets
+}
+
+export function getCachedMarkets(): OtcPair[] {
+  return cachedMarkets
+}
+
+/** Latest market by symbol, or undefined when unknown/deleted. */
+export function findLatestMarket(symbol: string): OtcPair | undefined {
+  return cachedMarkets.find((m) => m.symbol === symbol)
+}

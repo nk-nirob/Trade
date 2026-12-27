@@ -29,6 +29,7 @@ import {
 import { onSchedule } from 'firebase-functions/v2/scheduler'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
 import { GUEST_ORPHAN_MAX_AGE_MS, isGuestOrphan } from './guestCleanup'
+import { runAutoSweep, writeAutoHeartbeat } from './autoScheduler'
 import {
   alertUrl,
   countActiveDevices,
@@ -362,4 +363,61 @@ export const cleanupGuestOrphansNow = onCall(async (request) => {
   }
   const deleted = await sweepGuestOrphans(Date.now())
   return { deleted }
+})
+
+/**
+ * Server-side Auto Mode (the owner, 2026-12-27): Auto must keep
+ * working with the Admin Panel offline. Cloud Scheduler fires
+ * every minute; the invocation then sweeps every second for ~55s
+ * so every candle close's last-19s deciding window is covered.
+ * Event ids are the same deterministic ids the admin client
+ * writes, created transactionally — server and an online admin
+ * client can never double-fire a correction.
+ */
+export const autoModeScheduler = onSchedule(
+  { schedule: 'every 1 minutes', timeoutSeconds: 120, maxInstances: 1 },
+  async () => {
+    const startedMs = Date.now()
+    await writeAutoHeartbeat(db, startedMs)
+    while (Date.now() - startedMs < 55_000) {
+      await runAutoSweep(db, Date.now()).catch((error) => {
+        logger.error('server Auto sweep failed', { error: String(error) })
+      })
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+    }
+  },
+)
+
+/**
+ * A live trade landing (or changing) re-decides its close at once,
+ * including last-second trades inside the post-close grace — the
+ * minute loop alone could miss a trade placed 1s before close if
+ * its invocation just ended.
+ */
+export const onLiveTradeWrittenAuto = onDocumentWritten(
+  'liveTrades/{tradeId}',
+  async () => {
+    await runAutoSweep(db, Date.now()).catch((error) => {
+      logger.error('server Auto sweep (live trade) failed', {
+        error: String(error),
+      })
+    })
+  },
+)
+
+/**
+ * Admin-triggered immediate sweep: lets the owner verify the
+ * server scheduler after deploy without waiting for the minute.
+ * Admin role is verified server-side from Firestore.
+ */
+export const autoModeSweepNow = onCall(async (request) => {
+  const uid = request.auth?.uid
+  if (!uid) throw new HttpsError('unauthenticated', 'Sign in first.')
+  const profile = await db.collection('users').doc(uid).get()
+  if (profile.data()?.role !== 'admin') {
+    throw new HttpsError('permission-denied', 'Admins only.')
+  }
+  const created = await runAutoSweep(db, Date.now())
+  await writeAutoHeartbeat(db, Date.now())
+  return { created }
 })

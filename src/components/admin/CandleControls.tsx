@@ -719,7 +719,7 @@ export default function CandleControls() {
       setSuccess(
         `Auto Mode ${autoEnabled ? 'ON' : 'OFF'} for ${market.symbol} ` +
           `(gap ${gapPct}%). ` +
-          'Auto runs by default, even while you are in this panel; keep an admin signed in (panel or Trade) for it to fire.',
+          'Auto runs by default, even while you are in this panel. The server scheduler fires it even with the panel offline (once Cloud Functions are deployed); until then keep an admin signed in.',
       )
     } catch (err) {
       setError(
@@ -918,7 +918,7 @@ export default function CandleControls() {
           (move.capped
             ? '— the 0.10% candle-height limit shortened this move — Candle height limit crossed because price is extremely far from the open, so the colour may not flip this candle. '
             : `and will close ${colour} at ${formatTime(tapBucket.closeMs)}. `) +
-          'Keep an admin signed in online near the close.',
+          'The server scheduler holds this close even with the panel offline (once Cloud Functions are deployed); until then keep an admin signed in.',
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
@@ -1076,7 +1076,7 @@ export default function CandleControls() {
                 ? 'equal totals — one side refunded, the other loses.'
                 : `the larger side (${
                     confirmTotals.upUsd > confirmTotals.downUsd ? 'UP' : 'DOWN'
-                  }) loses in the last 19 seconds, even at $0.40 — the candle closes as the height-limit candle beyond the larger side's entries. Keep an admin signed in online.`}
+                  }) loses in the last 19 seconds, even at $0.40 — the candle closes as the height-limit candle beyond the larger side's entries. Server Auto fires this even with the panel offline once Cloud Functions are deployed.`}
         </p>
         {liveTotals.upCount + liveTotals.downCount === 0 && (
           <p className="mt-2.5 text-xs text-slate-500">
@@ -1175,14 +1175,16 @@ export default function CandleControls() {
           deciding gap % is the margin beyond those entries; one
           candle can be pushed at most 0.10% tall.
           Unless you confirm UP or DOWN in the last 20 seconds, which
-          always wins. An admin must be signed in online during the last
-          19 seconds for Auto Mode to fire.
+          always wins. The server scheduler fires Auto Mode in the last
+          19 seconds even with this panel offline (once Cloud Functions
+          are deployed); until then an admin signed in online is the
+          fallback.
         </p>
         <p className="mt-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-200">
           Only LIVE (Real account) trades count — Demo trades never count
           in Auto Mode, so test equal UP/DOWN with the Live account. Auto
-          must be ON and Saved for this market, and an admin must be
-          signed in online near the close.
+          must be ON and Saved for this market. Server Auto runs it
+          with the panel offline once Cloud Functions are deployed.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-3 sm:max-w-md">
           <div>
