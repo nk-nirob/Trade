@@ -14,7 +14,22 @@
  */
 export function isGuestProfileData(data: Record<string, unknown>): boolean {
   const hasEmail = typeof data.email === 'string' && data.email.trim() !== ''
-  return data.isAnonymous === true && !hasEmail
+  if (data.isAnonymous !== true || hasEmail) return false
+  // A real account can keep a stale guest marker when its profile
+  // repair write was denied (the owner, 2026-12-27: a logged-in
+  // real user with a name/UID in the Account modal was missing
+  // from Registered Users). The Account modal reads name/email/UID
+  // from Firebase Auth, so it looks complete while this doc still
+  // says guest. A non-Guest display name or a referral/ban/deposit
+  // marker only exists on a registered account — never hide it.
+  const name = typeof data.displayName === 'string' ? data.displayName.trim() : ''
+  const hasRegisteredMarker =
+    (name !== '' && name.toLowerCase() !== 'guest') ||
+    (typeof data.referredByCode === 'string' && data.referredByCode !== '') ||
+    data.banned === true ||
+    (typeof data.totalDepositsUsd === 'number' && data.totalDepositsUsd > 0) ||
+    (typeof data.realBalanceUsd === 'number' && data.realBalanceUsd > 0)
+  return !hasRegisteredMarker
 }
 
 export function isRegisteredProfileData(data: Record<string, unknown>): boolean {

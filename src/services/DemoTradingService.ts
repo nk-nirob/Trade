@@ -67,8 +67,8 @@ export function calculateBinaryPnl(
   amountUsd: number,
   payoutPercent: number,
 ): number {
-  if (outcome === 'WIN') return (amountUsd * payoutPercent) / 100
-  if (outcome === 'LOSS') return -amountUsd
+  if (outcome === 'WIN') return Math.round(((amountUsd * payoutPercent) / 100) * 100) / 100
+  if (outcome === 'LOSS') return -Math.round(amountUsd * 100) / 100
   return 0
 }
 
@@ -286,12 +286,13 @@ export class DemoTradingService implements TradingService {
             ? 'LOSS'
             : 'WIN'
     const pnl = calculateBinaryPnl(outcome, position.amountUsd, position.payoutPercent)
-    const creditUsd =
-      outcome === 'WIN'
+    const creditUsd = Math.round(
+      (outcome === 'WIN'
         ? position.amountUsd + pnl
         : outcome === 'TIE' || outcome === 'REFUND'
           ? position.amountUsd
-          : 0
+          : 0) * 100,
+    ) / 100
     const closed: Position = {
       ...position,
       status: 'CLOSED',

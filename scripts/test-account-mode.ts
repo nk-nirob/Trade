@@ -335,6 +335,36 @@ async function main(): Promise<void> {
   const svcHistory = await svc.listTradeHistory('u1', 10)
   assert(svcHistory.some((h) => h.outcome === 'REFUND'), 'history label REFUND recorded')
 
+  // 8. User-panel Real balance exactness (2026-12-27): concurrent
+  // settle loops credit once; concurrent placement cannot overdraw;
+  // first profile adoption on a persisted account keeps trade P&L.
+  const p8 = new MemoryPersistence()
+  const e8 = new TradeEngine('exact-user', p8, 10_000)
+  e8.syncRealBalanceFromProfile(10)
+  await e8.placeTrade({ symbol: 'USD/BDT (OTC)', direction: 'UP', amountUsd: 0.4, entryPriceUsd: 100, durationSeconds: 5, payoutPercent: 94, accountMode: 'real' })
+  const settleResults = await Promise.all([
+    e8.settleDue(Date.now() + 9000, priceAt(101)),
+    e8.settleDue(Date.now() + 9000, priceAt(101)),
+    e8.settleDue(Date.now() + 9000, priceAt(101)),
+  ])
+  assert(settleResults.flat().length === 1, 'concurrent settle loops settle once')
+  snap = await e8.getSnapshot()
+  assertClose(snap.realBalanceUsd, 10.38, 'real WIN credit exact cents once (10 - 0.40 + 0.78)')
+  const placeResults = await Promise.allSettled([
+    e8.placeTrade({ symbol: 'USD/BDT (OTC)', direction: 'UP', amountUsd: 10, entryPriceUsd: 100, durationSeconds: 60, payoutPercent: 94, accountMode: 'real' }),
+    e8.placeTrade({ symbol: 'USD/BDT (OTC)', direction: 'UP', amountUsd: 10, entryPriceUsd: 100, durationSeconds: 60, payoutPercent: 94, accountMode: 'real' }),
+  ])
+  assert(placeResults.filter((r) => r.status === 'fulfilled').length === 1, 'concurrent placement cannot overdraw Real')
+  snap = await e8.getSnapshot()
+  assertClose(snap.realBalanceUsd, 0.38, 'one stake deducted exactly')
+  const p9 = new MemoryPersistence()
+  p9.saveAccount({ version: 1, userId: 'pnl-user', balanceUsd: 10000, demoBalanceUsd: 10000, realBalanceUsd: 123.45, positions: [], history: [], updatedAt: 1 })
+  const e9 = new TradeEngine('pnl-user', p9, 10_000)
+  e9.syncRealBalanceFromProfile(100)
+  assertClose(e9.getRealBalance(), 123.45, 'first profile adoption keeps persisted real P&L')
+  e9.syncRealBalanceFromProfile(110)
+  assertClose(e9.getRealBalance(), 133.45, 'later deposit delta added exactly once')
+
   if (failures > 0) {
     console.error(`\n${failures} account-mode test(s) failed.`)
     process.exitCode = 1

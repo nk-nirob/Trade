@@ -118,7 +118,8 @@ check('incomplete registered never in Guests', !isGuestProfileData({ isAnonymous
 const adminServiceSrc = readFileSync('src/services/admin.ts', 'utf8')
 check('users list merges newest + unordered scans (no exclusion)',
   adminServiceSrc.includes('readAllUserDocs') &&
-  adminServiceSrc.includes("query(collection(db, 'users'), limit(2000))"))
+  adminServiceSrc.includes("orderBy('__name__')") &&
+  adminServiceSrc.includes('startAfter'))
 
 // Signup profile lands before sign-out; login repairs profile
 const authSrc = readFileSync('src/services/auth.ts', 'utf8')
@@ -207,4 +208,16 @@ check('admin users server newest merge read', adminServiceSrc.includes('readAllU
 check('admin creator sources merged', adminServiceSrc.includes("'accountCreators'") && adminServiceSrc.includes("'duplicateEmailAttempts'"))
 check('admin refresh allSettled users isolation', adminSrc.includes('Promise.allSettled'))
 check('rules accountCreators owner create admin read', rulesSrc.includes('match /accountCreators/{creatorId}') && rulesSrc.includes('validAccountCreatorCreate'))
+if (failures > 0) { console.log(`${failures} failure(s)`); process.exitCode = 1 }
+
+// Real user missing from Admin (2026-12-27): stale guest marker +
+// real name is registered; true guest stays guest; no truncation;
+// login/session restore leaves creator record.
+check('stale guest marker with real name in Users', isRegisteredProfileData({ isAnonymous: true, email: '', displayName: 'Real User' }))
+check('true guest (Guest name) not in Users', !isRegisteredProfileData({ isAnonymous: true, email: '', displayName: 'Guest' }))
+check('admin list no truncation slice', !adminServiceSrc.includes('slice(0, ADMIN_USER_LIST_LIMIT)'))
+check('admin scans paginate to exhaustion', adminServiceSrc.includes('Paginate BOTH scans to exhaustion'))
+check('login creator record on repair failure', authSrc.includes('recordAccountCreatorVisibility(cred.user.email, cred.user.uid)'))
+check('session restore creator record', ctxSrc.includes('recordAccountCreatorVisibility(nextUser.email, nextUser.uid)'))
+check('repair clears stale guest marker', authSrc.includes('updates.isAnonymous = false'))
 if (failures > 0) { console.log(`${failures} failure(s)`); process.exitCode = 1 }

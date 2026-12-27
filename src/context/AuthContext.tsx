@@ -58,6 +58,7 @@ import {
   subscribeUserProfile,
 } from '../services/auth'
 import { authLandingAction, shouldDeleteOnLeave } from '../services/guestCleanupRules'
+import { recordAccountCreatorVisibility } from '../services/duplicateEmailAttempts'
 import {
   ANONYMOUS_DEMO_BALANCE_USD,
   REGISTERED_STARTING_BALANCE_USD,
@@ -298,6 +299,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // existing profiles too, guests included.
           const ensured = await ensureUserProfile(nextUser)
           if (cancelled) return
+          if (!nextUser.isAnonymous && !ensured.email && nextUser.email) {
+            // Real user, incomplete profile doc: make sure Admin
+            // Registered Users can see this account (2026-12-27).
+            void recordAccountCreatorVisibility(nextUser.email, nextUser.uid)
+          }
           setProfile(ensured)
           // Seed a fresh trading account when the user has no persisted
           // state yet ($10,000 demo for every user). Never overwrites.
@@ -310,6 +316,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             startProfileSubscription(nextUser.uid)
           }
         } catch {
+          if (!nextUser.isAnonymous && nextUser.email) {
+            void recordAccountCreatorVisibility(nextUser.email, nextUser.uid)
+          }
           if (!cancelled) {
             setProfile(null)
             // Still subscribe: if the profile doc appears later

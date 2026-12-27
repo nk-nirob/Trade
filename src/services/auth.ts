@@ -299,6 +299,10 @@ async function ensureProfile(user: User, anonymous: boolean, displayNameOverride
             // landed is invisible to that list, so backfill both
             // from the Auth account on signup AND every login.
             if (user.email && data.email !== user.email) updates.email = user.email
+            // A stale guest marker hides a real user from
+            // Registered Users (the owner, 2026-12-27) — a
+            // signed-in email account is never anonymous.
+            if (data.isAnonymous !== false) updates.isAnonymous = false
             const wantedName = safeDisplayName(displayNameOverride || user.displayName || user.email?.split('@')[0] || '')
             if (wantedName && (!data.displayName || data.displayName === 'Guest')) {
               updates.displayName = wantedName
@@ -448,7 +452,8 @@ async function legacyEnsureUserProfile(
     },
   ]
   let lastError: unknown = null
-  for (const shape of createShapes) {
+  for (let attempt = 0; attempt < createShapes.length; attempt += 1) {
+    const shape = createShapes[attempt]
     try {
       return await runTransaction(db, async (tx) => {
         const snap = await tx.get(ref)
@@ -460,7 +465,10 @@ async function legacyEnsureUserProfile(
             if (displayName && (!data.displayName || data.displayName === 'Guest')) {
               updates.displayName = displayName
             }
-            if (data.isAnonymous !== false) updates.isAnonymous = false
+            // Later attempts drop isAnonymous: older published
+            // rules may deny adding it, and email+name alone make
+            // the profile registered-visible in Admin.
+            if (attempt < 2 && data.isAnonymous !== false) updates.isAnonymous = false
             if (Object.keys(updates).length > 0) tx.update(ref, updates)
             return toUserProfile(user.uid, { ...data, ...updates })
           }
@@ -701,11 +709,21 @@ export async function signIn(email: string, password: string): Promise<UserProfi
   const { auth } = getFirebase()
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password)
   try {
-    return await ensureUserProfile(cred.user)
+    const profile = await ensureUserProfile(cred.user)
+    if (!profile.email && cred.user.email) {
+      // Profile doc still incomplete: leave an Admin-visible
+      // creator record so this real user shows in Registered
+      // Users (the owner, 2026-12-27).
+      void recordAccountCreatorVisibility(cred.user.email, cred.user.uid)
+    }
+    return profile
   } catch (err) {
     // Auth succeeded; only the profile repair failed. Do not fail
     // the login for that (the owner, 2026-12-27).
     console.error('[cryptonixx] profile repair after sign-in failed:', err)
+    if (cred.user.email) {
+      void recordAccountCreatorVisibility(cred.user.email, cred.user.uid)
+    }
     return fallbackProfile(cred.user)
   }
 }

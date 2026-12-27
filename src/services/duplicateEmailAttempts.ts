@@ -161,6 +161,19 @@ export async function recordAccountCreatorVisibility(
   const normalized = email.trim().toLowerCase()
   if (!normalized || !uid) return
   const nowMs = serverNowMs()
+  // Called on signup AND on login/session restore when the
+  // profile is missing/incomplete (the owner, 2026-12-27: a real
+  // logged-in user was missing from Registered Users). One
+  // record per account per day is enough — Admin dedupes by
+  // email — so repeat logins never spam the collection.
+  try {
+    const key = `cryptonixx:creator-visibility:${uid}`
+    const last = Number(localStorage.getItem(key) ?? 0)
+    if (Number.isFinite(last) && nowMs - last < 24 * 60 * 60 * 1000) return
+    localStorage.setItem(key, String(nowMs))
+  } catch {
+    // Storage unavailable — still record below.
+  }
   const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : ''
   const label = deviceLabel(userAgent)
   const type = detectDeviceType(

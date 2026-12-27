@@ -46,6 +46,7 @@ import {
   orderBy,
   query,
   runTransaction,
+  startAfter,
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore'
@@ -77,7 +78,8 @@ export interface AdminGuestRow {
   lastSeenMs: number | null
   isOnline: boolean
 }
-export const ADMIN_USER_LIST_LIMIT = 100
+/** @deprecated No list truncation: every registered user shows. */
+export const ADMIN_USER_LIST_LIMIT = Number.POSITIVE_INFINITY
 
 export interface AdminUserRow {
   uid: string
@@ -231,7 +233,7 @@ async function readLiveBalance(uid: string): Promise<number | null> {
 }
 
 /**
- * List REGISTERED account creators only, newest first (limit 100),
+ * List REGISTERED account creators only, newest first (no truncation),
  * with live balances and presence. Anonymous guests are hidden (the
  * owner, 2026-12-26/27: account creators show as soon as the account
  * is created, login or not; guests show only in the Guests section).
@@ -248,17 +250,36 @@ async function readLiveBalance(uid: string): Promise<number | null> {
  * createdAt. Merging both means new creators always appear. */
 async function readAllUserDocs() {
   const { db } = getFirebase()
-  const queries = [
-    query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
-    query(collection(db, 'users'), limit(2000)),
-  ]
   const byId = new Map<string, { id: string; data: () => Record<string, unknown> }>()
-  for (const q of queries) {
-    try {
-      const snap = await getDocsFromServer(q).catch(() => getDocs(q))
-      snap.docs.forEach((d) => byId.set(d.id, d as never))
-    } catch {
-      // One scan failing must not hide users from the other.
+  // Paginate BOTH scans to exhaustion (the owner, 2026-12-27: a
+  // real user was missing from Registered Users). A fixed limit
+  // silently truncates once guest/old docs fill the window, and
+  // orderBy alone excludes docs missing createdAt. Merging full
+  // scans means every registered profile doc is included.
+  const PAGE = 500
+  const scans: Array<(cursor: unknown) => ReturnType<typeof query>> = [
+    (cursor) =>
+      cursor
+        ? query(collection(db, 'users'), orderBy('createdAt', 'desc'), startAfter(cursor as never), limit(PAGE))
+        : query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(PAGE)),
+    (cursor) =>
+      cursor
+        ? query(collection(db, 'users'), orderBy('__name__'), startAfter(cursor as never), limit(PAGE))
+        : query(collection(db, 'users'), orderBy('__name__'), limit(PAGE)),
+  ]
+  for (const makeQuery of scans) {
+    let cursor: unknown = null
+    for (let page = 0; page < 100; page += 1) {
+      try {
+        const q = makeQuery(cursor)
+        const snap = await getDocsFromServer(q).catch(() => getDocs(q))
+        snap.docs.forEach((d) => byId.set(d.id, d as never))
+        if (snap.docs.length < PAGE) break
+        cursor = snap.docs[snap.docs.length - 1]
+      } catch {
+        // One scan failing must not hide users from the other.
+        break
+      }
     }
   }
   return [...byId.values()]
@@ -277,22 +298,31 @@ async function readDuplicateAttempts(): Promise<
     ['duplicateEmailAttempts', 'attemptedAtMs'],
   ]
   for (const [name, timeField] of sources) {
-    try {
-      const snap = await getDocsFromServer(
-        query(collection(db, name), orderBy(timeField, 'desc'), limit(200)),
-      ).catch(() => getDocs(query(collection(db, name), limit(200))))
-      snap.docs.forEach((d) => {
-        const data = d.data()
-        out.push({
-          email: typeof data.email === 'string' ? data.email : '',
-          attemptedAtMs:
-            typeof data[timeField] === 'number' ? (data[timeField] as number) : 0,
-          deviceLabel:
-            typeof data.deviceLabel === 'string' ? data.deviceLabel : '',
+    // Paginate to exhaustion: a fixed limit can crowd a real
+    // creator out behind old attempts (the owner, 2026-12-27).
+    let cursor: unknown = null
+    for (let page = 0; page < 100; page += 1) {
+      try {
+        const q = cursor
+          ? query(collection(db, name), orderBy(timeField, 'desc'), startAfter(cursor as never), limit(500))
+          : query(collection(db, name), orderBy(timeField, 'desc'), limit(500))
+        const snap = await getDocsFromServer(q).catch(() => getDocs(q))
+        snap.docs.forEach((d) => {
+          const data = d.data()
+          out.push({
+            email: typeof data.email === 'string' ? data.email : '',
+            attemptedAtMs:
+              typeof data[timeField] === 'number' ? (data[timeField] as number) : 0,
+            deviceLabel:
+              typeof data.deviceLabel === 'string' ? data.deviceLabel : '',
+          })
         })
-      })
-    } catch {
-      // Collection/rules not present yet — other source still counts.
+        if (snap.docs.length < 500) break
+        cursor = snap.docs[snap.docs.length - 1]
+      } catch {
+        // Collection/rules not present yet — other source still counts.
+        break
+      }
     }
   }
   return out
@@ -333,17 +363,23 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
         (timestampToMs(b.data().createdAt) ?? 0) -
         (timestampToMs(a.data().createdAt) ?? 0),
     )
-    .slice(0, ADMIN_USER_LIST_LIMIT)
-  const rows = await Promise.all(
-    registered.map(async (d) =>
-      toAdminUserRow(
-        d.id,
-        d.data(),
-        await readLiveBalance(d.id),
-        await listUserDevices(d.id),
-      ),
-    ),
-  )
+  // Every registered user, no truncation; balance/device reads
+  // in batches so a large list cannot stampede Firestore.
+  const rows: AdminUserRow[] = []
+  for (let i = 0; i < registered.length; i += 50) {
+    rows.push(
+      ...(await Promise.all(
+        registered.slice(i, i + 50).map(async (d) =>
+          toAdminUserRow(
+            d.id,
+            d.data(),
+            await readLiveBalance(d.id),
+            await listUserDevices(d.id),
+          ),
+        ),
+      )),
+    )
+  }
   // Active creators whose profile doc has not synced yet: account
   // creation is active immediately, never pending. Show them as
   // normal registered users now; once their profile appears the
@@ -374,7 +410,6 @@ export async function listGuests(adminUid: string): Promise<AdminGuestRow[]> {
         (timestampToMs(b.data().createdAt) ?? 0) -
         (timestampToMs(a.data().createdAt) ?? 0),
     )
-    .slice(0, ADMIN_USER_LIST_LIMIT)
     .map((d) => {
       const data = d.data()
       const lastSeenMs = timestampToMs(data.lastSeen)

@@ -131,6 +131,11 @@ export interface SettledTrade {
  */
 export const SETTLEMENT_EVENT_GRACE_MS = 3000
 
+/** Money is exact cents — never fractional-cent drift (2026-12-27). */
+function roundCents(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
 export class TradeEngine {
   /**
    * Live engines by user id. Trade.tsx owns the engine instance and
@@ -172,6 +177,12 @@ export class TradeEngine {
   private readonly syncWriterId = getOrCreateDeviceId()
   /** Banned accounts cannot place trades (admin ban, 2026-12-26). */
   private banned = false
+  /** Persisted account existed at load (real P&L already inside). */
+  private hasPersistedAccount = false
+  /** Serializes placement so a double-tap cannot overdraw. */
+  private placeQueue: Promise<unknown> = Promise.resolve()
+  /** Serializes settlement so concurrent loops credit once. */
+  private settleQueue: Promise<unknown> = Promise.resolve()
 
   constructor(
     userId: string,
@@ -197,6 +208,7 @@ export class TradeEngine {
   load(): void {
     const saved = this.persistence.loadAccount(this.userId)
     if (!saved) return
+    this.hasPersistedAccount = true
     // Older accounts only stored one balance (`balanceUsd` = demo).
     this.demoBalanceUsd = Number.isFinite(saved.demoBalanceUsd)
       ? (saved.demoBalanceUsd as number)
@@ -311,7 +323,16 @@ export class TradeEngine {
       typeof next.realBalanceUsd === 'number' && Number.isFinite(next.realBalanceUsd)
         ? Math.max(0, next.realBalanceUsd)
         : 0
-    this.lastAdoptedProfileRealBalanceUsd = next.profileRealBalanceUsd
+    // Never move the adopted-profile baseline backwards: a remote
+    // state with an older baseline would make the next profile
+    // snapshot re-add an already-credited deposit delta, changing
+    // the user-panel Real balance wrongly (2026-12-27).
+    this.lastAdoptedProfileRealBalanceUsd =
+      typeof this.lastAdoptedProfileRealBalanceUsd === 'number' &&
+      (typeof next.profileRealBalanceUsd !== 'number' ||
+        next.profileRealBalanceUsd < this.lastAdoptedProfileRealBalanceUsd)
+        ? this.lastAdoptedProfileRealBalanceUsd
+        : next.profileRealBalanceUsd
     if (
       typeof next.startingBalanceUsd === 'number' &&
       Number.isFinite(next.startingBalanceUsd)
@@ -389,7 +410,13 @@ export class TradeEngine {
     if (this.lastAdoptedProfileRealBalanceUsd === nextProfileBalance) return false
     const delta =
       this.lastAdoptedProfileRealBalanceUsd === undefined
-        ? nextProfileBalance - this.realBalanceUsd
+        ? // First adoption with a persisted account: its real
+          // balance already contains deposits + trade P&L, so the
+          // profile value is only the baseline — setting the
+          // balance to it would wipe winnings/losses on reload.
+          this.hasPersistedAccount
+          ? 0
+          : nextProfileBalance - this.realBalanceUsd
         : nextProfileBalance - this.lastAdoptedProfileRealBalanceUsd
     this.lastAdoptedProfileRealBalanceUsd = nextProfileBalance
     this.realBalanceUsd = Math.max(
@@ -443,6 +470,16 @@ export class TradeEngine {
    * balance only.
    */
   async placeTrade(input: PlaceTradeInput): Promise<Position> {
+    // Serialize: two fast taps must validate against the balance
+    // AFTER the first stake is deducted, never overdraw Real.
+    const run = () => this.placeTradeInner(input)
+    const result = this.placeQueue.then(run, run)
+    this.placeQueue = result.catch(() => {})
+    return result
+  }
+
+  private async placeTradeInner(input: PlaceTradeInput): Promise<Position> {
+    input = { ...input, amountUsd: roundCents(input.amountUsd) }
     if (this.banned) {
       throw new Error('Your account is banned. Trading is disabled. Contact support.')
     }
@@ -463,9 +500,9 @@ export class TradeEngine {
     // (local-time) trades — it is locked until the trade settles.
     // Deduct from the mode the trade was placed in, never the other.
     if (mode === 'real') {
-      this.realBalanceUsd = Math.max(0, this.realBalanceUsd - input.amountUsd)
+      this.realBalanceUsd = Math.max(0, roundCents(this.realBalanceUsd - input.amountUsd))
     } else {
-      this.demoBalanceUsd = Math.max(0, this.demoBalanceUsd - input.amountUsd)
+      this.demoBalanceUsd = Math.max(0, roundCents(this.demoBalanceUsd - input.amountUsd))
     }
     await this.orders.createOrder({
       userId: this.userId,
@@ -517,6 +554,20 @@ export class TradeEngine {
     entryPriceFor: (symbol: string) => number | undefined = () => undefined,
     directiveFor: (position: Position) => AutoSettlementDirective | Direction | null = () => null,
   ): Promise<SettledTrade[]> {
+    // Serialize concurrent settle loops (250ms + tick): a position
+    // credits exactly once, never double, never throws mid-loop.
+    const run = () => this.settleDueInner(now, settlementPriceFor, entryPriceFor, directiveFor)
+    const result = this.settleQueue.then(run, run)
+    this.settleQueue = result.catch(() => {})
+    return result
+  }
+
+  private async settleDueInner(
+    now: number,
+    settlementPriceFor: (position: Position) => number | undefined,
+    entryPriceFor: (symbol: string) => number | undefined = () => undefined,
+    directiveFor: (position: Position) => AutoSettlementDirective | Direction | null = () => null,
+  ): Promise<SettledTrade[]> {
     const open = await this.trading.listOpenPositions(this.userId)
     const settled: SettledTrade[] = []
     for (const position of open) {
@@ -547,9 +598,9 @@ export class TradeEngine {
       // currently active mode. Switching mode mid-trade moves nothing.
       const mode = position.accountMode ?? 'demo'
       if (mode === 'real') {
-        this.realBalanceUsd = Math.max(0, this.realBalanceUsd + result.creditUsd)
+        this.realBalanceUsd = Math.max(0, roundCents(this.realBalanceUsd + result.creditUsd))
       } else {
-        this.demoBalanceUsd = Math.max(0, this.demoBalanceUsd + result.creditUsd)
+        this.demoBalanceUsd = Math.max(0, roundCents(this.demoBalanceUsd + result.creditUsd))
       }
       settled.push({ position: result.position, outcome: result.outcome, creditUsd: result.creditUsd })
     }
