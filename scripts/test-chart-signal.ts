@@ -134,14 +134,16 @@ check(
   'deterministic on repeat',
   uploadedPriceAtMs(chart, START + 33_333) === uploadedPriceAtMs(chart, START + 33_333),
 )
+// Continuity (2026-12-27 refresh glitch): loop wrap opens at the
+// previous close (94), shifted — never a detached jump to 100.
 check(
-  'loops after last row',
-  near(uploadedPriceAtMs(chart, START + 5 * 60_000), 100) &&
-    near(uploadedPriceAtMs(chart, START + 5 * 60_000 + 20_000), 95),
+  'loops after last row continuously (open == prev close)',
+  near(uploadedPriceAtMs(chart, START + 5 * 60_000), 94) &&
+    near(uploadedPriceAtMs(chart, START + 5 * 60_000 + 20_000), 95 * 0.94),
 )
 check(
-  'wraps before start',
-  near(uploadedPriceAtMs(chart, START - 60_000), 85),
+  'wraps before start continuously',
+  near(uploadedPriceAtMs(chart, START - 60_000), 85 * (100 / 94)),
 )
 
 /* doc round-trip (flat array storage) */

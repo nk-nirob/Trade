@@ -21,10 +21,13 @@ import type { Direction, MarketEvent, OtcPair } from '../types'
 import { CHART_TIMEFRAMES, OTC_PAIRS } from './otcPairs'
 import {
   KNOT_SECONDS,
+  enforceCandleContinuity,
   shapeWicks,
   priceAtSecond,
   type DeterministicCandle,
 } from './deterministicPrice'
+
+export { enforceCandleContinuity } from './deterministicPrice'
 import { localBucketStartMs } from './localTime'
 import {
   activeUploadedChart,
@@ -2015,6 +2018,11 @@ function closePinFactors(
       factor = Math.min((1 + cap) / groupFactor, Math.max((1 - cap) / groupFactor, factor))
     }
     if (!Number.isFinite(factor) || factor <= 0) factor = 1
+    // Detached-candle guard: a pin factor is a last-19s glide, never
+    // a teleport. Old/stale markers (level from another base price,
+    // far natural run) clamp to +/-0.4%; settlement markers remain
+    // the outcome backstop when the close stops short of target.
+    factor = Math.min(Math.exp(0.004), Math.max(Math.exp(-0.004), factor))
     factors.push(factor)
     earlierPinFactor *= factor
   }
@@ -2298,6 +2306,7 @@ function rememberWick(
   key: string,
   candle: DeterministicCandle,
   events: readonly MarketEvent[],
+  symbol?: string,
 ): DeterministicCandle {
   // Monotonic per event-set lineage (the owner, 2026-12-27: wick
   // must never move): extremes remembered for any subset of the
@@ -2336,7 +2345,11 @@ function rememberWick(
   wickMemory.set(key, kept)
   // Re-shape after merging: a remembered extreme from before a
   // pin landed must not resurrect as a giant wick on the redrawn
-  // candle (detached/glitch screenshot, 2026-12-27).
+  // candle (detached/glitch screenshot, 2026-12-27). Uploaded
+  // charts exempt: their wicks follow the picture exactly.
+  if (symbol !== undefined && activeUploadedChart(symbol) !== null) {
+    return { ...candle, high, low }
+  }
   const shaped = shapeWicks({ ...candle, high, low })
   return { ...candle, high: shaped.high, low: shaped.low }
 }
@@ -2423,6 +2436,7 @@ export function adjustedClosedCandle(
     `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
     candle,
     events,
+    symbol,
   )
   if (adjustedCache.size >= ADJUSTED_CACHE_MAX) {
     const oldest = adjustedCache.keys().next()
@@ -2462,6 +2476,7 @@ export function adjustedLiveCandle(
     `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${bucketSeconds}|${bucketStartSec}`,
     { time: bucketStartSec, open, high: range.high, low: range.low, close },
     events,
+    symbol,
   )
 }
 
@@ -2490,7 +2505,77 @@ export function buildAdjustedChartCandles(
   candles.push(
     adjustedLiveCandle(symbol, basePrice, events, lastBucketStartSec, bucketSeconds, nowMs),
   )
-  return candles
+  return enforceCandleContinuity(candles)
+}
+
+/* ------------------------------------------------------------------ */
+/* Local events cache (refresh glitch, 2026-12-27)                     */
+/*                                                                     */
+/* On refresh the chart seeded the plain series and the Firestore      */
+/* events snapshot landed ~3s later; cumulative pin/gap shift then     */
+/* made the live candle render detached from the seeded history.      */
+/* The sync layer caches the last snapshot in localStorage and seeds   */
+/* the channel synchronously, so the first frame already uses the      */
+/* adjusted series. Pure serialize/parse here for unit tests.          */
+/* ------------------------------------------------------------------ */
+
+export const MARKET_EVENTS_CACHE_MAX = 3000
+
+export function serializeMarketEventsCache(
+  events: readonly MarketEvent[],
+): string {
+  const kept = events.slice(-MARKET_EVENTS_CACHE_MAX).map((e) => ({
+    id: e.id,
+    direction: e.direction,
+    magnitudePct: e.magnitudePct,
+    executeAtMs: e.executeAtMs,
+    source: e.source,
+    actorUid: e.actorUid,
+    status: e.status,
+    createdAtMs: e.createdAtMs,
+    marketId: e.marketId,
+    ...(e.executedAtMs !== undefined ? { executedAtMs: e.executedAtMs } : {}),
+    ...(e.marketSymbol !== undefined ? { marketSymbol: e.marketSymbol } : {}),
+    ...(e.candleCloseMs !== undefined ? { candleCloseMs: e.candleCloseMs } : {}),
+  }))
+  return JSON.stringify(kept)
+}
+
+export function parseMarketEventsCache(
+  raw: string | null,
+  marketId: string,
+): MarketEvent[] {
+  if (!raw) return []
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return [] }
+  if (!Array.isArray(parsed)) return []
+  const out: MarketEvent[] = []
+  for (const item of parsed.slice(-MARKET_EVENTS_CACHE_MAX)) {
+    if (!item || typeof item !== 'object') continue
+    const d = item as Record<string, unknown>
+    if (typeof d.id !== 'string' || d.id === '') continue
+    if (d.direction !== 'UP' && d.direction !== 'DOWN') continue
+    if (!Number.isFinite(d.magnitudePct) || !Number.isFinite(d.executeAtMs)) continue
+    if (!Number.isFinite(d.createdAtMs)) continue
+    if (!['pending', 'executing', 'executed', 'cancelled'].includes(String(d.status))) continue
+    out.push({
+      id: d.id,
+      direction: d.direction,
+      magnitudePct: d.magnitudePct as number,
+      executeAtMs: d.executeAtMs as number,
+      source: (['gap', 'auto', 'scheduled'].includes(String(d.source))
+        ? d.source : 'manual') as MarketEvent['source'],
+      actorUid: typeof d.actorUid === 'string' ? d.actorUid : '',
+      status: d.status as MarketEvent['status'],
+      createdAtMs: d.createdAtMs as number,
+      marketId: typeof d.marketId === 'string' ? d.marketId : marketId,
+      ...(Number.isFinite(d.executedAtMs) ? { executedAtMs: d.executedAtMs as number } : {}),
+      ...(typeof d.marketSymbol === 'string' ? { marketSymbol: d.marketSymbol } : {}),
+      ...(Number.isFinite(d.candleCloseMs) ? { candleCloseMs: d.candleCloseMs as number } : {}),
+    })
+  }
+  out.sort((a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs)
+  return out
 }
 
 /* ------------------------------------------------------------------ */

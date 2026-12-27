@@ -29,7 +29,20 @@ export { findLatestMarket } from './marketControl'
 
 const MARKETS_DOC = ['settings', 'markets'] as const
 
-let cachedSettings: MarketSettings = EMPTY_MARKET_SETTINGS
+const SETTINGS_CACHE_KEY = 'cryptonixx:market-settings:v1'
+
+function loadCachedSettings(): MarketSettings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_CACHE_KEY)
+    if (!raw) return EMPTY_MARKET_SETTINGS
+    return normalizeMarketSettings(JSON.parse(raw))
+  } catch {
+    return EMPTY_MARKET_SETTINGS
+  }
+}
+
+let cachedSettings: MarketSettings = loadCachedSettings()
+setCachedMarkets(mergeMarkets(cachedSettings))
 let firestoreUnsub: (() => void) | null = null
 let settingsLoaded = false
 const listeners = new Set<(settings: MarketSettings, markets: OtcPair[]) => void>()
@@ -49,7 +62,7 @@ export function getLatestMarkets(): OtcPair[] {
   return getCachedMarkets()
 }
 
-let lastPublishedFingerprint = ''
+let lastPublishedFingerprint = JSON.stringify(cachedSettings)
 
 function publish(settings: MarketSettings): void {
   // Dedupe identical snapshots (cache copy then server copy on
@@ -64,6 +77,9 @@ function publish(settings: MarketSettings): void {
   lastPublishedFingerprint = fingerprint
   cachedSettings = settings
   setCachedMarkets(mergeMarkets(settings))
+  try {
+    window.localStorage.setItem(SETTINGS_CACHE_KEY, fingerprint)
+  } catch { /* storage unavailable */ }
   listeners.forEach((cb) => cb(cachedSettings, getCachedMarkets()))
 }
 

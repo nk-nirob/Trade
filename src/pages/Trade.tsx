@@ -137,6 +137,7 @@ import { demoPriceProvider } from '../services/DemoPriceProvider'
 import {
   buildChartCandles,
   closedCandle,
+  enforceCandleContinuity,
   liveCandle,
   type DeterministicCandle,
 } from '../services/deterministicPrice'
@@ -2038,6 +2039,11 @@ export default function Trade({
       const oldestInitial = candles[0].time as number
       const older: Candle[] = new Array(remaining)
       let built = 0
+      // Refresh glitch: slices built before the events snapshot
+      // landed are plain-series candles; prepending them beside
+      // adjusted recent candles detached the live candle for ~3s.
+      // Restart the backfill whenever the event set changes.
+      let backfillEvents = marketEventsRef.current
       const schedule = () => {
         if (typeof window.requestIdleCallback === 'function') {
           idleId = window.requestIdleCallback(buildSlice, { timeout: 2000 })
@@ -2047,6 +2053,10 @@ export default function Trade({
       }
       const buildSlice = () => {
         if (backfillCancelled) return
+        if (marketEventsRef.current !== backfillEvents) {
+          backfillEvents = marketEventsRef.current
+          built = 0
+        }
         const sliceStart = performance.now()
         while (built < remaining) {
           const bucketStart = oldestInitial - (built + 1) * timeframeSeconds
@@ -2073,7 +2083,9 @@ export default function Trade({
         const firstCurrent = current[0].time as number
         const prepend = older.filter((c) => (c.time as number) < firstCurrent)
         if (prepend.length === 0) return
-        const merged = dedupeCandlesByTime([...prepend, ...current])
+        const merged = enforceCandleContinuity(
+          dedupeCandlesByTime([...prepend, ...current]),
+        )
         candlesRef.current = merged
         haCandlesRef.current = computeHeikenAshi(merged)
         seriesBarCountRef.current = merged.length
@@ -2190,7 +2202,7 @@ export default function Trade({
       )
     })
     if (!changed) return
-    const deduped = dedupeCandlesByTime(next)
+    const deduped = enforceCandleContinuity(dedupeCandlesByTime(next))
     candlesRef.current = deduped
     haCandlesRef.current = computeHeikenAshi(deduped)
     smoothRef.current = null
@@ -2342,6 +2354,13 @@ export default function Trade({
                   ? adjustedClosedCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, lastTime, candleSeconds)
                   : closedCandle(livePair.symbol, livePair.basePrice, lastTime, candleSeconds),
               )
+              // Continuity: finalized opens at the previous close,
+              // each skipped/new candle opens at the prior close —
+              // the live candle never renders detached.
+              const prevClose = candles.length > 1 ? candles[candles.length - 2].close : finalized.open
+              finalized.open = prevClose
+              finalized.high = Math.max(finalized.high, prevClose)
+              finalized.low = Math.min(finalized.low, prevClose)
               candles[candles.length - 1] = finalized
               pushToAll(finalized, updateHa(finalized, false))
               for (let t = lastTime + candleSeconds; t < bucket; t += candleSeconds) {
@@ -2350,6 +2369,9 @@ export default function Trade({
                     ? adjustedClosedCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, t, candleSeconds)
                     : closedCandle(livePair.symbol, livePair.basePrice, t, candleSeconds),
                 )
+                c.open = candles[candles.length - 1].close
+                c.high = Math.max(c.high, c.open)
+                c.low = Math.min(c.low, c.open)
                 candles.push(c)
                 if (candles.length > SEED_CANDLES) candles.splice(0, candles.length - SEED_CANDLES)
                 // The series keeps every bar ever pushed (unlike the
@@ -2363,6 +2385,9 @@ export default function Trade({
                   ? adjustedLiveCandle(livePair.symbol, livePair.basePrice, marketEventsRef.current, bucket, candleSeconds, tick.timestamp)
                   : liveCandle(livePair.symbol, livePair.basePrice, bucket, candleSeconds, tick.timestamp),
               )
+              next.open = candles[candles.length - 1].close
+              next.high = Math.max(next.high, next.open)
+              next.low = Math.min(next.low, next.open)
               candles.push(next)
               if (candles.length > SEED_CANDLES) candles.splice(0, candles.length - SEED_CANDLES)
               seriesBarCountRef.current += 1

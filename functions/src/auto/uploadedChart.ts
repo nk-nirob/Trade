@@ -29,8 +29,10 @@
  *    first, red row its high first), log-linear between points, so
  *    the uploaded high/low really appear as the candle's wicks at
  *    the base interval and aggregate into larger timeframes.
- *  - A row whose open differs from the previous close gaps at the
- *    boundary, like a real chart.
+ *  - Continuity (2026-12-27 refresh glitch): a row whose open
+ *    differs from the previous close (and the loop wrap) is shifted
+ *    by the cumulative gap, so the path never jumps/detaches at a
+ *    row or loop boundary — candle open == previous close always.
  *
  * STORAGE
  * -------
@@ -374,15 +376,46 @@ function locate(chart: UploadedChart, atMs: number): { row: number; frac: number
   return { row, frac }
 }
 
+const continuityShiftCache = new WeakMap<
+  UploadedChart,
+  { prefix: number[]; loopGap: number }
+>()
+
+/** Cumulative log shift making row opens == previous closes. */
+function continuityShift(chart: UploadedChart, totalRow: number): number {
+  let cached = continuityShiftCache.get(chart)
+  if (cached === undefined) {
+    const prefix = [0]
+    for (let i = 1; i < chart.rows.length; i++) {
+      prefix.push(
+        prefix[i - 1] + Math.log(chart.rows[i - 1].close / chart.rows[i].open),
+      )
+    }
+    const loopGap =
+      prefix[prefix.length - 1] +
+      Math.log(chart.rows[chart.rows.length - 1].close / chart.rows[0].open)
+    cached = { prefix, loopGap }
+    continuityShiftCache.set(chart, cached)
+  }
+  const count = chart.rows.length
+  const loops = Math.floor(totalRow / count)
+  const row = totalRow - loops * count
+  return loops * cached.loopGap + cached.prefix[row]
+}
+
 /** Uploaded base price at `atMs` — pure function of (chart, time). */
 export function uploadedPriceAtMs(chart: UploadedChart, atMs: number): number {
   const { row, frac } = locate(chart, atMs)
+  const totalRow = Math.floor((atMs - chart.startMs) / (chart.intervalSeconds * 1000))
   const points = rowPathPoints(chart.rows[row])
   const segment = Math.min(2, Math.floor(frac * 3))
   const local = frac * 3 - segment
   const a = points[segment]
   const b = points[segment + 1]
-  return Math.exp(Math.log(a) + (Math.log(b) - Math.log(a)) * local)
+  return Math.exp(
+    Math.log(a) + (Math.log(b) - Math.log(a)) * local +
+      continuityShift(chart, totalRow),
+  )
 }
 
 /**

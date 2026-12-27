@@ -34,6 +34,36 @@ import {
 
 export const CHART_UPLOADS_COLLECTION = 'chartUploads'
 
+const UPLOADS_CACHE_KEY = 'cryptonixx:chart-uploads:v1'
+let cacheSeeded = false
+
+/** Seed registry synchronously from last snapshot (refresh glitch). */
+function seedUploadsFromCache(): void {
+  if (cacheSeeded) return
+  cacheSeeded = true
+  try {
+    const raw = window.localStorage.getItem(UPLOADS_CACHE_KEY)
+    if (!raw) return
+    const docs = JSON.parse(raw) as Array<Record<string, unknown>>
+    if (!Array.isArray(docs)) return
+    const charts: UploadedChart[] = []
+    for (const d of docs) {
+      const parsed = normalizeUploadedChart(String(d.id ?? ''), d)
+      if (parsed !== null) charts.push(parsed)
+    }
+    if (charts.length > 0) setUploadedCharts(charts)
+  } catch { /* storage unavailable */ }
+}
+
+function saveUploadsCache(charts: readonly UploadedChart[]): void {
+  try {
+    window.localStorage.setItem(
+      UPLOADS_CACHE_KEY,
+      JSON.stringify(charts.map((c) => ({ id: c.marketId, ...uploadedChartToDoc(c) }))),
+    )
+  } catch { /* quota/unavailable */ }
+}
+
 let firestoreUnsub: (() => void) | null = null
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 let refCount = 0
@@ -51,6 +81,7 @@ function startListener(): void {
           if (parsed !== null) charts.push(parsed)
         })
         setUploadedCharts(charts)
+        saveUploadsCache(charts)
       },
       () => {
         // Rules not published yet / auth not landed — keep whatever
@@ -79,6 +110,7 @@ export function subscribeChartUploads(
   onChange: (charts: UploadedChart[]) => void,
 ): () => void {
   refCount++
+  seedUploadsFromCache()
   startListener()
   onChange(allUploadedCharts())
   const unsubRegistry = subscribeUploadedRegistry(() => onChange(allUploadedCharts()))

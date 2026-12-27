@@ -115,6 +115,10 @@ import {
   totalsExpiringAtClose,
   totalsForCandle,
   validateMarketSettings,
+  buildAdjustedChartCandles,
+  enforceCandleContinuity,
+  parseMarketEventsCache,
+  serializeMarketEventsCache,
   type LiveTradeDoc,
   type MarketSettings,
 } from '../src/services/marketControl.ts'
@@ -133,6 +137,11 @@ import {
 } from '../src/services/localTime.ts'
 import { CHART_TIMEFRAMES } from '../src/services/otcPairs.ts'
 import { aggregateCandles, liveCandle } from '../src/services/deterministicPrice.ts'
+import {
+  setUploadedCharts,
+  uploadedPriceAtMs,
+  type UploadedChart,
+} from '../src/services/uploadedChart.ts'
 import type { MarketEvent } from '../src/types/index.ts'
 
 let failures = 0
@@ -2443,6 +2452,80 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   }
   check('continuity across closes with gap+drift (no jump/glitch)',
     maxGap <= 0.0002, String(maxGap))
+
+  // Refresh glitch (2026-12-27, "refresh korle 3 second amon hoye
+  // thake"): continuity guarantee across every pin type + old
+  // oversized events, uploaded-chart loop gap, and the local
+  // events cache that seeds the first frame adjusted.
+  const pinEvents: MarketEvent[] = [
+    ev({ id: buildAutoMajorityEventId(60, T + 60_000, 0, 'UP', 50),
+      direction: 'UP', magnitudePct: 0.01, source: 'auto',
+      executeAtMs: T + 62_000, createdAtMs: T + 62_000, marketId: 'nkb' }),
+    ev({ id: buildAutoEqualEventId(60, T + 120_000, 0, 'UP', 200),
+      direction: 'UP', magnitudePct: 0.01, source: 'auto',
+      executeAtMs: T + 122_000, createdAtMs: T + 122_000, marketId: 'nkb' }),
+    ev({ id: buildConfirmGapEventId(60, T + 180_000, T + 130_000, 3, 'DOWN', 20),
+      direction: 'DOWN', magnitudePct: 0.01, source: 'gap',
+      executeAtMs: T + 182_000, createdAtMs: T + 182_000, marketId: 'nkb' }),
+    ...oldBig,
+  ]
+  for (const tf of [5, 60, 300]) {
+    const chart = buildAdjustedChartCandles(
+      'NKB', 100, pinEvents, tf, T / 1000 + 10 * tf, (T / 1000 + 10 * tf) * 1000 + 1000, 12)
+    let gap = 0
+    for (let i = 1; i < chart.length; i++) {
+      gap = Math.max(gap, Math.abs(chart[i].open / chart[i - 1].close - 1))
+    }
+    check(`continuity guarantee tf=${tf}: open == prev close (all pin types + old events)`,
+      gap <= 1e-12, String(gap))
+  }
+  const chained = enforceCandleContinuity([
+    { time: 0, open: 100, high: 101, low: 99, close: 100.5 },
+    { time: 60, open: 90, high: 91, low: 89, close: 90.5 },
+  ])
+  check('enforceCandleContinuity chains detached open to prev close',
+    chained[1].open === 100.5 && chained[1].high >= 100.5 && chained[1].close === 90.5)
+  // Uploaded chart with row gap + loop wrap gap: path continuous.
+  const uploaded: UploadedChart = {
+    marketId: 'nkb', symbol: 'NKB', enabled: true, intervalSeconds: 60,
+    startMs: T, updatedAtMs: T,
+    rows: [
+      { open: 100, high: 101, low: 99, close: 100.5 },
+      { open: 95, high: 96, low: 94, close: 95.5 },
+      { open: 110, high: 111, low: 109, close: 110.5 },
+    ],
+  }
+  let upGap = 0
+  for (let i = 0; i < 8; i++) {
+    const before = uploadedPriceAtMs(uploaded, T + (i + 1) * 60_000 - 1)
+    const after = uploadedPriceAtMs(uploaded, T + (i + 1) * 60_000)
+    upGap = Math.max(upGap, Math.abs(after / before - 1))
+  }
+  check('uploaded chart row/loop boundaries continuous (no detached candle)',
+    upGap <= 0.001, String(upGap))
+  setUploadedCharts([uploaded])
+  const upChart = buildAdjustedChartCandles('NKB', 100, [], 60, T / 1000 + 600, T + 601_000, 12)
+  let upChartGap = 0
+  for (let i = 1; i < upChart.length; i++) {
+    upChartGap = Math.max(upChartGap, Math.abs(upChart[i].open / upChart[i - 1].close - 1))
+  }
+  check('uploaded chart candles open == prev close', upChartGap <= 1e-12, String(upChartGap))
+  setUploadedCharts([])
+  // Local events cache roundtrip (refresh seeds adjusted first frame).
+  const cacheRoundtrip = parseMarketEventsCache(
+    serializeMarketEventsCache(pinEvents), 'nkb')
+  check('events cache roundtrip preserves pin events',
+    cacheRoundtrip.length === pinEvents.length &&
+    cacheRoundtrip.some((e) => e.id === pinEvents[0].id))
+  check('events cache parse rejects garbage', parseMarketEventsCache('nope', 'nkb').length === 0)
+  const eventsCacheSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
+  check('refresh seeds events synchronously from local cache',
+    eventsCacheSrc.includes('loadCachedEvents(marketId)') &&
+    eventsCacheSrc.includes('saveCachedEvents(channel.marketId'))
+  const tradeSrcEarly = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('backfill restarts when events land mid-backfill',
+    tradeSrcEarly.includes('backfillEvents') &&
+    tradeSrcEarly.includes('marketEventsRef.current !== backfillEvents'))
 
   // Source guards: no random-id GAP writes, no chart rebuild on events.
   const eventsSrc2 = readFileSync('src/services/marketEvents.ts', 'utf8')

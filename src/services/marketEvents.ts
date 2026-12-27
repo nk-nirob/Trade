@@ -45,6 +45,8 @@ import {
   buildDriftEventId,
   capAdminMagnitudes,
   clampAdminGapPct,
+  parseMarketEventsCache,
+  serializeMarketEventsCache,
 } from './marketControl'
 import { serverNowMs } from './serverClock'
 
@@ -102,6 +104,7 @@ export function parseMarketEvent(
 }
 
 interface MarketEventChannel {
+  marketId: string
   /** Snapshot events merged with this client's optimistic taps. */
   events: MarketEvent[]
   /** Last Firestore snapshot, before optimistic merging. */
@@ -136,17 +139,62 @@ const channels = new Map<string, MarketEventChannel>()
  */
 const commandGate = new CandleCommandGate()
 
+function eventsFingerprint(events: readonly MarketEvent[]): string {
+  return events
+    .map((e) => `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}|${e.createdAtMs}`)
+    .join(';')
+}
+
+const eventsCacheKey = (marketId: string) =>
+  `cryptonixx:market-events:v1:${marketId}`
+
+function loadCachedEvents(marketId: string): MarketEvent[] {
+  try {
+    return parseMarketEventsCache(
+      window.localStorage.getItem(eventsCacheKey(marketId)),
+      marketId,
+    )
+  } catch {
+    return []
+  }
+}
+
+function saveCachedEvents(marketId: string, events: readonly MarketEvent[]): void {
+  try {
+    window.localStorage.setItem(
+      eventsCacheKey(marketId),
+      serializeMarketEventsCache(events),
+    )
+  } catch {
+    // Quota: keep the newest half and retry once.
+    try {
+      window.localStorage.setItem(
+        eventsCacheKey(marketId),
+        serializeMarketEventsCache(events.slice(-Math.ceil(events.length / 2))),
+      )
+    } catch { /* storage unavailable — snapshot path still works */ }
+  }
+}
+
 function channelFor(marketId: string): MarketEventChannel {
   let channel = channels.get(marketId)
   if (!channel) {
+    // Refresh glitch fix: seed synchronously from the last snapshot
+    // cached on this device, so the chart's first frame already
+    // uses the adjusted series instead of plain history + a live
+    // candle detached by cumulative pin/gap shift for ~3s until
+    // the Firestore snapshot lands. `loaded` stays false, so
+    // settlement still waits for the fresh server snapshot.
+    const cached = loadCachedEvents(marketId)
     channel = {
-      events: [],
-      snapshotEvents: [],
+      marketId,
+      events: cached,
+      snapshotEvents: cached,
       optimisticEvents: new Map(),
       listeners: new Set(),
       unsub: null,
       loaded: false,
-      fingerprint: '',
+      fingerprint: eventsFingerprint(cached),
       settlementRequestedAtMs: null,
     }
     channels.set(marketId, channel)
@@ -169,15 +217,11 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   // destroy/recreate) — the entry freeze the owner reported
   // 2026-12-21. Content fingerprint covers every field the price
   // engine reads.
-  const fingerprint = merged
-    .map(
-      (e) =>
-        `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}|${e.createdAtMs}`,
-    )
-    .join(';')
+  const fingerprint = eventsFingerprint(merged)
   if (fingerprint === channel.fingerprint) return
   channel.fingerprint = fingerprint
   channel.events = merged
+  saveCachedEvents(channel.marketId, channel.snapshotEvents)
   channel.listeners.forEach((cb) => cb(merged))
 }
 

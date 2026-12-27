@@ -952,6 +952,33 @@ export function closedCandles(
  * (which must be the bucket containing `nowMs`). This is what the
  * Trade page seeds its chart with on pair / timeframe change.
  */
+/**
+ * Continuity guarantee (the owner, 2026-12-27 refresh glitch):
+ * every candle opens exactly at the previous candle's close, so a
+ * live candle can never render detached far from the series —
+ * whatever stored event / uploaded-chart discontinuity fed the
+ * builders. Open only; close (settlement) is never touched, and
+ * high/low expand to include the chained open.
+ */
+export function enforceCandleContinuity<
+  T extends { open: number; high: number; low: number; close: number },
+>(
+  candles: readonly T[],
+): T[] {
+  const out: T[] = []
+  for (const candle of candles) {
+    if (out.length === 0) { out.push(candle); continue }
+    const prevClose = out[out.length - 1].close
+    out.push({
+      ...candle,
+      open: prevClose,
+      high: Math.max(candle.high, prevClose, candle.close),
+      low: Math.min(candle.low, prevClose, candle.close),
+    })
+  }
+  return out
+}
+
 export function buildChartCandles(
   symbol: string,
   basePrice: number,
@@ -968,5 +995,5 @@ export function buildChartCandles(
     count - 1,
   )
   candles.push(liveCandle(symbol, basePrice, lastBucketStartSec, bucketSeconds, nowMs))
-  return candles
+  return enforceCandleContinuity(candles)
 }
