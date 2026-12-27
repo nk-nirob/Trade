@@ -178,6 +178,7 @@ import {
   estimateTradeLabelWidthPx,
 } from '../services/tradeLabelPosition'
 import { subscribeChartUploads } from '../services/chartUploads'
+import { priceRangeAfterAxisDrag, type PriceRange } from '../services/priceAxisZoom'
 import {
   continuousDisplayPrice,
   glideTargetInstantMs,
@@ -1451,6 +1452,115 @@ export default function Trade({
     if (candleChipRafRef.current !== null) return
     candleChipRafRef.current = requestAnimationFrame(repositionCandleChips)
   }
+  /**
+   * Price-axis drag zoom (owner, 2026-12-27): dragging the price
+   * numbers on the right axis up/down makes candles bigger/smaller,
+   * like dragging the time axis left/right — phone, tablet and
+   * desktop. The library's own axis drag is mouse-only, so a
+   * transparent strip over the price axis (renderPriceAxisDragStrip)
+   * captures mouse AND touch and drives setVisibleRange; the
+   * countdown chip and trade pills re-anchor on the new scale via
+   * scheduleCandleChipReposition. Double-tap / double-click on the
+   * axis restores auto-scaling. While a drawing tool is active the
+   * strip is pointer-dead so drawing placement wins everywhere.
+   */
+  const priceAxisDragRef = useRef<{
+    isMobile: boolean
+    pointerId: number
+    startY: number
+    startRange: PriceRange
+    moved: boolean
+    resetConsumed: boolean
+  } | null>(null)
+  const priceAxisLastTapRef = useRef<{ isMobile: boolean; at: number } | null>(null)
+  const resetPriceAxisScale = (isMobile: boolean) => {
+    const chart = isMobile ? mobileChartRef.current : chartRef.current
+    if (!chart) return
+    try {
+      chart.priceScale('right').setAutoScale(true)
+    } catch {
+      /* chart already removed */
+    }
+    scheduleCandleChipReposition()
+  }
+  const onPriceAxisPointerDown = (isMobile: boolean, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (drawingToolRef.current !== null) return
+    const chart = isMobile ? mobileChartRef.current : chartRef.current
+    if (!chart) return
+    let range: PriceRange | null = null
+    try {
+      range = chart.priceScale('right').getVisibleRange()
+    } catch {
+      range = null
+    }
+    if (range === null) return
+    e.preventDefault()
+    e.stopPropagation()
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      /* capture unsupported — window still gets the moves on desktop */
+    }
+    const lastTap = priceAxisLastTapRef.current
+    const isDoubleTap =
+      lastTap !== null && lastTap.isMobile === isMobile && e.timeStamp - lastTap.at < 350
+    priceAxisLastTapRef.current = null
+    if (isDoubleTap) resetPriceAxisScale(isMobile)
+    priceAxisDragRef.current = {
+      isMobile,
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startRange: range,
+      moved: false,
+      resetConsumed: isDoubleTap,
+    }
+  }
+  const onPriceAxisPointerMove = (isMobile: boolean, e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = priceAxisDragRef.current
+    if (!drag || drag.isMobile !== isMobile || drag.pointerId !== e.pointerId) return
+    if (drag.resetConsumed) return
+    const deltaY = e.clientY - drag.startY
+    if (Math.abs(deltaY) > 3) drag.moved = true
+    if (!drag.moved) return
+    const chart = isMobile ? mobileChartRef.current : chartRef.current
+    if (!chart) return
+    const next = priceRangeAfterAxisDrag(drag.startRange, deltaY)
+    if (next === null) return
+    e.preventDefault()
+    try {
+      const scale = chart.priceScale('right')
+      scale.setAutoScale(false)
+      scale.setVisibleRange(next)
+    } catch {
+      /* chart already removed */
+    }
+    scheduleCandleChipReposition()
+  }
+  const onPriceAxisPointerUp = (isMobile: boolean, e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = priceAxisDragRef.current
+    if (!drag || drag.isMobile !== isMobile || drag.pointerId !== e.pointerId) return
+    priceAxisDragRef.current = null
+    if (!drag.moved && !drag.resetConsumed) {
+      priceAxisLastTapRef.current = { isMobile, at: e.timeStamp }
+    }
+    scheduleCandleChipReposition()
+  }
+  /** Transparent drag strip over the right price axis (see above). */
+  const renderPriceAxisDragStrip = (isMobile: boolean) => (
+    <div
+      aria-label="Price scale — drag up or down to make candles bigger or smaller, double-tap to reset"
+      title="Drag up or down to make candles bigger or smaller. Double-click to reset."
+      className={`absolute top-0 right-0 bottom-7 z-[5] w-[72px] cursor-ns-resize touch-none select-none ${
+        drawingTool !== null ? 'pointer-events-none' : ''
+      }`}
+      onPointerDown={(e) => onPriceAxisPointerDown(isMobile, e)}
+      onPointerMove={(e) => onPriceAxisPointerMove(isMobile, e)}
+      onPointerUp={(e) => onPriceAxisPointerUp(isMobile, e)}
+      onPointerCancel={(e) => onPriceAxisPointerUp(isMobile, e)}
+      onDoubleClick={() => resetPriceAxisScale(isMobile)}
+      onContextMenu={(e) => e.preventDefault()}
+    />
+  )
   const candlesRef = useRef<Candle[]>([])
   /** Symbol candlesRef currently holds (in-place event updates guard). */
   const chartSymbolRef = useRef<string | null>(null)
@@ -4904,6 +5014,7 @@ export default function Trade({
             onPointerCancel={cancelDrawingDrag}
           />
           {renderDrawingOverlay(true, mobileDrawingShapes)}
+          {renderPriceAxisDragStrip(true)}
           {renderObjectLegend(true)}
           {/* Candle countdown — small mm:ss pill, anchored beside
               the live candle on the current-price line (see
@@ -5547,6 +5658,7 @@ export default function Trade({
                   onPointerCancel={cancelDrawingDrag}
                 />
                 {renderDrawingOverlay(false, desktopDrawingShapes)}
+                {renderPriceAxisDragStrip(false)}
                 {renderObjectLegend(false)}
                 {/* Indicators + drawing tools (desktop/tablet): the
                     Indicator option on the left side of the chart. */}
