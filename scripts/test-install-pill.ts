@@ -177,3 +177,14 @@ check('admin manifest screenshots + display_override',
     adminManifest.display_override.includes('standalone'))
 check('vercel serves manifests no-cache as manifest+json',
   read('vercel.json').includes('application/manifest+json'))
+
+// --- Downloaded install file would not install (2026-12-27 screenshot) ---
+check('guidance covers downloaded file run + Windows warning steps',
+  installApp.includes('Downloads list') &&
+    installApp.includes('Run anyway') &&
+    installApp.includes('chrome://apps') &&
+    installApp.includes('Install this site as an app'))
+check('manifest narrow screenshot (richer install dialog phone+desktop)',
+  manifest.screenshots.some(
+    (s: { form_factor?: string }) => s.form_factor === 'narrow',
+  ))

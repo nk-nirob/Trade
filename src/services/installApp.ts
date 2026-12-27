@@ -232,7 +232,11 @@ export function installGuidanceText(appName = 'CRYPTONIXX'): string {
     return `On iPhone/iPad: tap the Share button, then "Add to Home Screen", then Add. The ${appName} app icon will appear on your home screen.`
   }
   if (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)) {
-    return `In Chrome on Android: tap the ⋮ menu (top right), then "Install app" or "Add to Home screen", then Install. If you do not see it, refresh once and wait a few seconds, then tap Install again.`
+    return `In Chrome on Android: tap the ⋮ menu (top right), then "Install app" or "Add to Home screen", then Install. If a file downloaded instead, open Chrome Downloads and tap the file, then allow Install. If you do not see it, refresh once and wait a few seconds, then tap Install again.`
   }
-  return `In Chrome on desktop: click the install icon in the address bar, or open the ⋮ menu and choose "Install ${appName}". If you do not see it, refresh once and wait a few seconds, then click Install again.`
+  // Desktop (the owner, 2026-12-27 screenshot): Chrome put the
+  // install in the Downloads list and the file would not install.
+  // Name every step: run the downloaded file, pass the Windows
+  // warning, find the app, and the already-installed dead end.
+  return `In Chrome on desktop: click the install icon in the address bar, or open the ⋮ menu and choose "Install ${appName}", then Install. If Chrome downloaded a file instead (see the Downloads list), click that file to run it; if Windows shows a warning, click "More info" then "Run anyway". After installing, search "${appName}" in the Windows Start menu. If clicking the file does nothing, the app is probably already installed: open chrome://apps, open ${appName} there, or remove it there and install again. In Microsoft Edge: open the … menu, then "Apps", then "Install this site as an app".`
 }
