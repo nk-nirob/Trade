@@ -29,13 +29,23 @@ startServerClockSync()
 // only admins who allow get notifications. Network-only fetch
 // handler, no caching, so it can never serve a stale shell.
 if ('serviceWorker' in navigator) {
-  // Register immediately (not on window load): Chrome checks
-  // installability early, and a late SW can mean no install offer.
-  void navigator.serviceWorker
-    .register('/firebase-messaging-sw.js', { scope: '/' })
-    .catch(() => {
-      // Unsupported/blocked: app works exactly as before.
-    })
+  // Register on window load: registering during first paint
+  // competes for network/CPU on refresh (glitch/slow), and load
+  // still lands early enough for Chrome installability.
+  const register = () =>
+    void navigator.serviceWorker
+      .register('/firebase-messaging-sw.js', { scope: '/' })
+      .catch(() => {})
+  if (document.readyState === 'complete') register()
+  else window.addEventListener('load', register, { once: true })
+}
+
+// Start downloading the current page chunk in parallel with the
+// entry render, so refresh on /trade (or Home) never waits for
+// React + AuthProvider before the page code even begins loading.
+if (import.meta.env.VITE_APP_MODE !== 'admin') {
+  if (window.location.pathname === '/trade') void import('./pages/Trade')
+  else if (window.location.pathname === '/') void import('./pages/Home')
 }
 
 createRoot(document.getElementById('root')!).render(

@@ -52,7 +52,24 @@ const Admin = IS_ADMIN_MODE ? lazy(() => import('./pages/Admin')) : null
 
 /** Dark placeholder while a page chunk loads — matches the app shell. */
 function PageLoading() {
-  return <div className="min-h-dvh bg-[#0b1120]" aria-hidden="true" />
+  // Shell-matching skeleton (refresh glitch fix): dark shell with a
+  // pulsing logo mark instead of a blank flash while the page
+  // chunk loads — layout/background never jump.
+  return (
+    <div className="flex min-h-dvh items-center justify-center bg-[#050812]" aria-hidden="true">
+      <img src="/cryptonixx-logo.png" alt="" width={64} height={64} className="h-16 w-16 animate-pulse rounded-2xl" />
+    </div>
+  )
+}
+
+/** Run background work after first paint (idle), never blocking refresh. */
+function deferIdle(fn: () => void): () => void {
+  if (typeof window.requestIdleCallback === 'function') {
+    const id = window.requestIdleCallback(fn, { timeout: 2000 })
+    return () => window.cancelIdleCallback?.(id)
+  }
+  const t = window.setTimeout(fn, 300)
+  return () => window.clearTimeout(t)
 }
 
 const PAGE_SEO: Partial<Record<Page, { title: string; description: string }>> = {
@@ -124,6 +141,7 @@ function AppContent() {
     // local guests have no Firebase account (the owner, 2026-12-27),
     // so writing presence for them would only fail.
     if (!user || user.isAnonymous) return
+    const uid = user.uid
     // Loaded lazily so presence/scheduler code stays out of the
     // entry bundle a low-end phone parses first.
     let cancelled = false
@@ -131,14 +149,14 @@ function AppContent() {
     let stopDevices: (() => void) | null = null
     void import('./services/presence').then((m) => {
       if (cancelled) return
-      m.startPresence(user.uid)
+      m.startPresence(uid)
       stop = m.stopPresence
     })
     // Device session registry (multiple-login detection): register
     // this device + heartbeat for the signed-in account.
     void import('./services/deviceSessions').then((m) => {
       if (cancelled) return
-      m.startDeviceSession(user.uid)
+      m.startDeviceSession(uid)
       stopDevices = m.stopDeviceSession
     })
     return () => {
@@ -146,7 +164,10 @@ function AppContent() {
       stop?.()
       stopDevices?.()
     }
-  }, [user])
+    // Primitive deps: profile snapshots recreate the user object;
+    // depending on it restarted presence/device/scheduler (full
+    // resubscribe) on every flip — the refresh glitch.
+  }, [user?.uid, user?.isAnonymous])
 
   // NKB scheduler: start once a user is present (the immediate local
   // guest counts — the scheduler runs on every client), restart if
@@ -158,16 +179,21 @@ function AppContent() {
     if (!user) return
     let cancelled = false
     let stop: (() => void) | null = null
-    void import('./services/nkbScheduler').then((m) => {
-      if (cancelled) return
-      m.startNkbScheduler()
-      stop = m.stopNkbScheduler
+    // Start after first paint: scheduler subscriptions (markets,
+    // events, totals) must not compete with the refresh render.
+    const cancelIdle = deferIdle(() => {
+      void import('./services/nkbScheduler').then((m) => {
+        if (cancelled) return
+        m.startNkbScheduler()
+        stop = m.stopNkbScheduler
+      })
     })
     return () => {
       cancelled = true
+      cancelIdle()
       stop?.()
     }
-  }, [user])
+  }, [user?.uid])
 
   // Prefetch the Trade chunk while Home sits idle, so entering
   // Trade never waits on the download — the candle starts running
