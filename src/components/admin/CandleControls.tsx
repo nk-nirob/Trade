@@ -719,7 +719,23 @@ export default function CandleControls() {
     const tapEvents = getMarketEventsForAdminTap(activeMarketId)
     const running =
       drift ?? activeDrift(tapEvents.length > 0 ? tapEvents : events, tapMs)
-    const action = running?.direction === driftDirection ? 'stop' : 'start'
+    // Press buttons are idempotent STARTS, never toggles (owner,
+    // 2026-12-28: DOWN press did not move, many presses, then a
+    // sudden down). The old same-direction-press = stop meant a
+    // second DOWN tap — pressed because the first move was not
+    // visible yet while the snapshot landed — stopped the move,
+    // the third restarted it late and compressed, so the candle
+    // suddenly dropped. Now pressing the running direction again
+    // does nothing (already moving that way); only STOP stops,
+    // and one opposite press reverses immediately.
+    if (!viaStop && running?.direction === driftDirection) {
+      setSuccess(
+        `${market.symbol} is already moving ${driftDirection} by your press. ` +
+          'Press the opposite direction to reverse, or STOP to stop.',
+      )
+      return
+    }
+    const action = viaStop ? 'stop' : 'start'
     // A press is NEVER height-limit blocked (owner screenshot
     // 2026-12-28: move ok, height candle not): an earlier GAP/push
     // in this candle could already read 0.10% pushed, and the old
@@ -740,7 +756,7 @@ export default function CandleControls() {
         ? `${market.symbol} drift stopped — the price now moves naturally again.`
         : `${market.symbol} is now moving ${driftDirection} to the full ` +
             'height candle. It keeps moving even if this panel goes to ' +
-            'the background. Press the same direction again to stop, or ' +
+            'the background. Press STOP to stop, or ' +
             'the opposite to reverse.',
     )
     try {
@@ -758,7 +774,7 @@ export default function CandleControls() {
           ? `${market.symbol} drift stopped — the price now moves naturally again.`
           : `${market.symbol} is now drifting slowly ${driftDirection} ` +
               `(${DRIFT_RATE_PCT_PER_10S}% per 10 seconds). It keeps drifting until you ` +
-              `press ${driftDirection} again to stop, or the opposite ` +
+              `press STOP to stop, or the opposite ` +
               'direction to reverse. Total drift is capped at 0.10% so the candle never becomes giant.',
       )
     } catch (err) {
@@ -849,7 +865,7 @@ export default function CandleControls() {
           <span className="inline-flex items-center gap-2">
             <span className={`inline-block h-2.5 w-2.5 animate-ping rounded-full ${drift.direction === 'UP' ? 'bg-up' : 'bg-down'}`} />
             Moving {drift.direction} by your press — a little faster than normal, no jump.
-            Press {drift.direction} again to stop, or the opposite direction to reverse.
+            Press STOP to stop, or the opposite direction to reverse.
           </span>
         ) : (
           'Natural candle — no Auto Mode. Whoever the candle favours at expiry profits; the other side loses. Press UP or DOWN below to move it.'
@@ -1085,8 +1101,8 @@ export default function CandleControls() {
               `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
               (drift.capped
                 ? ' — height limit reached, holding here until you press the opposite direction. It closes at this size; the next candle runs naturally.'
-                : `. Press ${drift.direction} again to stop, or the opposite direction to reverse.`)
-            : 'Natural movement. Press UP or DOWN and the price moves that way, a little faster than normal, until you press again.'}
+                : `. Press STOP to stop, or the opposite direction to reverse.`)
+            : 'Natural movement. Press UP or DOWN and the price moves that way, a little faster than normal, until you press STOP or the opposite direction.'}
         </p>
 
       </div>

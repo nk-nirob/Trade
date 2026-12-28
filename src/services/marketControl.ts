@@ -648,6 +648,16 @@ export const PRESS_HEIGHT_TARGET_FROM_MS = 1_798_396_500_000
  * historical path (closed candles never move).
  */
 export const PRESS_HEIGHT_HOLD_FROM_MS = 1_798_446_600_000
+/**
+ * Hard total-range cap (owner screenshot 2026-12-28 14:32): an UP
+ * press excursion to open +0.10% followed by a DOWN press close at
+ * open -0.10% rendered a 0.20% candle — "height candle size break
+ * kore felche". Presses from this instant cap the WHOLE candle
+ * (body + wick) at 0.10% total range: the body still reaches the
+ * full height size, the opposite wick is trimmed into the cap.
+ * Earlier candles keep their exact historical shape.
+ */
+export const PRESS_RANGE_CAP_FROM_MS = 1_798_446_900_000
 
 export interface DriftSegment {
   direction: Direction
@@ -661,6 +671,8 @@ export interface DriftSegment {
   heightTarget: boolean
   /** Linear glide, full height by close-2s, held to the close. */
   heightHold: boolean
+  /** Whole candle (body + wick) capped at 0.10% total range. */
+  rangeCap: boolean
   /** Minute close this press belongs to (height-target segments). */
   closeMs: number | null
 }
@@ -728,6 +740,7 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
         startEventId: event.id,
         heightTarget,
         heightHold: event.executeAtMs >= PRESS_HEIGHT_HOLD_FROM_MS,
+        rangeCap: event.executeAtMs >= PRESS_RANGE_CAP_FROM_MS,
         closeMs: heightTarget ? minuteCloseMs : null,
       }
     }
@@ -2497,6 +2510,69 @@ function shapeRangeWicks(
 }
 
 /**
+ * Hard total-range cap for press candles (owner, 2026-12-28):
+ * body + wick together never exceed the 0.10% height size. An UP
+ * excursion followed by a DOWN height close used to render a
+ * 0.20% candle (wick above the open + body below it). The body
+ * (open/close, settlement) is never touched — the wick on the
+ * opposite side of the body is trimmed first, then the same-side
+ * wick, until log(high/low) fits the cap. Only buckets containing
+ * a range-cap press segment are capped; history is unchanged.
+ */
+export function capPressCandleRange<
+  T extends { open: number; high: number; low: number; close: number },
+>(
+  candle: T,
+  events: readonly MarketEvent[],
+  bucketStartMs: number,
+  bucketSeconds: number,
+): T {
+  if (bucketSeconds > 60) return candle
+  const bucketEndMs = bucketStartMs + bucketSeconds * 1000
+  const hasRangeCapPress = driftSegments(events).some(
+    (seg) =>
+      seg.rangeCap &&
+      seg.closeMs !== null &&
+      seg.startMs < bucketEndMs &&
+      seg.closeMs > bucketStartMs,
+  )
+  if (!hasRangeCapPress) return candle
+  const cap = CANDLE_HEIGHT_LIMIT_PCT / 100
+  let { high, low } = candle
+  const bodyTop = Math.max(candle.open, candle.close)
+  const bodyBottom = Math.min(candle.open, candle.close)
+  high = Math.max(high, bodyTop)
+  low = Math.min(low, bodyBottom)
+  let excess = Math.log(high / low) - cap
+  if (!(excess > 0)) return { ...candle, high, low }
+  // Trim the wick opposite the body first (the stale excursion),
+  // then the same-side wick. The body itself is never trimmed.
+  const trimHighFirst = candle.close <= candle.open
+  const trim = (side: 'high' | 'low'): void => {
+    if (excess <= 0) return
+    if (side === 'high') {
+      const room = Math.log(high / bodyTop)
+      const cut = Math.min(room, excess)
+      high *= Math.exp(-cut)
+      excess -= cut
+    } else {
+      const room = Math.log(bodyBottom / low)
+      const cut = Math.min(room, excess)
+      low *= Math.exp(cut)
+      excess -= cut
+    }
+  }
+  if (trimHighFirst) {
+    trim('high')
+    trim('low')
+  } else {
+    trim('low')
+    trim('high')
+  }
+  return { ...candle, high, low }
+}
+
+/**
  * High/low of the DISPLAYED adjusted price path inside
  * [fromMs, toMs], sampled at knot boundaries (step capped).
  * The owner (2026-12-27): "wick upore niche shore jay kn" — the old
@@ -2640,7 +2716,12 @@ export function adjustedFiveSecondCandle(
   }
   includeEventExtremes(symbol, basePrice, events, startSec * 1000, (endSec + 1) * 1000 - 1, range)
   shapeRangeWicks(symbol, open, close, range)
-  return { time: startSec, open, high: range.high, low: range.low, close }
+  return capPressCandleRange(
+    { time: startSec, open, high: range.high, low: range.low, close },
+    events,
+    startSec * 1000,
+    KNOT_SECONDS,
+  )
 }
 
 const ADJUSTED_CACHE_MAX = 10000
@@ -2737,6 +2818,7 @@ export function adjustedClosedCandle(
     shapeRangeWicks(symbol, open, close, range)
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
+  candle = capPressCandleRange(candle, events, bucketStartSec * 1000, bucketSeconds)
 
   if (adjustedCache.size >= ADJUSTED_CACHE_MAX) {
     const oldest = adjustedCache.keys().next()
@@ -2772,7 +2854,12 @@ export function adjustedLiveCandle(
   }
   includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
   shapeRangeWicks(symbol, open, close, range)
-  return { time: bucketStartSec, open, high: range.high, low: range.low, close }
+  return capPressCandleRange(
+    { time: bucketStartSec, open, high: range.high, low: range.low, close },
+    events,
+    bucketStartMs,
+    bucketSeconds,
+  )
 }
 
 /** Chart candle array: count-1 closed adjusted candles + the live one. */
@@ -2807,7 +2894,11 @@ export function buildAdjustedChartCandles(
     lastBucketStartSec - count * bucketSeconds,
     bucketSeconds,
   ).close
-  return enforceCandleContinuity(candles, previousClose)
+  // Continuity can expand high/low to the chained open — re-apply
+  // the press total-range cap afterwards so it can never break.
+  return enforceCandleContinuity(candles, previousClose).map((candle) =>
+    capPressCandleRange(candle, events, candle.time * 1000, bucketSeconds),
+  )
 }
 
 /* ------------------------------------------------------------------ */

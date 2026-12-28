@@ -148,6 +148,7 @@ import {
   adjustedLiveCandle,
   adjustedPriceAtMs,
   buildAdjustedChartCandles,
+  capPressCandleRange,
   dedupeCandlesByTime,
   effectivePayoutPercent,
   eventAffectsFromMs,
@@ -1939,12 +1940,17 @@ export default function Trade({
       // and fresh phone kept different wicks. High/low are the
       // exact pure-function extremes, expanded only by the current
       // displayed close (itself a pure function of server now).
-      const displayCandle: Candle = {
-        ...exact,
-        close: displayed,
-        high: Math.max(exact.high, displayed),
-        low: Math.min(exact.low, displayed),
-      }
+      const displayCandle: Candle = capPressCandleRange(
+        {
+          ...exact,
+          close: displayed,
+          high: Math.max(exact.high, displayed),
+          low: Math.min(exact.low, displayed),
+        },
+        events,
+        smooth.bucketTime * 1000,
+        smooth.bucketSeconds,
+      )
       let displayHa: Candle | undefined
       if (smooth.haExact) {
         const haClose = smooth.haExact.close + (displayed - exact.close) / 4
@@ -2480,6 +2486,8 @@ export default function Trade({
         livePair.symbol, livePair.basePrice, marketEvents, tf,
         dedupedRaw[0].time as number,
       ),
+    ).map((c) =>
+      capPressCandleRange(c, marketEvents, (c.time as number) * 1000, tf),
     )
     candlesRef.current = deduped
     haCandlesRef.current =
@@ -2609,6 +2617,16 @@ export default function Trade({
               updated.open = last.open
               updated.high = Math.max(updated.high, updated.open)
               updated.low = Math.min(updated.low, updated.open)
+              // Press total-range cap (body + wick <= 0.10%) also
+              // after the continuity-open expansion above.
+              const cappedUpdated = capPressCandleRange(
+                updated,
+                marketEventsRef.current,
+                bucket * 1000,
+                candleSeconds,
+              )
+              updated.high = cappedUpdated.high
+              updated.low = cappedUpdated.low
               candles[candles.length - 1] = updated
               const haUpdated = updateHa(updated, false)
               // Glide the displayed close to this tick (smooth,
@@ -2631,12 +2649,17 @@ export default function Trade({
                 displayed: from,
               }
               pushToAll(
-                {
-                  ...updated,
-                  close: from,
-                  high: Math.max(updated.high, from),
-                  low: Math.min(updated.low, from),
-                },
+                capPressCandleRange(
+                  {
+                    ...updated,
+                    close: from,
+                    high: Math.max(updated.high, from),
+                    low: Math.min(updated.low, from),
+                  },
+                  marketEventsRef.current,
+                  bucket * 1000,
+                  candleSeconds,
+                ),
                 haUpdated,
               )
               setLastCandle(updated)

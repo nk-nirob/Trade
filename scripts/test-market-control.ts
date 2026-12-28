@@ -2538,6 +2538,46 @@ console.log('one command one candle + gradual movement (2026-12-27)')
           adjustedPriceAtMs('USD/BDT (OTC)', 122.5, lateReverse, Q + 49_999) - 1,
       ) < 0.0005,
     JSON.stringify(lateReverseLive))
+  // Hard total-range cap (owner screenshot 2026-12-28 14:32): UP
+  // excursion + DOWN height close rendered a 0.20% candle and kept
+  // growing. Body + wick together must never exceed 0.10%, while
+  // the body still closes at full height size. One opposite press
+  // also moves immediately (within 1s), faster than normal, with
+  // no jump — no many-presses-then-sudden-drop.
+  const rangeCapReverse = [
+    ev({ id: buildDriftEventId('start', Q + 5_000, 370), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: Q + 5_000,
+      createdAtMs: Q + 5_000, marketId: 'nkb' }),
+    ev({ id: buildDriftEventId('start', Q + 20_000, 371), direction: 'DOWN',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: Q + 20_000,
+      createdAtMs: Q + 20_000, marketId: 'nkb' }),
+  ]
+  for (const atMs of [Q + 30_000, Q + 45_000, Q + 58_000, Q + 59_999]) {
+    const chart = buildAdjustedChartCandles(
+      'USD/BDT (OTC)', 122.5, rangeCapReverse, 60, Q / 1000, atMs, 10,
+    )
+    const liveRange = chart[chart.length - 1]
+    check(
+      `press reverse total range (body+wick) capped at 0.10% at +${(atMs - Q) / 1000}s`,
+      Math.log(liveRange.high / liveRange.low) * 100 <= 0.101,
+      `range=${Math.log(liveRange.high / liveRange.low) * 100} ${JSON.stringify(liveRange)}`,
+    )
+  }
+  const rangeCapClosed = buildAdjustedChartCandles(
+    'USD/BDT (OTC)', 122.5, rangeCapReverse, 60, Q / 1000 + 60, Q + 61_000, 10,
+  )[8]
+  check('press reverse closes DOWN full height body within total range cap',
+    rangeCapClosed.close < rangeCapClosed.open &&
+      Math.abs(rangeCapClosed.close / rangeCapClosed.open - 1) * 100 >= 0.099 &&
+      Math.log(rangeCapClosed.high / rangeCapClosed.low) * 100 <= 0.101,
+    JSON.stringify(rangeCapClosed))
+  const reverseStartPrice = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, rangeCapReverse, Q + 20_000)
+  const reverse1sPrice = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, rangeCapReverse, Q + 21_000)
+  check('one opposite press moves DOWN within 1 second, no jump',
+    reverse1sPrice < reverseStartPrice &&
+      Math.abs(reverse1sPrice / reverseStartPrice - 1) * 100 > 0.001 &&
+      Math.abs(reverse1sPrice / reverseStartPrice - 1) * 100 < 0.01,
+    `${reverseStartPrice} -> ${reverse1sPrice}`)
   // Natural candle (no press) stays below height size.
   const naturalChart = buildAdjustedChartCandles(
     'USD/BDT (OTC)', 122.5, [], 60, Q / 1000 + 60, Q + 61_000, 10,
@@ -2553,6 +2593,10 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('panel: press feedback is instant (optimistic + pointerdown)',
     controlsSrc2.includes('optimisticDrift') &&
     controlsSrc2.includes('onPointerDown'))
+  check('panel: same-direction press never toggles stop (only STOP stops)',
+    controlsSrc2.includes('Press buttons are idempotent STARTS, never toggles') &&
+    controlsSrc2.includes('is already moving') &&
+    !controlsSrc2.includes('again to stop'))
   // 7. Multi-client determinism: same events -> identical price and
   // identical candle on every client, every recompute.
   const shared = [driftStart]
