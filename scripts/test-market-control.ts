@@ -2672,6 +2672,48 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('late opposite press moves at controlled speed (not very fast)',
     revMove2s <= MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC * 2 + 0.001 && revMove2s > 0.005,
     `2s move=${revMove2s}%`)
+  // Press direction NEVER inverts (owner screenshot 2026-12-28
+  // 15:43: Moving UP, candle DOWN). When price already sits
+  // beyond the height target (big GAP that way first), the old
+  // glide clamped its target back to the level and ran
+  // OPPOSITE the press. Now it holds; and across many minutes
+  // a press path is monotonic in the pressed direction.
+  for (const dir of ['UP', 'DOWN'] as const) {
+    const beyond = [
+      ev({ id: `beyond-gap-${dir}`, direction: dir, magnitudePct: 0.1,
+        executeAtMs: R + 2_000, createdAtMs: R + 2_000, marketId: 'nkb' }),
+      ev({ id: buildDriftEventId('start', R + 10_000, 430),
+        direction: dir, magnitudePct: DRIFT_RATE_PCT_PER_10S,
+        executeAtMs: R + 10_000, createdAtMs: R + 10_000, marketId: 'nkb' }),
+    ]
+    let prev = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, beyond, R + 10_000)
+    let inverted = false
+    for (let t = 11; t < 60; t++) {
+      const p = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, beyond, R + t * 1000)
+      if (dir === 'UP' ? p < prev - 1e-12 : p > prev + 1e-12) inverted = true
+      prev = p
+    }
+    check(`press ${dir} beyond height target never moves opposite`, !inverted)
+  }
+  let scanInverted = 0
+  for (let k = 0; k < 30; k++) {
+    const M = R + k * 60_000
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const press = [ev({
+        id: buildDriftEventId('start', M + 23_000, 440 + k),
+        direction: dir, magnitudePct: DRIFT_RATE_PCT_PER_10S,
+        executeAtMs: M + 23_000, createdAtMs: M + 23_000, marketId: 'nkb',
+      })]
+      let prev = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, M + 23_000)
+      for (let t = 24; t < 60; t++) {
+        const p = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, M + t * 1000)
+        if (dir === 'UP' ? p < prev - 1e-12 : p > prev + 1e-12) scanInverted++
+        prev = p
+      }
+    }
+  }
+  check('press direction monotonic across 30 minutes UP+DOWN', scanInverted === 0,
+    `inverted=${scanInverted}`)
   // Press leaks nowhere: next candle opens at the press close and
   // its body 6s in is natural-small, never huge at the start.
   for (const off of [10, 50, 58]) {

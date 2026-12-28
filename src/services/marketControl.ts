@@ -2407,10 +2407,43 @@ function closePinFactors(
     // Effective level after every clamp: the monotonic glide below
     // lands exactly here at the close.
     let effectiveLevel = refPrice * factor
-    const startPrice =
+    const rawStartPrice =
       basePriceAtMs(symbol, basePrice, pin.startMs) *
       computeEventMultiplier(events, pin.startMs) *
       startPinFactor
+    // Glide from the DISPLAYED price at the press instant: the
+    // hard minute cap clamps the raw price into reference
+    // +/- cap, so a raw start beyond the floor/ceiling made the
+    // first seconds of the glide invisible (flat at the cap,
+    // candle still red under Moving UP). Clamping the glide
+    // start to the displayed range makes movement visible in
+    // the pressed direction from the first instant, with no
+    // jump — displayed price at the press IS this clamp.
+    let startPrice = rawStartPrice
+    if (
+      pin.kind === 'press' &&
+      pin.controlledSpeed &&
+      pin.startMs >= HARD_BODY_CAP_FROM_MS &&
+      activeUploadedChart(symbol) === null &&
+      rawStartPrice > 0
+    ) {
+      // Displayed-open reference without recursing into the
+      // minute-reference chain (which recomputes these pins):
+      // raw price at open-1 with earlier pins — the same
+      // reference the height level above is sized from.
+      const openMs = pin.candleCloseMs - MINUTE_MS
+      const reference =
+        basePriceAtMs(symbol, basePrice, openMs - 1) *
+        computeEventMultiplier(events, openMs - 1) *
+        earlierPinFactor
+      if (reference > 0) {
+        const cap = CANDLE_HEIGHT_LIMIT_PCT / 100
+        startPrice = Math.min(
+          reference * Math.exp(cap),
+          Math.max(reference * Math.exp(-cap), rawStartPrice),
+        )
+      }
+    }
     // Controlled press (owner, 2026-12-28): movement starts at the
     // press instant, only in the pressed direction, at a capped
     // smooth speed. If price already sits beyond the height
@@ -2421,18 +2454,20 @@ function closePinFactors(
     // terminates at its own candle close (no next-candle leak).
     let effectiveEndMs = pin.endMs
     if (pin.kind === 'press' && pin.controlledSpeed && startPrice > 0) {
-      // Hold at the height target when already beyond it that way
-      // — but never beyond it: holding an overshoot startPrice as
-      // the level rendered a body larger than the height size.
+      // NEVER move opposite the pressed direction (owner
+      // screenshot 2026-12-28 15:43: Moving UP, candle DOWN).
+      // The old code clamped the target back to `level` after
+      // taking max(level, startPrice): when price already sat
+      // beyond the height target, an UP press glided DOWN to
+      // the level and a DOWN press glided UP. Now: target is
+      // the height level, or the start price itself (hold)
+      // when already beyond it that way. The hard minute cap
+      // still bounds the displayed body at 0.10%, so holding
+      // an overshoot start cannot render a giant candle.
       effectiveLevel =
         pin.direction === 'DOWN'
-          ? Math.min(effectiveLevel, startPrice)
-          : Math.max(effectiveLevel, startPrice)
-      if (pin.direction === 'UP') {
-        effectiveLevel = Math.min(effectiveLevel, level)
-      } else {
-        effectiveLevel = Math.max(effectiveLevel, level)
-      }
+          ? Math.min(level, startPrice)
+          : Math.max(level, startPrice)
       const distance = Math.abs(Math.log(effectiveLevel / startPrice))
       const minDurationMs =
         (distance / (MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC / 100)) * 1000

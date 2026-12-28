@@ -130,7 +130,11 @@ assert.equal(parseMarketEventsCache(JSON.stringify([gap]), 'usd-bdt', cacheNow).
 
 // 6. Source guards for the remaining per-device sources.
 const publishFn = me.slice(me.indexOf('function publishChannelEvents'), me.indexOf('export function setLocalAutoEvents'))
-assert.ok(!publishFn.includes('optimisticEvents.values'), 'optimistic taps never published to chart')
+assert.ok(
+  publishFn.includes('isDriftEvent(event)') &&
+    publishFn.includes('optimisticEvents.values'),
+  'only optimistic PRESS taps publish to chart (Moving animation truthful)',
+)
 assert.ok(me.includes('getMarketEventsForAdminTap'), 'admin tap sizing keeps optimistic list')
 assert.ok(!trade.includes('shownHigh') && !trade.includes('shownLow'), 'no glide session wick memory')
 assert.ok(trade.includes('haWarmupCandles'), 'canonical HA warm-up wired')

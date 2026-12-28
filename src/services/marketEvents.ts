@@ -45,6 +45,7 @@ import {
   buildDriftEventId,
   capAdminMagnitudes,
   clampAdminGapPct,
+  isDriftEvent,
   parseAutoEqualEventId,
   parseAutoMajorityEventId,
   parseMarketEventsCache,
@@ -279,15 +280,18 @@ function channelFor(marketId: string): MarketEventChannel {
 }
 
 function publishChannelEvents(channel: MarketEventChannel): void {
-  // SHARED EVENTS + SHARED-DERIVED AUTO PIN (2026-12-27): neither
-  // this client's optimistic Admin taps nor its own-totals local
-  // Auto pins are merged here — those made candles differ per
-  // device. The derived pin is computed ONLY from the shared
-  // anonymous contributions snapshot, so every device derives the
-  // identical minority height-candle pin in the last 19s even when
-  // the shared marker write is denied/slow (settlement loss with
-  // majority-colour candle was the owner's report). A landed
-  // shared marker for the same close supersedes the derived pin.
+  // SHARED EVENTS + this client's optimistic PRESS (drift) taps
+  // (owner screenshot 2026-12-28 15:43: panel said Moving UP
+  // while the candle went DOWN). The optimistic press was kept
+  // out of the chart, so until the Firestore snapshot landed
+  // the candle kept running naturally — often opposite the
+  // Moving animation. A press event's path is a pure function
+  // of its tap instant, so publishing it locally moves this
+  // browser's candle in the pressed direction immediately and
+  // every other device converges to the identical path when
+  // the snapshot lands; a failed write removes it and the
+  // panel errors. GAP/confirm optimistic taps and local Auto
+  // pins stay unpublished (same-candle rule).
   const nowMs = serverNowMs()
   // Only a VALID shared pin supersedes the derived pin: same
   // direction AND a target/entry level in the id. A legacy marker
@@ -355,6 +359,13 @@ function publishChannelEvents(channel: MarketEventChannel): void {
       }
       return !sharedValidPins.has(`${marker.candleCloseMs}:${event.direction}`)
     }),
+    // Optimistic press taps not yet in the snapshot (deduped by
+    // id once the snapshot contains them).
+    ...[...channel.optimisticEvents.values()].filter(
+      (event) =>
+        isDriftEvent(event) &&
+        !channel.snapshotEvents.some((shared) => shared.id === event.id),
+    ),
   ]
   merged.sort(
     (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
