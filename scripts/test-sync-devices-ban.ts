@@ -330,6 +330,30 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'running trade shows OPEN in history on the other device',
   )
 
+  // 2026-12-28 regression: phone mirror looks CLEAN but its counter
+  // (99/99) is higher than the desktop server state (11) — first
+  // server snapshot after login must still win (force adopt), or the
+  // desktop running trade + exact balance never show on the phone.
+  const cleanStalePersistence = new MemoryPersistence2()
+  cleanStalePersistence.saved = account({
+    demoBalanceUsd: 9000, balanceUsd: 9000, realBalanceUsd: 40,
+    syncVersion: 99, baseSyncVersion: 99, syncWriterId: 'phone',
+  })
+  const cleanStalePhone = new TradeEngine('u1', cleanStalePersistence)
+  assert(!cleanStalePhone.applyRemoteAccount(serverState), 'clean stale mirror would refuse older-version server state without force')
+  assert(cleanStalePhone.applyRemoteAccount(serverState, true), 'first server snapshot force-adopts on login')
+  assert(
+    approx(cleanStalePhone.getDemoBalance(), 9876.54) &&
+      approx(cleanStalePhone.getRealBalance(), 75),
+    'force adopt shows exact desktop balance on phone',
+  )
+  const cleanStaleSnap = await cleanStalePhone.getSnapshot()
+  assert(
+    cleanStaleSnap.openPositions.length === 1 &&
+      cleanStaleSnap.openPositions[0].id === 'running-1',
+    'force adopt shows desktop running trade on phone',
+  )
+
   // Genuine unsynced offline trade merges into server, balance exact.
   const dirtyPersistence = new MemoryPersistence2()
   dirtyPersistence.saved = account({ syncWriterId: 'phone' })
@@ -375,6 +399,9 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'rules enforce monotonic syncVersion — stale device cannot overwrite',
   )
   assert(tradeSrc.includes('accountSyncReady'), 'trade/profile/tab saves gated until server state lands')
+  assert(tradeSrc.includes('applyRemoteAccount(remote, firstRemote)'), 'first server snapshot force-adopts over stale phone mirror')
+  assert(firestoreSrc.includes('attempt < 3'), 'account save retries so desktop trade reaches server')
+  assert(firestoreSrc.includes('onAccountSaved'), 'landed save/merge notifies engine, base advances')
 }
 
 // -------------------------------------- balance reconciliation

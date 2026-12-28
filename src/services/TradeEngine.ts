@@ -326,9 +326,14 @@ export class TradeEngine {
    * merged into the remote state and persisted back so no trade is
    * lost. Returns true when state changed.
    */
-  applyRemoteAccount(remote: PersistedAccount): boolean {
+  applyRemoteAccount(remote: PersistedAccount, forceAdopt = false): boolean {
     if (remote.userId !== this.userId) return false
-    if (!shouldAdoptRemoteAccount(remote, this.syncVersion, this.syncWriterId, this.baseSyncVersion)) {
+    // Login/first server snapshot is authoritative even when this
+    // device's clean-looking mirror counter is higher than the
+    // server version (2026-12-28 regression: desktop running trade
+    // + exact balance did not show on the phone). Genuinely unsynced
+    // local edits still merge below; nothing else changes.
+    if (!forceAdopt && !shouldAdoptRemoteAccount(remote, this.syncVersion, this.syncWriterId, this.baseSyncVersion)) {
       // Still advance the edit base when the server confirms our
       // own latest version, so the next save is not a false conflict.
       if (accountSyncVersion(remote) >= this.syncVersion) {

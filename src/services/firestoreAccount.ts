@@ -112,6 +112,18 @@ function firestorePayload(account: PersistedAccount): Record<string, unknown> {
 export class FirestoreAccountPersistence implements AccountPersistence {
   /** Serialises saves per user so transactions land in order. */
   private saveQueue: Promise<void> = Promise.resolve()
+  private savedListeners = new Map<string, Set<(account: PersistedAccount) => void>>()
+
+  /** Notify when a save/merge has actually landed on the server. */
+  onAccountSaved(
+    userId: string,
+    listener: (account: PersistedAccount) => void,
+  ): () => void {
+    const listeners = this.savedListeners.get(userId) ?? new Set()
+    listeners.add(listener)
+    this.savedListeners.set(userId, listeners)
+    return () => listeners.delete(listener)
+  }
 
   loadAccount(userId: string): PersistedAccount | null {
     return readMirror(userId)
@@ -129,6 +141,10 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     // merged state comes back through subscribeAccount and every
     // device adopts it, so all devices converge on one balance.
     this.saveQueue = this.saveQueue.then(async () => {
+      // A desktop trade must reach the server for the phone to see
+      // it: retry transient transaction failures instead of logging
+      // once and losing the running trade/balance sync.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const { db } = getFirebase()
         const ref = doc(db, 'users', account.userId, 'demoAccount', STATE_DOC_ID)
@@ -169,8 +185,15 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           return next
         })
         writeMirror(written, true)
+        this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
+        return
       } catch (err) {
-        console.warn('[nk-trader] Firestore account sync failed:', err)
+        if (attempt === 2) {
+          console.warn('[nk-trader] Firestore account sync failed:', err)
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)))
+        }
+      }
       }
     })
   }
@@ -195,6 +218,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
   subscribeAccount(
     userId: string,
     onRemote: (account: PersistedAccount) => void,
+    onError?: () => void,
   ): () => void {
     if (isLocalGuestId(userId)) return () => {}
     try {
@@ -209,7 +233,9 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           onRemote(account)
         },
         () => {
-          // Offline/rules: mirror keeps working; next save retries.
+          // Offline/rules: caller retries the subscription; the
+          // mirror must not silently stay on a stale balance.
+          onError?.()
         },
       )
     } catch {

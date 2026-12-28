@@ -842,6 +842,7 @@ export default function Trade({
    * balance on login (2026-12-28). Local guests are ready at once.
    */
   const [accountSyncReadyUid, setAccountSyncReadyUid] = useState<string | null>(null)
+  const [accountSyncRetry, setAccountSyncRetry] = useState(0)
   const accountSyncReady =
     isLocalGuest || (user !== null && accountSyncReadyUid === user.uid)
   const [activeDeviceCount, setActiveDeviceCount] = useState(0)
@@ -1676,28 +1677,64 @@ export default function Trade({
       // and merges any unsynced edits into it.
       if (!cancelled) setAccountSyncReadyUid(user.uid)
     }, 3000)
+    let firstRemote = true
+    let retryTimer = 0
+    let syncLanded = false
+    const retrySync = () => {
+      if (cancelled || syncLanded) return
+      retryTimer = window.setTimeout(() => {
+        if (cancelled) return
+        void persistence.hydrate(user.uid).then((replaced) => {
+          if (!cancelled && replaced) {
+            syncLanded = true
+            engine.load()
+            void refresh()
+            setAccountSyncReadyUid(user.uid)
+          }
+        })
+        retrySync()
+      }, 5000)
+    }
     void persistence.hydrate(user.uid).then((replaced) => {
       if (cancelled) return
       if (replaced) {
+        syncLanded = true
         engine.load()
         void refresh()
+        window.clearTimeout(readyTimer)
+        setAccountSyncReadyUid(user.uid)
       }
-      window.clearTimeout(readyTimer)
-      setAccountSyncReadyUid(user.uid)
     })
     const unsubscribe = persistence.subscribeAccount(user.uid, (remote) => {
-      if (cancelled) return
-      if (engine.applyRemoteAccount(remote)) void refresh()
-      window.clearTimeout(readyTimer)
-      setAccountSyncReadyUid(user.uid)
+        if (cancelled) return
+        // First server snapshot after login wins over any stale
+        // device mirror — exact balance + running trades.
+        if (engine.applyRemoteAccount(remote, firstRemote)) void refresh()
+        firstRemote = false
+        syncLanded = true
+        window.clearTimeout(readyTimer)
+        window.clearTimeout(retryTimer)
+        setAccountSyncReadyUid(user.uid)
+      },
+      () => {
+        retrySync()
+        window.setTimeout(() => {
+          if (!cancelled) setAccountSyncRetry((n) => n + 1)
+        }, 5000)
+      },
+    )
+    const unsubscribeSaved = persistence.onAccountSaved(user.uid, (written) => {
+      if (!cancelled && engine.applyRemoteAccount(written)) void refresh()
     })
     return () => {
       cancelled = true
       window.clearTimeout(readyTimer)
+      window.clearTimeout(retryTimer)
       unsubscribe()
+      unsubscribeSaved()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, persistence, user, isLocalGuest])
+  }, [engine, persistence, user, isLocalGuest, accountSyncRetry])
 
   // Banned accounts cannot trade; profile subscription keeps this live.
   useEffect(() => {
