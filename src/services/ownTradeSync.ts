@@ -42,13 +42,17 @@ import { recordSyncDiagnostic, syncErrorCode, uidTail } from './syncDiagnostics'
 import { cleanFirestoreValue } from './firestoreAccount'
 import { serverNowMs } from './serverClock'
 
-// Two owner-only channels, BOTH nested under users/{uid} with an
-// explicit match in every published rules version (2026-12-20 ->
-// FINAL-account-sync; users/{uid} alone is NOT recursive, so each
-// subcollection needs its own match — trades AND positions have
-// one). Dual-publish: if the actually-published rules deny one
-// channel, the other still carries the running trade pre-publish.
-const SYNC_CHANNELS = ['trades', 'positions'] as const
+// ONE primary owner channel (write/read quota: dual-publish +
+// dual-subscribe doubled every operation and helped exhaust the
+// Firestore quota). `positions` is only a fallback when the
+// primary channel is permission-denied.
+const PRIMARY_CHANNEL = 'trades'
+const FALLBACK_CHANNEL = 'positions'
+
+/** Landed publish fingerprints this session: duplicate placement +
+ * snapshot-effect publishes never write/read again. */
+const landedPublishKeys = new Set<string>()
+const inFlightPublishKeys = new Map<string, Promise<boolean>>()
 
 function tradeDoc(uid: string, tradeId: string, channel: string = 'trades') {
   const { db } = getFirebase()
@@ -60,13 +64,6 @@ function errorCode(err: unknown): string {
   return typeof code === 'string' ? code : 'unknown'
 }
 
-const RETRYABLE_CODES = new Set([
-  'aborted',
-  'unavailable',
-  'deadline-exceeded',
-  'internal',
-  'resource-exhausted',
-])
 
 /** Firestore rejects NaN/Infinity anywhere in a document: one
  * non-finite optional field failed the whole trade publish. */
@@ -149,7 +146,7 @@ async function publishToChannel(
   uid: string,
   record: TradeRecord,
   position?: Position,
-): Promise<boolean> {
+): Promise<'landed' | 'denied' | 'failed'> {
   // Normalize ownership to the signed-in uid: a trade placed in the
   // brief window before auth landed carries a local-guest userId in
   // its record, which the receiving device used to reject outright.
@@ -157,7 +154,7 @@ async function publishToChannel(
   const ownPosition: Position | undefined = position
     ? { ...position, userId: uid }
     : undefined
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
   try {
     const { db } = getFirebase()
     const ref = tradeDoc(uid, ownRecord.id, channel)
@@ -181,15 +178,18 @@ async function publishToChannel(
       }
       tx.set(ref, minimalTradePayload(uid, ownRecord, ownPosition))
     })
-    return true
+    return 'landed'
   } catch (err) {
     // Transaction contention (same trade publishing from desktop +
     // phone at once) and transient network codes retry here with
     // backoff instead of surfacing to the user; a hard denial
     // returns false so the caller falls back to the whole-account
     // save, which carries the same trade + balance.
-    if (attempt < 3 && RETRYABLE_CODES.has(errorCode(err))) {
-      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)))
+    // Only transaction contention retries in-place. Quota/deadline
+    // (resource-exhausted) returns at once — caller retries slowly,
+    // never a 4x + legacy write storm against an exhausted quota.
+    if (attempt < 1 && errorCode(err) === 'aborted') {
+      await new Promise((resolve) => setTimeout(resolve, 1200))
       continue
     }
     // Rules-shape lag / transaction denial: direct legacy flat
@@ -197,10 +197,10 @@ async function publishToChannel(
     // device BEFORE the latest rules are published. A stale OPEN
     // flat doc can never downgrade money: receivers merge CLOSED
     // wins and republish the closed doc.
-    if (isPermissionDenied(err) || RETRYABLE_CODES.has(errorCode(err))) {
+    if (isPermissionDenied(err)) {
       try {
         await setDoc(tradeDoc(uid, ownRecord.id, channel), legacyTradePayload(uid, ownRecord, ownPosition))
-        return true
+        return 'landed'
       } catch (legacyErr) {
         console.warn(
           `[cryptonixx] legacy trade sync failed (${errorCode(legacyErr)}):`,
@@ -212,28 +212,46 @@ async function publishToChannel(
       `[cryptonixx] trade sync publish failed (${errorCode(err)}), whole-account fallback carries it:`,
       err,
     )
-    return false
+    return isPermissionDenied(err) ? 'denied' : 'failed'
   }
   }
-  return false
+  return 'failed'
 }
 
-/** Publish to BOTH owner channels; landed if either lands. */
+/** Publish to the primary owner channel (fallback only if denied). */
 export async function publishOwnTrade(
   uid: string,
   record: TradeRecord,
   position?: Position,
 ): Promise<boolean> {
   if (!authMatches(uid, 'trade-publish')) return false
-  const results = await Promise.all(
-    SYNC_CHANNELS.map((channel) => publishToChannel(channel, uid, record, position)),
-  )
-  const landed = results.some(Boolean)
-  recordSyncDiagnostic(landed ? 'trade-publish-landed' : 'trade-publish-failed', {
-    uidTail: uidTail(uid),
-    detail: `${record.id} ${record.status} channels=${results.map((r) => (r ? 'ok' : 'fail')).join('/')}`,
-  })
-  return landed
+  const key = `${uid}:${record.id}:${record.status}:${record.pnlUsd ?? ''}:${position?.entryPriceUsd ?? ''}`
+  if (landedPublishKeys.has(key)) return true
+  const inFlight = inFlightPublishKeys.get(key)
+  if (inFlight) return inFlight
+  const run = (async (): Promise<boolean> => {
+    const primary = await publishToChannel(PRIMARY_CHANNEL, uid, record, position)
+    let landed = primary === 'landed'
+    let channel = PRIMARY_CHANNEL
+    if (primary === 'denied') {
+      // Fallback channel only when primary is rules-denied, never
+      // on quota/deadline (that would double writes while exhausted).
+      landed = (await publishToChannel(FALLBACK_CHANNEL, uid, record, position)) === 'landed'
+      channel = FALLBACK_CHANNEL
+    }
+    if (landed) landedPublishKeys.add(key)
+    recordSyncDiagnostic(landed ? 'trade-publish-landed' : 'trade-publish-failed', {
+      uidTail: uidTail(uid),
+      detail: `${record.id} ${record.status} channel=${channel}`,
+    })
+    return landed
+  })()
+  inFlightPublishKeys.set(key, run)
+  try {
+    return await run
+  } finally {
+    inFlightPublishKeys.delete(key)
+  }
 }
 
 function parseEntry(uid: string, data: DocumentData): RemoteTradeEntry | null {
@@ -281,9 +299,10 @@ function entriesFromDocs(
     const entry = parseEntry(uid, d.data())
     if (entry) entries.push(entry)
   }
-  return entries
-    .sort((a, b) => b.record.createdAt - a.record.createdAt)
-    .slice(0, 100)
+  const sorted = entries.sort((a, b) => b.record.createdAt - a.record.createdAt)
+  const open = sorted.filter((e) => e.record.status === 'OPEN')
+  const closed = sorted.filter((e) => e.record.status !== 'OPEN').slice(0, 20)
+  return [...open, ...closed].sort((a, b) => b.record.createdAt - a.record.createdAt)
 }
 
 /** One-shot fetch: OPEN trades by status first, then newest. */
@@ -295,36 +314,40 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
   // type/order problem. Recent closed docs ride the newest-first
   // query for settlement credit. Either query failing falls back
   // to the other; both are owner-only paths.
-  const perChannel = await Promise.all(
-    SYNC_CHANNELS.map(async (channel) => {
-      const found: RemoteTradeEntry[] = []
-      try {
-        const openSnap = await getDocs(
-          query(collection(db, 'users', uid, channel), where('status', '==', 'OPEN'), limit(100)),
-        )
-        found.push(...entriesFromDocs(uid, openSnap.docs))
-      } catch (err) {
-        recordSyncDiagnostic('trade-fetch-open-failed', {
-          uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
-        })
-      }
-      try {
-        const recentSnap = await getDocs(
-          query(collection(db, 'users', uid, channel), orderBy('createdAt', 'desc'), limit(50)),
-        )
-        found.push(...entriesFromDocs(uid, recentSnap.docs))
-      } catch (err) {
-        recordSyncDiagnostic('trade-fetch-recent-failed', {
-          uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
-        })
-        if (found.length === 0) {
-          const snap = await getDocs(query(collection(db, 'users', uid, channel), limit(500)))
-          found.push(...entriesFromDocs(uid, snap.docs))
-        }
-      }
-      return found
-    }),
-  )
+  const fetchChannel = async (channel: string): Promise<RemoteTradeEntry[]> => {
+    const found: RemoteTradeEntry[] = []
+    let openFailed = false
+    try {
+      const openSnap = await getDocs(
+        query(collection(db, 'users', uid, channel), where('status', '==', 'OPEN'), limit(100)),
+      )
+      found.push(...entriesFromDocs(uid, openSnap.docs))
+    } catch (err) {
+      openFailed = true
+      recordSyncDiagnostic('trade-fetch-open-failed', {
+        uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
+      })
+    }
+    try {
+      // Last 20 only: recent closed for settlement credit/history.
+      const recentSnap = await getDocs(
+        query(collection(db, 'users', uid, channel), orderBy('createdAt', 'desc'), limit(20)),
+      )
+      found.push(...entriesFromDocs(uid, recentSnap.docs))
+    } catch (err) {
+      recordSyncDiagnostic('trade-fetch-recent-failed', {
+        uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
+      })
+      if (openFailed && found.length === 0) throw err
+    }
+    return found
+  }
+  let perChannel: RemoteTradeEntry[][]
+  try {
+    perChannel = [await fetchChannel(PRIMARY_CHANNEL)]
+  } catch {
+    perChannel = [await fetchChannel(FALLBACK_CHANNEL).catch(() => [])]
+  }
   const byId = new Map<string, RemoteTradeEntry>()
   for (const entry of perChannel.flat()) {
     const existing = byId.get(entry.record.id)
@@ -357,10 +380,11 @@ export function subscribeOwnTrades(
       timers.push(setTimeout(start, 2000))
       return
     }
-    for (const channel of SYNC_CHANNELS) {
+    const channels = [PRIMARY_CHANNEL]
+    for (const channel of channels) {
       const queries = [
         query(collection(getFirebase().db, 'users', uid, channel), where('status', '==', 'OPEN'), limit(100)),
-        query(collection(getFirebase().db, 'users', uid, channel), orderBy('createdAt', 'desc'), limit(50)),
+        query(collection(getFirebase().db, 'users', uid, channel), orderBy('createdAt', 'desc'), limit(20)),
       ]
       for (const q of queries) {
         try {
@@ -379,6 +403,20 @@ export function subscribeOwnTrades(
                 uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
               })
               onError?.(syncErrorCode(err))
+              // Primary denied: one fallback listener on positions.
+              if (channel === PRIMARY_CHANNEL && !stopped) {
+                try {
+                  const fb = onSnapshot(
+                    query(collection(getFirebase().db, 'users', uid, FALLBACK_CHANNEL), where('status', '==', 'OPEN'), limit(100)),
+                    (snapshot) => {
+                      const entries = entriesFromDocs(uid, snapshot.docs)
+                      if (entries.length > 0) onEntries(entries)
+                    },
+                    () => {},
+                  )
+                  unsubs.push(fb)
+                } catch { /* fallback best effort */ }
+              }
             },
           )
           unsubs.push(unsub)

@@ -573,9 +573,7 @@ export function mergeRemoteTradeRecords(
       demoBalanceUsd,
       realBalanceUsd,
       positions: [...positionsById.values()].sort((a, b) => a.createdAt - b.createdAt),
-      history: [...historyById.values()]
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, 500),
+      history: trimHistoryForSync([...historyById.values()]),
     },
   }
 }
@@ -603,19 +601,55 @@ export function minimalPosition(position: Position): Position {
   return pickFields(position, POSITION_FIELDS)
 }
 
+export const SYNC_HISTORY_LIMIT = 20
+
+/** OPEN records always + newest 20 CLOSED records. */
+export function trimHistoryForSync(history: readonly TradeRecord[]): TradeRecord[] {
+  const sorted = [...history].sort((a, b) => b.createdAt - a.createdAt)
+  const open = sorted.filter((h) => h.status === 'OPEN')
+  const closed = sorted.filter((h) => h.status !== 'OPEN').slice(0, SYNC_HISTORY_LIMIT)
+  return [...open, ...closed].sort((a, b) => b.createdAt - a.createdAt)
+}
+
+/**
+ * Content fingerprint ignoring sync metadata (version/base/writer/
+ * updatedAt). Duplicate persist()/settlement/remote-echo saves with
+ * identical money/trades are recognised and never written again —
+ * the own-save echo loop was a write storm (deadline-exceeded /
+ * resource-exhausted, 2026-12-28 console diagnostic).
+ */
+export function accountContentFingerprint(account: PersistedAccount): string {
+  const trimmed = trimAccountForSync(account)
+  return JSON.stringify({
+    userId: trimmed.userId,
+    balanceUsd: trimmed.balanceUsd,
+    demoBalanceUsd: trimmed.demoBalanceUsd,
+    realBalanceUsd: trimmed.realBalanceUsd,
+    profileRealBalanceUsd: trimmed.profileRealBalanceUsd,
+    positions: [...trimmed.positions].sort((a, b) => a.id.localeCompare(b.id)),
+    history: trimmed.history,
+    activePairSymbols: trimmed.activePairSymbols,
+    startingBalanceUsd: trimmed.startingBalanceUsd,
+    demoBalanceAdjustmentId: trimmed.demoBalanceAdjustmentId,
+    demoBalanceAdjustmentUsd: trimmed.demoBalanceAdjustmentUsd,
+    accountMode: trimmed.accountMode,
+  })
+}
+
 /**
  * Trim an account state before it is written to Firestore
  * (2026-12-28 root cause): history was UNLIMITED and closed
  * positions were kept forever, so `demoAccount/state` grew past
  * Firestore's 1 MiB document limit; every save then failed and
  * queued behind retries, so balance/trades never reached other
- * devices. Keep OPEN positions + newest 500 history records
- * (OPEN records always), whitelisted fields only, and shed oldest
+ * devices. Keep OPEN positions + newest 20 CLOSED history records
+ * (OPEN records always; owner asked last 20 only), whitelisted
+ * fields only, and shed oldest
  * CLOSED history until under the byte budget.
  */
 export function trimAccountForSync(
   account: PersistedAccount,
-  byteBudget = 650_000,
+  byteBudget = 100_000,
 ): PersistedAccount {
   const positions = account.positions
     .filter((p) => p.status === 'OPEN')
@@ -624,7 +658,7 @@ export function trimAccountForSync(
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(minimalTradeRecord)
   const open = sorted.filter((h) => h.status === 'OPEN')
-  let closed = sorted.filter((h) => h.status !== 'OPEN').slice(0, Math.max(0, 500 - open.length))
+  let closed = sorted.filter((h) => h.status !== 'OPEN').slice(0, SYNC_HISTORY_LIMIT)
   let history = [...open, ...closed].sort((a, b) => b.createdAt - a.createdAt)
   const size = () => JSON.stringify({ ...account, positions, history }).length
   while (history.length > open.length && size() > byteBudget) {

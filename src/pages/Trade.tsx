@@ -1701,7 +1701,7 @@ export default function Trade({
           }
         })
         retrySync()
-      }, 5000)
+      }, 30000)
     }
     void persistence.hydrate(user.uid).then((replaced) => {
       if (cancelled) return
@@ -1740,7 +1740,10 @@ export default function Trade({
       },
     )
     const unsubscribeSaved = persistence.onAccountSaved(user.uid, (written) => {
-      if (!cancelled && engine.applyRemoteAccount(written)) void refresh()
+      // Own-save confirmation only: adopting + re-saving the echo
+      // looped writes forever (quota storm). Server snapshot
+      // subscription still adopts other devices' states.
+      if (!cancelled) engine.confirmAccountSaved(written)
     })
     // Self-heal: if a snapshot was missed, re-read the exact server
     // balance periodically and on return to the tab — every device
@@ -1754,7 +1757,7 @@ export default function Trade({
         }
       })
     }
-    const resyncTimer = window.setInterval(resync, 15000)
+    const resyncTimer = window.setInterval(resync, 60000)
     const onVisible = () => {
       if (document.visibilityState === 'visible') resync()
     }
@@ -1916,7 +1919,7 @@ export default function Trade({
       }
     }
     publishOpen()
-    const retryTimer = setInterval(publishOpen, 2000)
+    const retryTimer = setInterval(publishOpen, 15000)
     return () => clearInterval(retryTimer)
   }, [snapshot, user, isLocalGuest])
 
@@ -1937,7 +1940,7 @@ export default function Trade({
     const entries = snapshot.history
       .filter((record) => record.status === 'OPEN' || openById.has(record.id))
       .concat(
-        snapshot.history.filter((record) => record.status === 'CLOSED').slice(0, 30),
+        snapshot.history.filter((record) => record.status === 'CLOSED').slice(0, 20),
       )
       // An open position whose history record was lost still travels:
       // synthesize its OPEN record so every device shows the trade.
@@ -1985,21 +1988,9 @@ export default function Trade({
       }
     }
     publishAll()
-    const retryTimer = setInterval(publishAll, 2000)
-    // Periodic republish of OPEN trades: a publish that reported
-    // landed but never reached the server (stale tab, dropped
-    // write) must not leave the trade visible only on this device.
-    const republishTimer = setInterval(() => {
-      for (const record of entries) {
-        if (record.status === 'OPEN') {
-          publishedOwnTradeKeysRef.current.delete(`${record.id}:OPEN`)
-        }
-      }
-      publishAll()
-    }, 10000)
+    const retryTimer = setInterval(publishAll, 15000)
     return () => {
       clearInterval(retryTimer)
-      clearInterval(republishTimer)
     }
   }, [snapshot, user, isLocalGuest, isAnonymous, persistence])
 
@@ -2012,9 +2003,8 @@ export default function Trade({
     // the whole-account subscription still carries trade + balance,
     // so no scary notice is shown to the user.
     const unsubscribe = subscribeOwnTrades(user.uid, apply)
-    // Listener backup: a one-shot fetch now and every 5s, so a dead
-    // listener can never hide another device's running trade or
-    // leave this device on a different balance.
+    // Listener backup: one-shot fetch now, on focus/visible, and
+    // every 60s (5s polling exhausted Firestore read quota).
     const fetchNow = () => {
       void fetchOwnTrades(user.uid)
         .then(apply)
@@ -2023,7 +2013,7 @@ export default function Trade({
         })
     }
     fetchNow()
-    const fetchTimer = setInterval(fetchNow, 5000)
+    const fetchTimer = setInterval(fetchNow, 60000)
     const onVisible = () => {
       if (document.visibilityState === 'visible') fetchNow()
     }

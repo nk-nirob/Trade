@@ -25,6 +25,7 @@ import {
   minimalTradeRecord,
   shouldAdoptRemoteAccount,
   trimAccountForSync,
+  accountContentFingerprint,
   validPersistedAccount,
 } from '../src/services/accountSync.ts'
 import {
@@ -453,7 +454,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(tradeSrc.includes('serverBehindLocal'), 'server snapshot behind stale local counter still force-adopts when clean')
   assert(firestoreSrc.includes('getDocFromServer'), 'login hydrate reads server, not cache')
   assert(firestoreSrc.includes('snap.metadata.fromCache'), 'cache snapshot never poses as server truth')
-  assert(firestoreSrc.includes('attempt < 3') && firestoreSrc.includes('pendingSaves'), 'account save retries latest state so desktop trade reaches server')
+  assert(firestoreSrc.includes('pendingSaves') && firestoreSrc.includes('saveBackoffMs'), 'account save retries latest state with backoff so desktop trade reaches server')
   assert(firestoreSrc.includes('onAccountSaved'), 'landed save/merge notifies engine, base advances')
 }
 
@@ -586,7 +587,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(ownSrc.includes('console.warn'), 'trade sync failures are logged, never silent')
   assert(ownSrc.includes('userId: uid'), 'trade docs normalize owner to signed-in uid')
   assert(!tradeSrc2.includes('Trade sync retrying'), 'no scary trade-sync notice in UI')
-  assert(ownSrc.includes('RETRYABLE_CODES') && ownSrc.includes('finiteOnly'), 'publish retries contention and strips non-finite fields')
+  assert(ownSrc.includes("'aborted'") && ownSrc.includes('finiteOnly') && ownSrc.includes('landedPublishKeys'), 'publish retries only contention, dedupes landed, strips non-finite')
   assert(tradeSrc2.includes('persistence.saveAccount(mirror)'), 'whole-account fallback carries trade when per-trade doc denied')
   assert(tradeSrc2.includes('isLocalGuest || isAnonymous || !snapshot'), 'anonymous leftover never publishes trade docs')
   // Uid mismatch must never hide a trade (desktop pill, phone none):
@@ -600,12 +601,12 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   const lostPosState = account({ realBalanceUsd: 1026.71, profileRealBalanceUsd: 1027.71, history: [openRecord] })
   const repaired = mergeRemoteTradeRecords(lostPosState, [{ record: openRecord }])
   assert(repaired.changed && repaired.account.positions.length === 1, 'OPEN history without position repairs pill')
-  assert(tradeSrc2.includes('placed = await engine.placeTrade') && tradeSrc2.includes('republishTimer'),
-    'placement publishes immediately + open trades republish periodically')
+  assert(tradeSrc2.includes('placed = await engine.placeTrade') && !tradeSrc2.includes('republishTimer'),
+    'placement publishes immediately, no periodic republish storm')
   assert(ownSrc.includes("orderBy('createdAt', 'desc')") && ownSrc.includes('limit(100)'),
     'trade subscribe/fetch newest-first: running trade never excluded by oldest-500 limit')
-  assert(ownSrc.includes("SYNC_CHANNELS = ['trades', 'positions']"),
-    'dual owner channels trades+positions: one denied channel still syncs pre-publish')
+  assert(ownSrc.includes("PRIMARY_CHANNEL = 'trades'") && ownSrc.includes("FALLBACK_CHANNEL = 'positions'"),
+    'single primary channel, positions fallback only when denied (quota)')
   const rulesSrc = readFileSync('firestore.rules', 'utf8')
   assert(rulesSrc.includes('match /trades/{tradeId}') && rulesSrc.includes('match /positions/{positionId}') && rulesSrc.includes('match /demoAccount/{docId}'),
     'rules: explicit nested matches for trades/positions/demoAccount (users/{uid} not recursive)')
@@ -809,11 +810,11 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     ],
   })
   const trimmed = trimAccountForSync(huge)
-  assert(trimmed.history.length === 500 && trimmed.history[0].id === 'h-4999',
-    'state trim keeps newest 500 history, never unlimited')
+  assert(trimmed.history.length === 20 && trimmed.history[0].id === 'h-4999',
+    'state trim keeps last 20 closed history only')
   assert(trimmed.positions.length === 1 && trimmed.positions[0].id === 'open-1',
     'state trim keeps OPEN positions only, closed positions shed')
-  assert(accountPayloadBytes(trimmed) < 650_000 && !JSON.stringify(trimmed).includes('junk'),
+  assert(accountPayloadBytes(trimmed) < 100_000 && !JSON.stringify(trimmed).includes('junk'),
     'trimmed state payload under byte budget, unknown fields stripped')
   assert(!('junk' in minimalTradeRecord(hugeHistory[0] as never)),
     'minimal trade record whitelists fields')
@@ -830,6 +831,25 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   const diag = readFileSync('src/services/syncDiagnostics.ts', 'utf8')
   assert(diag.includes('SYNC_BUNDLE_VERSION') && diag.includes('cryptonixx:sync-diagnostic'),
     'sync diagnostic records bundle version')
+  // Write-storm regression: fingerprint ignores sync metadata, so
+  // own-save echo / duplicate settlement saves are recognised.
+  const fpA = accountContentFingerprint(account({ syncVersion: 5, baseSyncVersion: 5, updatedAt: 1000 }))
+  const fpB = accountContentFingerprint(account({ syncVersion: 99, baseSyncVersion: 99, updatedAt: 9999, syncWriterId: 'other' }))
+  assert(fpA === fpB, 'content fingerprint ignores version/writer/updatedAt (echo dedupe)')
+  assert(fa.includes('scheduleDrain') && fa.includes('lastLandedFingerprint') && fa.includes('saveBackoffMs'),
+    'account saves debounce/coalesce, dedupe landed, backoff on quota')
+  assert(fa.includes('resource-exhausted') && fa.includes('120_000'),
+    'resource-exhausted backs off to 120s cap, never hammered')
+  const engineSrc = readFileSync('src/services/TradeEngine.ts', 'utf8')
+  assert(engineSrc.includes('confirmAccountSaved') && engineSrc.includes('Own-save echo'),
+    'engine own-save echo advances base only, never re-saves')
+  const tradeSrc3 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  assert(tradeSrc3.includes('setInterval(fetchNow, 60000)') && tradeSrc3.includes('setInterval(resync, 60000)'),
+    'fetch/resync backup polling 60s, not 5s/15s quota storm')
+  assert(ownSrc2Quota(own), 'per-trade quota failure never dual-writes fallback')
+  function ownSrc2Quota(src: string): boolean {
+    return src.includes("primary === 'denied'") && src.includes('landedPublishKeys')
+  }
 }
 
 }

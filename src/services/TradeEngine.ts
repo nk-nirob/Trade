@@ -63,6 +63,7 @@ import { formatUsd } from '../lib/format'
 import { serverNowMs } from './serverClock'
 import {
   accountBaseSyncVersion,
+  accountContentFingerprint,
   accountSyncVersion,
   getOrCreateDeviceId,
   mergeConcurrentAccounts,
@@ -210,6 +211,9 @@ export class TradeEngine {
    * move exactly once.
    */
   private remoteTradeEntries = new Map<string, RemoteTradeEntry>()
+  /** Fingerprint of last persisted/adopted content: duplicate
+   * persist() (tick/settlement/echo) never writes again. */
+  private lastPersistedFingerprint: string | null = null
 
   constructor(
     userId: string,
@@ -274,6 +278,7 @@ export class TradeEngine {
     // edits and let a stale device overwrite the server account.
     this.baseSyncVersion = accountBaseSyncVersion(saved)
     this.trading.restore({ positions: saved.positions, history: saved.history })
+    this.lastPersistedFingerprint = accountContentFingerprint(this.buildAccount(this.syncVersion))
     /**
      * One-time $10,000 seeding for pre-existing $0 demo accounts
      * (2026-12-13): accounts created when registered users started at
@@ -342,9 +347,20 @@ export class TradeEngine {
   }
 
   private persist(): void {
+    const fingerprint = accountContentFingerprint(this.buildAccount(this.syncVersion))
+    if (fingerprint === this.lastPersistedFingerprint) return
+    this.lastPersistedFingerprint = fingerprint
     this.sessionEdits = true
     this.syncVersion += 1
     this.persistence.saveAccount(this.buildAccount(this.syncVersion))
+  }
+
+  /** Own account save landed: advance base only, never re-save echo. */
+  confirmAccountSaved(written: PersistedAccount): void {
+    if (written.userId !== this.userId) return
+    const version = accountSyncVersion(written)
+    if (version > this.baseSyncVersion) this.baseSyncVersion = version
+    if (version > this.syncVersion) this.syncVersion = version
   }
 
   /** Current cross-device sync version (tests/diagnostics). */
@@ -394,6 +410,21 @@ export class TradeEngine {
    */
   applyRemoteAccount(remote: PersistedAccount, forceAdopt = false): boolean {
     if (remote.userId !== this.userId) return false
+    // Own-save echo: our transaction landed and the snapshot/onSaved
+    // callback hands the same content back. Adopting + re-saving it
+    // looped forever (version+1 each round) — the write storm behind
+    // deadline-exceeded/resource-exhausted. Same content = advance
+    // base only. Different content (server merge included another
+    // device's trade) falls through and adopts without re-saving
+    // unless per-trade repair adds something the server lacks.
+    if (
+      remote.syncWriterId === this.syncWriterId &&
+      accountContentFingerprint(remote) ===
+        accountContentFingerprint(this.buildAccount(this.syncVersion))
+    ) {
+      this.confirmAccountSaved(remote)
+      return false
+    }
     // Login/first server snapshot is authoritative even when this
     // device's clean-looking mirror counter is higher than the
     // server version (2026-12-28 regression: desktop running trade
@@ -468,11 +499,17 @@ export class TradeEngine {
     })
     const remoteVersion = accountSyncVersion(remote)
     this.syncVersion = accountSyncVersion(next)
+    this.lastPersistedFingerprint = accountContentFingerprint(next)
     // Base stays at the server version we incorporated; the merged
     // state is a local edit until its save lands on the server.
+    const alreadyOnServer =
+      remote.syncWriterId === this.syncWriterId && !tradeMerge.changed
+    if (alreadyOnServer) this.syncVersion = remoteVersion
     this.baseSyncVersion =
-      hasUnsyncedEdits || structuralRepair ? remoteVersion : this.syncVersion
-    if (hasUnsyncedEdits || structuralRepair) {
+      alreadyOnServer || !(hasUnsyncedEdits || structuralRepair)
+        ? this.syncVersion
+        : remoteVersion
+    if (!alreadyOnServer && (hasUnsyncedEdits || structuralRepair)) {
       // Persist the merged state so the other devices adopt it too.
       this.persistence.saveAccount({
         ...next,

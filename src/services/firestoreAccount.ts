@@ -38,6 +38,7 @@ import type { AccountPersistence, PersistedAccount } from './persistence'
 import { serverNowMs } from './serverClock'
 import {
   accountBaseSyncVersion,
+  accountContentFingerprint,
   accountPayloadBytes,
   accountSyncVersion,
   isPermissionDenied,
@@ -111,7 +112,7 @@ export function cleanFirestoreValue(value: unknown): unknown {
 }
 
 function firestorePayload(account: PersistedAccount): Record<string, unknown> {
-  // Trimmed (open positions + newest 500 history, whitelisted
+  // Trimmed (open positions + newest 20 closed history, whitelisted
   // fields): an oversized state doc fails every save at Firestore's
   // 1 MiB limit and balance/trades never sync (2026-12-28).
   return cleanFirestoreValue(trimAccountForSync(account)) as Record<string, unknown>
@@ -134,8 +135,39 @@ export class FirestoreAccountPersistence implements AccountPersistence {
    * behind minutes of retries (2026-12-28).
    */
   private pendingSaves = new Map<string, PersistedAccount>()
+  private pendingSince = new Map<string, number>()
+  private saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private drainingSaves = new Set<string>()
+  private lastLandedFingerprint = new Map<string, string>()
+  private saveBackoffMs = new Map<string, number>()
   private savedListeners = new Map<string, Set<(account: PersistedAccount) => void>>()
+  private static flushInstances = new Set<FirestoreAccountPersistence>()
+  private static flushListenersAttached = false
+
+  /** Flush debounced saves when tab hides/closes (best effort). */
+  private static attachFlushListeners(): void {
+    if (this.flushListenersAttached || typeof window === 'undefined') return
+    this.flushListenersAttached = true
+    const flush = () => {
+      for (const instance of this.flushInstances) instance.flushPendingSaves()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flush()
+    })
+  }
+
+  private flushPendingSaves(): void {
+    for (const userId of [...this.pendingSaves.keys()]) {
+      const timer = this.saveTimers.get(userId)
+      if (timer) clearTimeout(timer)
+      this.saveTimers.delete(userId)
+      if (!this.drainingSaves.has(userId)) {
+        this.drainingSaves.add(userId)
+        void this.drainSaves(userId)
+      }
+    }
+  }
 
   /** Notify when a save/merge has actually landed on the server. */
   onAccountSaved(
@@ -156,17 +188,50 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     writeMirror(account)
     if (isLocalGuestId(account.userId)) return
     const trimmed = trimAccountForSync(account)
+    const fingerprint = accountContentFingerprint(trimmed)
+    // Identical content already landed: duplicate tick/settlement/
+    // echo saves never write again (write-storm fix).
+    if (this.lastLandedFingerprint.get(account.userId) === fingerprint) return
+    const existing = this.pendingSaves.get(account.userId)
+    if (existing && accountContentFingerprint(existing) === fingerprint) {
+      this.pendingSaves.set(account.userId, trimmed)
+      return
+    }
     this.pendingSaves.set(account.userId, trimmed)
+    if (!this.pendingSince.has(account.userId)) {
+      this.pendingSince.set(account.userId, Date.now())
+    }
     recordSyncDiagnostic('account-save-queued', {
       uidTail: uidTail(account.userId),
-      queueDepth: this.pendingSaves.size,
+      queueDepth: 1,
       payloadBytes: accountPayloadBytes(trimmed),
       detail: `history=${trimmed.history.length} open=${trimmed.positions.length}`,
     })
-    if (!this.drainingSaves.has(account.userId)) {
-      this.drainingSaves.add(account.userId)
-      void this.drainSaves(account.userId)
-    }
+    FirestoreAccountPersistence.flushInstances.add(this)
+    FirestoreAccountPersistence.attachFlushListeners()
+    this.scheduleDrain(account.userId)
+  }
+
+  /**
+   * Debounce + coalesce: bursts of persist() (placement, settlement,
+   * remote merge, tab change in the same second) become ONE write of
+   * the latest state. Max wait caps starvation; per-trade docs carry
+   * the running trade instantly, independent of this save.
+   */
+  private scheduleDrain(userId: string): void {
+    if (this.drainingSaves.has(userId)) return
+    const existingTimer = this.saveTimers.get(userId)
+    if (existingTimer) clearTimeout(existingTimer)
+    const waited = Date.now() - (this.pendingSince.get(userId) ?? Date.now())
+    const backoff = this.saveBackoffMs.get(userId) ?? 0
+    const delay = Math.max(backoff, Math.min(700, Math.max(0, 3000 - waited)))
+    const timer = setTimeout(() => {
+      this.saveTimers.delete(userId)
+      if (!this.pendingSaves.has(userId) || this.drainingSaves.has(userId)) return
+      this.drainingSaves.add(userId)
+      void this.drainSaves(userId)
+    }, delay)
+    this.saveTimers.set(userId, timer)
   }
 
   private async drainSaves(userId: string): Promise<void> {
@@ -174,18 +239,25 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       while (this.pendingSaves.has(userId)) {
         const account = this.pendingSaves.get(userId) as PersistedAccount
         this.pendingSaves.delete(userId)
-        await this.saveAccountOnce(account)
+        this.pendingSince.delete(userId)
+        const outcome = await this.saveAccountOnce(account)
+        if (outcome === 'retry') {
+          // Keep only the newest state for the backoff retry; a
+          // newer pending save already supersedes this one.
+          if (!this.pendingSaves.has(userId)) {
+            this.pendingSaves.set(userId, account)
+            this.pendingSince.set(userId, Date.now())
+          }
+          break
+        }
       }
     } finally {
       this.drainingSaves.delete(userId)
-      if (this.pendingSaves.has(userId)) {
-        this.drainingSaves.add(userId)
-        void this.drainSaves(userId)
-      }
+      if (this.pendingSaves.has(userId)) this.scheduleDrain(userId)
     }
   }
 
-  private async saveAccountOnce(account: PersistedAccount): Promise<void> {
+  private async saveAccountOnce(account: PersistedAccount): Promise<'landed' | 'retry' | 'dropped'> {
     // Auth uid must match the account uid, or rules deny every
     // write silently. Record it; the next persist after auth lands
     // (or the periodic republish) carries the state.
@@ -196,16 +268,18 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           uidTail: uidTail(account.userId),
           detail: `authUid=…${uidTail(authUid) ?? 'none'}`,
         })
-        return
+        const prev = this.saveBackoffMs.get(account.userId) ?? 0
+        this.saveBackoffMs.set(account.userId, Math.min(60_000, prev > 0 ? prev * 2 : 5_000))
+        return 'retry'
       }
     } catch (err) {
       recordSyncDiagnostic('account-save-failed', {
         uidTail: uidTail(account.userId),
         code: syncErrorCode(err),
       })
-      return
+      return 'dropped'
     }
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const { db } = getFirebase()
         const ref = doc(db, 'users', account.userId, 'demoAccount', STATE_DOC_ID)
@@ -238,28 +312,57 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           return trimAccountForSync(next)
         }), 10_000)
         writeMirror(written, true)
+        this.lastLandedFingerprint.set(
+          account.userId,
+          accountContentFingerprint(written),
+        )
+        this.saveBackoffMs.delete(account.userId)
         this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
         recordSyncDiagnostic('account-save-landed', {
           uidTail: uidTail(account.userId),
-          queueDepth: this.pendingSaves.size,
+          queueDepth: this.pendingSaves.has(account.userId) ? 1 : 0,
           payloadBytes: accountPayloadBytes(written),
         })
-        return
+        return 'landed'
       } catch (err) {
+        const code = syncErrorCode(err)
         recordSyncDiagnostic('account-save-failed', {
           uidTail: uidTail(account.userId),
-          code: syncErrorCode(err),
+          code,
           detail: `attempt=${attempt + 1}`,
         })
         if (isPermissionDenied(err)) {
-          if (await this.saveLegacyAccount(account)) return
-          return
+          return (await this.saveLegacyAccount(account)) ? 'landed' : 'dropped'
         }
-        if (attempt < 2) {
-          await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)))
+        // Quota/deadline: STOP hammering. One attempt, then long
+        // exponential backoff (15s -> 30s -> 60s -> 120s cap) with
+        // only the latest state kept. Per-trade docs already carry
+        // the running trade/balance effect to other devices.
+        if (
+          code === 'resource-exhausted' ||
+          code === 'deadline-exceeded' ||
+          code === 'unavailable'
+        ) {
+          const prev = this.saveBackoffMs.get(account.userId) ?? 0
+          this.saveBackoffMs.set(
+            account.userId,
+            Math.min(120_000, prev > 0 ? prev * 2 : 15_000),
+          )
+          return 'retry'
         }
+        if (attempt < 1 && code === 'aborted') {
+          await new Promise((resolve) => setTimeout(resolve, 1200))
+          continue
+        }
+        const prev = this.saveBackoffMs.get(account.userId) ?? 0
+        this.saveBackoffMs.set(
+          account.userId,
+          Math.min(60_000, prev > 0 ? prev * 2 : 5_000),
+        )
+        return 'retry'
       }
     }
+    return 'retry'
   }
 
   /** Legacy-shape account write for previously published rules. */
@@ -292,6 +395,8 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       }
       await setDoc(ref, cleanFirestoreValue(legacyAccountStatePayload(written)) as Record<string, unknown>)
       writeMirror(trimAccountForSync(written), true)
+      this.lastLandedFingerprint.set(account.userId, accountContentFingerprint(written))
+      this.saveBackoffMs.delete(account.userId)
       this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
       recordSyncDiagnostic('account-save-legacy-landed', { uidTail: uidTail(account.userId) })
       return true
