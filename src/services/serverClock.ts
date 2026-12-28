@@ -271,6 +271,11 @@ export function startServerClockSync(): void {
   window.addEventListener('online', () => {
     void syncServerClock()
   })
+  // bfcache restore (app minimized / back-forward): timers were
+  // frozen, re-measure the offset at once.
+  window.addEventListener('pageshow', () => {
+    void syncServerClock()
+  })
 }
 
 /** Stop the periodic resync (tests / teardown). */

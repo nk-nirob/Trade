@@ -84,7 +84,7 @@ const TransactionsModal = lazy(() => import('../components/TransactionsModal'))
 const SignalsPanel = lazy(() => import('../components/SignalsPanel'))
 const AffiliateModal = lazy(() => import('../components/AffiliateModal'))
 import PairBadges from '../components/PairBadges'
-import { serverNowMs, subscribeServerClock } from '../services/serverClock'
+import { serverNowMs, subscribeServerClock, syncServerClock } from '../services/serverClock'
 import { deviceCapability } from '../services/deviceCapability'
 import {
   countActiveDevices,
@@ -242,6 +242,11 @@ import { formatClock, formatCountdown, formatUsd } from '../lib/format'
 import { visibleTradeHistory } from '../lib/tradeHistoryView'
 import { TradePublishTracker } from '../lib/tradePublish'
 import { syncQuotaBackoffRemainingMs } from '../services/syncQuota'
+import {
+  returnGapMs,
+  returnNeedsChartRebuild,
+  shouldReturnResync,
+} from '../lib/returnResync'
 
 /**
  * Candles kept per timeframe (seeded + live ticks). 2000 gives a long
@@ -1080,6 +1085,10 @@ export default function Trade({
   // keeping candles built from a skewed device clock, so phone and
   // desktop converge on the same live candle.
   const [clockVersion, setClockVersion] = useState(0)
+  // Bumped on return after a long absence (app minimized / tab left
+  // open): the chart rebuilds onto the live candle automatically,
+  // no manual refresh (owner, 2026-12-28).
+  const [returnVersion, setReturnVersion] = useState(0)
   useEffect(
     () =>
       subscribeServerClock((offsetMs) => {
@@ -2067,6 +2076,104 @@ export default function Trade({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, user?.uid, isLocalGuest, isAnonymous])
 
+  // Auto-refresh on return (owner, 2026-12-28): app minimized or
+  // tab left open for an hour, coming back must show the live
+  // candle, running trades and exact balance WITHOUT a manual
+  // refresh. Timers/listeners are suspended while hidden, and
+  // pageshow (bfcache restore) fires none of the old handlers, so
+  // one unified return handler covers visibilitychange + focus +
+  // pageshow + online. Local parts (clock, candle, settle) always
+  // run; Firestore reads respect the global quota backoff and
+  // retry once when it lifts.
+  useEffect(() => {
+    let hiddenSinceMs: number | null =
+      document.visibilityState === 'hidden' ? Date.now() : null
+    let lastResyncAtMs = 0
+    let retryTimer = 0
+    const firestoreResync = () => {
+      if (!user || isLocalGuest || isAnonymous) return
+      const backoffMs = syncQuotaBackoffRemainingMs()
+      if (backoffMs > 0) {
+        window.clearTimeout(retryTimer)
+        retryTimer = window.setTimeout(firestoreResync, backoffMs + 250)
+        return
+      }
+      // Exact server balance + running trades, same as login.
+      void persistence.hydrate(user.uid).then((replaced) => {
+        if (replaced && !engine.hasUnsyncedEdits()) {
+          engine.load()
+          void refresh()
+        }
+      })
+      void fetchOwnTrades(user.uid)
+        .then((entries) => {
+          if (engine.applyRemoteTradeRecords(entries)) void refresh()
+        })
+        .catch(() => {
+          // Quiet: listeners + periodic resync still converge.
+        })
+    }
+    const onReturn = (persisted = false) => {
+      const nowMs = Date.now()
+      if (
+        !shouldReturnResync({ hiddenSinceMs, lastResyncAtMs, nowMs, persisted })
+      ) {
+        return
+      }
+      const gapMs = returnGapMs(hiddenSinceMs, nowMs)
+      lastResyncAtMs = nowMs
+      hiddenSinceMs = null
+      // Countdown/clock correct in the same frame, server clock
+      // re-measured, expired trades settle, balance re-renders.
+      setNow(serverNowMs())
+      void syncServerClock().then(() => setNow(serverNowMs()))
+      if (returnNeedsChartRebuild(gapMs)) {
+        setReturnVersion((v) => v + 1)
+      }
+      void engine
+        .settleDue(
+          serverNowMs(),
+          settlementPriceForPosition,
+          (symbol) => priceMapRef.current.get(symbol),
+          settlementDirectiveForPosition,
+        )
+        .then((settled) => {
+          recordSettled(settled)
+          void refresh()
+        })
+      firestoreResync()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenSinceMs = Date.now()
+      } else {
+        onReturn()
+      }
+    }
+    const onPageHide = () => {
+      hiddenSinceMs = Date.now()
+    }
+    const onPageShow = (event: PageTransitionEvent) => {
+      onReturn(event.persisted)
+    }
+    const onFocus = () => onReturn()
+    const onOnline = () => onReturn(true)
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pageshow', onPageShow)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('online', onOnline)
+    return () => {
+      window.clearTimeout(retryTimer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('pageshow', onPageShow)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('online', onOnline)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, persistence, user?.uid, isLocalGuest, isAnonymous])
+
   // Subscribe to the engine so balance / positions / history re-render.
   useEffect(() => engine.subscribe(() => void refresh()), [engine])
 
@@ -2650,7 +2757,7 @@ export default function Trade({
     // looked like 2-3 candles opening at once. Events now update
     // the existing candles in place (effect below).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pair, timeframeSeconds, chartType, clockVersion, chartUploadVersion])
+  }, [pair, timeframeSeconds, chartType, clockVersion, chartUploadVersion, returnVersion])
 
   /**
    * Admin events update the EXISTING candles in place (2026-12-27).

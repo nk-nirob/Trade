@@ -38,7 +38,8 @@
     "test:free-auto": "node_modules/.bin/tsc --ignoreConfig scripts/test-free-auto.ts --outDir /tmp/nk-trader-test-free-auto --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck --esModuleInterop && node /tmp/nk-trader-test-free-auto/scripts/test-free-auto.js",
     "test:price-axis-zoom": "node scripts/test-price-axis-zoom.ts",
     "test:candle-consistency": "node_modules/.bin/tsc --ignoreConfig scripts/test-candle-consistency.ts --outDir /tmp/nk-trader-test-candle-consistency --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck --esModuleInterop && node /tmp/nk-trader-test-candle-consistency/scripts/test-candle-consistency.js",
-    "test:trade-publish-quota": "node scripts/test-trade-publish-quota.ts"
+    "test:trade-publish-quota": "node scripts/test-trade-publish-quota.ts",
+    "test:return-resync": "node scripts/test-return-resync.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
