@@ -437,3 +437,114 @@ export function realLedgerStateWrite(
     syncWriterId: writerId,
   }
 }
+
+/** One per-trade sync document: the history record plus, while the
+ * trade runs, its open position (entry price/expiry for the pill). */
+export interface RemoteTradeEntry {
+  record: TradeRecord
+  position?: Position
+}
+
+/**
+ * Merge per-trade sync docs (`users/{uid}/trades/{tradeId}`) into an
+ * account state (2026-12-28: desktop running trade never showed on
+ * the phone because it only travelled inside the whole-account save,
+ * which can queue/retry behind other saves). Each trade now also
+ * travels as its own owner-only doc, independent of that save:
+ * - an OPEN trade this state has never seen is added (position +
+ *   OPEN history) and its stake deducted exactly once, so every
+ *   device shows the running trade with the same balance;
+ * - a CLOSED trade credits exactly once — stake+P&L when this state
+ *   holds the open trade (stake already deducted), net P&L when it
+ *   never saw the trade — so settlement on any device (or on next
+ *   login after all devices were offline) moves money once, never
+ *   twice, and a duplicate doc changes nothing.
+ */
+export function mergeRemoteTradeRecords(
+  account: PersistedAccount,
+  entries: readonly RemoteTradeEntry[],
+): { account: PersistedAccount; changed: boolean } {
+  const historyById = new Map(account.history.map((h) => [h.id, h]))
+  const positionsById = new Map(account.positions.map((p) => [p.id, p]))
+  let demoBalanceUsd = demoOf(account)
+  let realBalanceUsd = realOf(account)
+  const apply = (mode: string | undefined, delta: number) => {
+    if (mode === 'real') realBalanceUsd += delta
+    else demoBalanceUsd += delta
+  }
+  let changed = false
+  const sorted = [...entries].sort((a, b) => a.record.createdAt - b.record.createdAt)
+  for (const entry of sorted) {
+    const record = entry.record
+    if (!record || record.userId !== account.userId || !(record.amountUsd > 0)) continue
+    const existing = historyById.get(record.id)
+    const existingPosition = positionsById.get(record.id)
+    if (record.status === 'CLOSED') {
+      if (existing?.status === 'CLOSED') continue
+      const pnl =
+        typeof record.pnlUsd === 'number' && Number.isFinite(record.pnlUsd)
+          ? record.pnlUsd
+          : 0
+      if (existingPosition || existing?.status === 'OPEN') {
+        apply(record.accountMode, Math.max(0, record.amountUsd + pnl))
+      } else {
+        apply(record.accountMode, pnl)
+      }
+      positionsById.delete(record.id)
+      historyById.set(record.id, record)
+      changed = true
+      continue
+    }
+    if (record.status !== 'OPEN') continue
+    if (existing || existingPosition) {
+      // Already known: only repair a lost position, never re-deduct.
+      if (!existingPosition && entry.position) {
+        positionsById.set(record.id, entry.position)
+        changed = true
+      }
+      continue
+    }
+    const position =
+      entry.position ??
+      (record.symbol && record.direction && record.priceUsd > 0
+        ? {
+            id: record.id,
+            userId: account.userId,
+            symbol: record.symbol,
+            direction: record.direction,
+            entryPriceUsd: record.priceUsd,
+            amountUsd: record.amountUsd,
+            status: 'OPEN' as const,
+            createdAt: record.createdAt,
+            durationSeconds: record.durationSeconds,
+            expiresAt: record.expiresAt,
+            payoutPercent: record.payoutPercent,
+            entryAt: record.entryAt,
+            pendingEntry: record.pendingEntry,
+            accountMode: record.accountMode ?? 'demo',
+            localTimeTrade: record.localTimeTrade,
+          }
+        : undefined)
+    if (!position) continue
+    apply(record.accountMode, -record.amountUsd)
+    positionsById.set(record.id, position)
+    historyById.set(record.id, record)
+    changed = true
+  }
+  if (!changed) return { account, changed: false }
+  demoBalanceUsd = Math.max(0, roundCents(demoBalanceUsd))
+  realBalanceUsd = Math.max(0, roundCents(realBalanceUsd))
+  return {
+    changed: true,
+    account: {
+      ...account,
+      balanceUsd: demoBalanceUsd,
+      demoBalanceUsd,
+      realBalanceUsd,
+      positions: [...positionsById.values()].sort((a, b) => a.createdAt - b.createdAt),
+      history: [...historyById.values()]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 500),
+    },
+  }
+}

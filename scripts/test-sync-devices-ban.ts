@@ -16,6 +16,7 @@ import {
 import {
   hasUnsyncedAccountEdits,
   mergeConcurrentAccounts,
+  mergeRemoteTradeRecords,
   reconcileAccountState,
   realLedgerStateWrite,
   shouldAdoptRemoteAccount,
@@ -509,6 +510,73 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   const adminSrc = readFileSync('src/services/admin.ts', 'utf8')
   assert(adminSrc.includes('reconcileAccountState(state, profileRealBalanceUsd)'), 'Admin view shows reconciled Real balance')
   assert(adminSrc.includes('profileRealBalanceUsd: newBalance'), 'Admin real adjust sets state + baseline exactly')
+}
+
+// --------------------------------- per-trade sync docs (2026-12-28)
+{
+  // Desktop placed a $1 Live UP trade; phone account state never saw
+  // it (account save queued). The trade doc alone must show it OPEN
+  // on the phone with the stake deducted exactly once.
+  const desktopPos = {
+    ...pos('desk-1', 1, 'real'),
+    symbol: 'USD/BDT (OTC)', entryPriceUsd: 122.07,
+    expiresAt: Date.now() + 23_000, durationSeconds: 60,
+    payoutPercent: 91, localTimeTrade: true,
+  }
+  const openRecord = {
+    id: 'desk-1', userId: 'u1', symbol: 'USD/BDT (OTC)', side: 'BUY' as const,
+    direction: 'UP' as const, amountUsd: 1, priceUsd: 122.07,
+    status: 'OPEN' as const, createdAt: desktopPos.createdAt,
+    expiresAt: desktopPos.expiresAt, payoutPercent: 91,
+    accountMode: 'real' as const, localTimeTrade: true,
+  }
+  const phoneState = account({ realBalanceUsd: 1027.71, profileRealBalanceUsd: 1027.71 })
+  const mergedOpen = mergeRemoteTradeRecords(phoneState, [
+    { record: openRecord, position: desktopPos },
+  ])
+  assert(mergedOpen.changed && mergedOpen.account.positions.length === 1, 'desktop running trade shows on phone from trade doc')
+  assert(mergedOpen.account.history[0]?.status === 'OPEN', 'running trade OPEN in phone history')
+  assert(approx(mergedOpen.account.realBalanceUsd ?? 0, 1026.71), 'stake deducted exactly once on phone')
+  const dup = mergeRemoteTradeRecords(mergedOpen.account, [
+    { record: openRecord, position: desktopPos },
+  ])
+  assert(!dup.changed && approx(dup.account.realBalanceUsd ?? 0, 1026.71), 'duplicate trade doc never re-deducts')
+  // Settlement doc credits stake+P&L once; duplicate never re-credits.
+  const closedRecord = { ...openRecord, status: 'CLOSED' as const, pnlUsd: 0.91, outcome: 'WIN' as const }
+  const mergedClosed = mergeRemoteTradeRecords(mergedOpen.account, [{ record: closedRecord }])
+  assert(mergedClosed.account.positions.length === 0 && mergedClosed.account.history[0]?.status === 'CLOSED', 'settled trade closes on phone')
+  assert(approx(mergedClosed.account.realBalanceUsd ?? 0, 1028.62), 'settlement credit exactly once')
+  const dupClosed = mergeRemoteTradeRecords(mergedClosed.account, [{ record: closedRecord }])
+  assert(!dupClosed.changed && approx(dupClosed.account.realBalanceUsd ?? 0, 1028.62), 'duplicate settlement never re-credits')
+  // Closed doc arriving on a device that never saw the open trade:
+  // net P&L only (stake was never deducted there).
+  const unseenClosed = mergeRemoteTradeRecords(phoneState, [{ record: closedRecord }])
+  assert(approx(unseenClosed.account.realBalanceUsd ?? 0, 1028.62), 'unseen closed trade applies net P&L once')
+  // Engine level: expired merged trade settles on next login even
+  // when every other device was offline at expiry.
+  class MemoryPersistence3 implements AccountPersistence {
+    saved: PersistedAccount | null = null
+    loadAccount(): PersistedAccount | null { return this.saved }
+    saveAccount(a: PersistedAccount): void { this.saved = a }
+    clearAccount(): void { this.saved = null }
+  }
+  const loginPersistence = new MemoryPersistence3()
+  loginPersistence.saved = account({ realBalanceUsd: 100, profileRealBalanceUsd: 100 })
+  const loginEngine = new TradeEngine('u1', loginPersistence)
+  const expiredPos = { ...desktopPos, id: 'desk-expired', expiresAt: Date.now() - 60_000 }
+  const expiredRecord = { ...openRecord, id: 'desk-expired', expiresAt: expiredPos.expiresAt }
+  assert(loginEngine.applyRemoteTradeRecords([{ record: expiredRecord, position: expiredPos }]), 'offline-expired trade merges on login')
+  assert(approx(loginEngine.getRealBalance(), 99), 'login balance deducts running stake')
+  const settledLogin = await loginEngine.settleDue(Date.now(), () => 123)
+  assert(settledLogin.length === 1, 'expired trade settles deterministically on login')
+  assert(approx(loginEngine.getRealBalance(), 100.91), 'login settlement credits stake+payout once')
+  const settledAgain = await loginEngine.settleDue(Date.now(), () => 123)
+  assert(settledAgain.length === 0 && approx(loginEngine.getRealBalance(), 100.91), 'settlement never double-credits')
+  const ownSrc = readFileSync('src/services/ownTradeSync.ts', 'utf8')
+  const tradeSrc2 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  assert(ownSrc.includes("'users', uid, 'trades'"), 'trade docs are owner-only per account')
+  assert(ownSrc.includes("existingStatus === 'CLOSED'"), 'stale OPEN publish cannot downgrade settled trade')
+  assert(tradeSrc2.includes('publishOwnTrade') && tradeSrc2.includes('subscribeOwnTrades'), 'trade page publishes + subscribes per-trade sync')
 }
 
 // ------------------------------------------------------ device registry

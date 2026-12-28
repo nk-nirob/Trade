@@ -66,7 +66,9 @@ import {
   accountSyncVersion,
   getOrCreateDeviceId,
   mergeConcurrentAccounts,
+  mergeRemoteTradeRecords,
   reconcileAccountState,
+  type RemoteTradeEntry,
   shouldAdoptRemoteAccount,
 } from './accountSync'
 
@@ -436,6 +438,30 @@ export class TradeEngine {
         updatedAt: serverNowMs(),
       })
     }
+    this.emit()
+    return true
+  }
+
+  /**
+   * Merge per-trade sync docs from another device (desktop running
+   * trade -> phone): the OPEN trade shows here with its stake
+   * deducted once; a CLOSED doc credits once. Idempotent — the same
+   * doc arriving again, or the whole-account state already holding
+   * the trade, changes nothing. Expired merged trades settle on the
+   * normal settle loop, so a trade keeps running/settling even when
+   * every other device was offline.
+   */
+  applyRemoteTradeRecords(entries: readonly RemoteTradeEntry[]): boolean {
+    const { account: next, changed } = mergeRemoteTradeRecords(
+      this.buildAccount(this.syncVersion),
+      entries,
+    )
+    if (!changed) return false
+    this.demoBalanceUsd = next.demoBalanceUsd ?? next.balanceUsd
+    this.realBalanceUsd = next.realBalanceUsd ?? 0
+    this.hasPersistedAccount = true
+    this.trading.restore({ positions: next.positions, history: next.history })
+    this.persist()
     this.emit()
     return true
   }

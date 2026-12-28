@@ -170,6 +170,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
+import { publishOwnTrade, subscribeOwnTrades } from '../services/ownTradeSync'
 import { setOwnAutoTrades } from '../services/autoTotals'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
@@ -1917,6 +1918,46 @@ export default function Trade({
     const retryTimer = setInterval(publishOpen, 2000)
     return () => clearInterval(retryTimer)
   }, [snapshot, user, isLocalGuest])
+
+  // Per-trade cross-device sync (2026-12-28): every trade also
+  // travels as its own owner-only doc, independent of the
+  // whole-account save — a desktop running trade shows on the
+  // phone (pill + OPEN history, stake deducted once) even when the
+  // account save queued/retried, and settlement credits once on
+  // every device. All accounts, Demo and Live.
+  const publishedOwnTradeKeysRef = useRef(new Set<string>())
+  useEffect(() => {
+    if (!user || isLocalGuest || !snapshot) return
+    const openById = new Map(snapshot.openPositions.map((p) => [p.id, p]))
+    const entries = snapshot.history
+      .filter((record) => record.status === 'OPEN' || openById.has(record.id))
+      .concat(
+        snapshot.history.filter((record) => record.status === 'CLOSED').slice(0, 30),
+      )
+    const publishAll = () => {
+      for (const record of entries) {
+        const key = `${record.id}:${record.status}`
+        if (publishedOwnTradeKeysRef.current.has(key)) continue
+        publishedOwnTradeKeysRef.current.add(key)
+        void publishOwnTrade(user.uid, record, openById.get(record.id)).then(
+          (landed) => {
+            if (!landed) publishedOwnTradeKeysRef.current.delete(key)
+          },
+        )
+      }
+    }
+    publishAll()
+    const retryTimer = setInterval(publishAll, 2000)
+    return () => clearInterval(retryTimer)
+  }, [snapshot, user, isLocalGuest])
+
+  useEffect(() => {
+    if (!user || isLocalGuest) return
+    return subscribeOwnTrades(user.uid, (entries) => {
+      if (engine.applyRemoteTradeRecords(entries)) void refresh()
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, user, isLocalGuest])
 
   // Subscribe to the engine so balance / positions / history re-render.
   useEffect(() => engine.subscribe(() => void refresh()), [engine])
