@@ -14,8 +14,11 @@ import {
   type SignalSlot,
 } from '../src/services/botSignalFeed.ts'
 import {
+  hasUnsyncedAccountEdits,
   mergeConcurrentAccounts,
+  reconcileAccountState,
   shouldAdoptRemoteAccount,
+  validPersistedAccount,
 } from '../src/services/accountSync.ts'
 import {
   countActiveDevices,
@@ -190,7 +193,24 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(shouldAdoptRemoteAccount(account({ syncVersion: 12 }), 11, 'pc'), 'newer remote version is adopted')
   assert(!shouldAdoptRemoteAccount(account({ syncVersion: 11, syncWriterId: 'pc' }), 11, 'pc'), 'own echo is not re-adopted')
   assert(shouldAdoptRemoteAccount(account({ syncVersion: 11, syncWriterId: 'phone' }), 11, 'pc'), 'same-version merged state from another device is adopted')
-  assert(!shouldAdoptRemoteAccount(account({ syncVersion: 9 }), 11, 'pc'), 'stale remote never overwrites newer local state')
+  assert(!shouldAdoptRemoteAccount(account({ syncVersion: 9 }), 11, 'pc'), 'already-incorporated remote is not re-adopted')
+  // 2026-12-28 regression: stale phone counter (99) built on base 10,
+  // desktop server state is version 11 — server MUST win on login.
+  assert(
+    shouldAdoptRemoteAccount(account({ syncVersion: 11, syncWriterId: 'pc' }), 99, 'phone', 10),
+    'server state adopted on login even when stale device counter is higher',
+  )
+  assert(hasUnsyncedAccountEdits(account({ syncVersion: 12, baseSyncVersion: 10 })), 'dirty local edits detected')
+  assert(!hasUnsyncedAccountEdits(account({ syncVersion: 10, baseSyncVersion: 10 })), 'clean mirror is not dirty')
+  assert(!hasUnsyncedAccountEdits(account({ syncVersion: 1, baseSyncVersion: 0, seeded: true })), 'seed mirror is not a dirty edit')
+  const partial = validPersistedAccount(
+    { balanceUsd: 777, demoBalanceUsd: 777, syncVersion: 3, baseSyncVersion: 3 },
+    'u1',
+  )
+  assert(
+    partial?.demoBalanceUsd === 777 && partial.positions.length === 0,
+    'admin partial balance doc normalized, never overwritten by seed',
+  )
 }
 
 // ------------------------------------------------------- engine sync
@@ -250,6 +270,171 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(bannedThrew && pc.isBanned(), 'banned account cannot place a trade')
   pc.setBanned(false)
   assert(!pc.isBanned(), 'unban restores trading flag')
+}
+
+// --------------------------------- stale-device login (2026-12-28)
+{
+  class MemoryPersistence2 implements AccountPersistence {
+    saved: PersistedAccount | null = null
+    loadAccount(): PersistedAccount | null { return this.saved }
+    saveAccount(a: PersistedAccount): void { this.saved = a }
+    clearAccount(): void { this.saved = null }
+  }
+  // Phone mirror is stale: high local counter, old balance/history.
+  const stalePersistence = new MemoryPersistence2()
+  stalePersistence.saved = account({
+    demoBalanceUsd: 9000, balanceUsd: 9000, realBalanceUsd: 40,
+    syncVersion: 99, baseSyncVersion: 10, syncWriterId: 'phone',
+  })
+  const stalePhone = new TradeEngine('u1', stalePersistence)
+  assert(stalePhone.getBaseSyncVersion() === 10, 'load keeps stored server base, not local counter')
+  // Desktop server state: exact last balance + a RUNNING trade.
+  const running = {
+    ...pos('running-1', 25, 'real'),
+    direction: 'DOWN' as const,
+    entryPriceUsd: 122.5,
+    expiresAt: Date.now() + 45_000,
+    durationSeconds: 60,
+    payoutPercent: 94,
+    localTimeTrade: true,
+  }
+  const serverState = account({
+    demoBalanceUsd: 9876.54, balanceUsd: 9876.54, realBalanceUsd: 75,
+    positions: [running],
+    history: [{
+      id: 'running-1', userId: 'u1', symbol: 'NKB', side: 'SELL' as const,
+      direction: 'DOWN' as const, amountUsd: 25, priceUsd: 122.5,
+      status: 'OPEN' as const, createdAt: running.createdAt,
+      expiresAt: running.expiresAt, payoutPercent: 94,
+      accountMode: 'real' as const, localTimeTrade: true,
+    }],
+    syncVersion: 11, baseSyncVersion: 11, syncWriterId: 'pc',
+  })
+  assert(stalePhone.applyRemoteAccount(serverState), 'stale phone adopts server state on login')
+  assert(
+    approx(stalePhone.getDemoBalance(), 9876.54) && approx(stalePhone.getRealBalance(), 75),
+    `login balance is exact server balance, never device balance (${stalePhone.getDemoBalance()}/${stalePhone.getRealBalance()})`,
+  )
+  const staleSnap = await stalePhone.getSnapshot()
+  assert(
+    staleSnap.openPositions.length === 1 &&
+      staleSnap.openPositions[0].symbol === 'NKB' &&
+      staleSnap.openPositions[0].direction === 'DOWN' &&
+      staleSnap.openPositions[0].amountUsd === 25 &&
+      staleSnap.openPositions[0].entryPriceUsd === 122.5 &&
+      (staleSnap.openPositions[0].expiresAt ?? 0) > Date.now(),
+    'running trade from desktop visible on phone: market/direction/amount/entry/time left',
+  )
+  assert(
+    staleSnap.history[0]?.status === 'OPEN',
+    'running trade shows OPEN in history on the other device',
+  )
+
+  // Genuine unsynced offline trade merges into server, balance exact.
+  const dirtyPersistence = new MemoryPersistence2()
+  dirtyPersistence.saved = account({ syncWriterId: 'phone' })
+  const dirtyPhone = new TradeEngine('u1', dirtyPersistence)
+  await dirtyPhone.placeTrade({
+    symbol: 'NKB', direction: 'UP', amountUsd: 50,
+    entryPriceUsd: 100, durationSeconds: 60, payoutPercent: 90,
+  })
+  const desktopServer = account({
+    demoBalanceUsd: 9900, balanceUsd: 9900,
+    positions: [pos('pc-only', 100)],
+    syncVersion: 11, baseSyncVersion: 11, syncWriterId: 'pc',
+  })
+  assert(dirtyPhone.applyRemoteAccount(desktopServer), 'dirty phone merges into newer server state')
+  assert(
+    approx(dirtyPhone.getDemoBalance(), 9850),
+    `merged balance deducts both stakes exactly once (${dirtyPhone.getDemoBalance()})`,
+  )
+  const dirtySnap = await dirtyPhone.getSnapshot()
+  assert(dirtySnap.openPositions.length === 2, 'both concurrent running trades survive merge')
+
+  // Seed mirror + first deposit adoption.
+  const seedPersistence = new MemoryPersistence2()
+  seedPersistence.saved = account({
+    demoBalanceUsd: 10000, balanceUsd: 10000, realBalanceUsd: 0,
+    profileRealBalanceUsd: undefined,
+    syncVersion: 0, baseSyncVersion: 0, updatedAt: 0, seeded: true,
+  })
+  const seededEngine = new TradeEngine('u1', seedPersistence)
+  seededEngine.syncRealBalanceFromProfile(50)
+  assert(approx(seededEngine.getRealBalance(), 50), 'seed account adopts first real deposit')
+
+  // Source guards: no local overwrite paths remain.
+  const firestoreSrc = readFileSync('src/services/firestoreAccount.ts', 'utf8')
+  const rulesSrc = readFileSync('firestore.rules', 'utf8')
+  const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
+  assert(firestoreSrc.includes('Server-authoritative login'), 'hydrate is server-authoritative')
+  assert(firestoreSrc.includes('serverVersion !== baseVersion'), 'save merges whenever server moved from base')
+  assert(!firestoreSrc.includes('localVersion > serverVersion'), 'stale mirror can no longer refuse server state')
+  assert(rulesSrc.includes('validOwnerAccountStateUpdate'), 'rules guard owner account writes')
+  assert(
+    rulesSrc.includes("d.syncVersion > resource.data.get('syncVersion', 0)"),
+    'rules enforce monotonic syncVersion — stale device cannot overwrite',
+  )
+  assert(tradeSrc.includes('accountSyncReady'), 'trade/profile/tab saves gated until server state lands')
+}
+
+// -------------------------------------- balance reconciliation
+{
+  // Deposit approved while user offline: profile 150, baseline 100,
+  // trading real 90 (lost $10) -> correct 140, applied once.
+  const dep = reconcileAccountState(
+    account({ realBalanceUsd: 90, profileRealBalanceUsd: 100 }),
+    150,
+  )
+  assert(approx(dep.account.realBalanceUsd ?? 0, 140), 'unadopted deposit reconciled exactly once')
+  const depAgain = reconcileAccountState(dep.account, 150)
+  assert(!depAgain.changed && approx(depAgain.account.realBalanceUsd ?? 0, 140), 'reconcile is idempotent, no invented money')
+  // Withdraw approved offline: profile drops 100 -> 60, real 90 -> 50.
+  const wd = reconcileAccountState(
+    account({ realBalanceUsd: 90, profileRealBalanceUsd: 100 }),
+    60,
+  )
+  assert(approx(wd.account.realBalanceUsd ?? 0, 50), 'unadopted withdrawal reconciled exactly once')
+  // Missing real balance derived: profile 100 + settled +9 - open 25 = 84.
+  const derived = reconcileAccountState(
+    account({
+      realBalanceUsd: undefined, profileRealBalanceUsd: undefined,
+      positions: [pos('open-real', 25, 'real')],
+      history: [{
+        id: 'closed-real', userId: 'u1', symbol: 'NKB', side: 'BUY' as const,
+        direction: 'UP' as const, amountUsd: 10, priceUsd: 100,
+        status: 'CLOSED' as const, pnlUsd: 9, createdAt: 1000,
+        accountMode: 'real' as const,
+      }],
+    }),
+    100,
+  )
+  assert(approx(derived.account.realBalanceUsd ?? 0, 84), 'missing real balance derived from ledger + P&L - open stakes')
+  // Demo balance in state is authoritative (admin/editor), not recomputed.
+  const demoKept = reconcileAccountState(
+    account({ demoBalanceUsd: 1234.56, balanceUsd: 1234.56 }),
+    100,
+  )
+  assert(approx(demoKept.account.demoBalanceUsd ?? 0, 1234.56), 'demo state balance kept, never recomputed/invented')
+  // Lost position reconstructed from OPEN history.
+  const lost = reconcileAccountState(
+    account({
+      positions: [],
+      history: [{
+        id: 'lost-pos', userId: 'u1', symbol: 'EUR/USD (OTC)', side: 'SELL' as const,
+        direction: 'DOWN' as const, amountUsd: 5, priceUsd: 1.085,
+        status: 'OPEN' as const, createdAt: 2000, expiresAt: Date.now() + 60000,
+        payoutPercent: 92, accountMode: 'demo' as const,
+      }],
+    }),
+    100,
+  )
+  assert(
+    lost.account.positions.length === 1 && lost.account.positions[0].id === 'lost-pos',
+    'running trade reconstructed from history on login/Admin view',
+  )
+  const adminSrc = readFileSync('src/services/admin.ts', 'utf8')
+  assert(adminSrc.includes('reconcileAccountState(state, profileRealBalanceUsd)'), 'Admin view shows reconciled Real balance')
+  assert(adminSrc.includes('profileRealBalanceUsd: newBalance'), 'Admin real adjust sets state + baseline exactly')
 }
 
 // ------------------------------------------------------ device registry
@@ -328,7 +513,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert((rules.match(/isNotBanned\(\)/g) ?? []).length >= 3, 'rules: banned blocked from deposit + live trades')
   assert(rules.includes("profile.get('banned', false) != true"), 'rules: banned blocked from withdraw')
   assert(rules.includes("'account_ban'") && rules.includes("'account_unban'"), 'rules: ban audit types allowed')
-  assert(rules.includes("'demoBalanceUsd', 'updatedAt', 'syncVersion'"), 'rules: admin balance writes sync fields')
+  assert(rules.includes("'realBalanceUsd', 'profileRealBalanceUsd'") && rules.includes("'syncVersion'"), 'rules: admin balance writes sync fields')
 
   const panel = readFileSync('src/components/SignalsPanel.tsx', 'utf8')
   assert(panel.includes('Latest auto signal') && panel.includes('signalFeedAt') && panel.includes('Signal feed') && panel.includes('new every second'),

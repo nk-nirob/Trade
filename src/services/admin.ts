@@ -64,6 +64,7 @@ import {
 export const MAX_ADMIN_BALANCE_USD = 1_000_000
 
 export { isGuestProfileData, isRegisteredProfileData } from './adminProfileRules'
+import { reconcileAccountState, validPersistedAccount } from './accountSync'
 import {
   isGuestProfileData,
   isRegisteredProfileData,
@@ -90,8 +91,10 @@ export interface AdminUserRow {
   demoBalanceUsd: number
   /** Live demo trading balance from `demoAccount/state` (falls back to the profile grant when the user has never traded). */
   liveBalanceUsd: number
-  /** Real balance from the profile (admin-only field; $0 when absent). Never used for trading. */
+  /** Reconciled Real balance the user sees (trading state + unadopted profile ledger change). */
   realBalanceUsd: number
+  /** Profile ledger real balance (deposits/withdrawals/admin). */
+  profileRealBalanceUsd: number
   role: 'user' | 'admin'
   isAnonymous: boolean
   /** 8-character public UID (stored claim, else deterministic derivation). */
@@ -170,9 +173,13 @@ export async function requireAdmin(adminUid: string): Promise<void> {
 function toAdminUserRow(
   uid: string,
   data: Record<string, unknown>,
-  liveBalanceUsd: number | null,
+  tradingBalances: { demoBalanceUsd: number; realBalanceUsd: number } | null,
   devices: DeviceSession[] = [],
 ): AdminUserRow {
+  const profileRealBalanceUsd =
+    typeof data.realBalanceUsd === 'number' && Number.isFinite(data.realBalanceUsd)
+      ? data.realBalanceUsd
+      : 0
   const lastSeenMs = timestampToMs(data.lastSeen)
   const storedOnline = data.isOnline === true
   return {
@@ -185,15 +192,15 @@ function toAdminUserRow(
         ? data.demoBalanceUsd
         : 0,
     liveBalanceUsd:
-      liveBalanceUsd !== null
-        ? liveBalanceUsd
+      tradingBalances !== null
+        ? tradingBalances.demoBalanceUsd
         : typeof data.demoBalanceUsd === 'number' && Number.isFinite(data.demoBalanceUsd)
           ? data.demoBalanceUsd
           : 0,
-    realBalanceUsd:
-      typeof data.realBalanceUsd === 'number' && Number.isFinite(data.realBalanceUsd)
-        ? data.realBalanceUsd
-        : 0,
+    // Admin view shows the SAME reconciled Real balance as the
+    // user panel, not the raw profile ledger (2026-12-28).
+    realBalanceUsd: tradingBalances?.realBalanceUsd ?? profileRealBalanceUsd,
+    profileRealBalanceUsd,
     role: data.role === 'admin' ? 'admin' : 'user',
     isAnonymous: data.isAnonymous === true,
     publicUid: displayPublicUid(uid, data.publicUid),
@@ -220,13 +227,21 @@ function toAdminUserRow(
   }
 }
 
-async function readLiveBalance(uid: string): Promise<number | null> {
+async function readTradingBalances(
+  uid: string,
+  profileRealBalanceUsd: number,
+): Promise<{ demoBalanceUsd: number; realBalanceUsd: number } | null> {
   try {
     const { db } = getFirebase()
     const snap = await getDoc(doc(db, 'users', uid, 'demoAccount', 'state'))
     if (!snap.exists()) return null
-    const balance = snap.data().balanceUsd
-    return typeof balance === 'number' && Number.isFinite(balance) ? balance : null
+    const state = validPersistedAccount(snap.data(), uid)
+    if (!state) return null
+    const reconciled = reconcileAccountState(state, profileRealBalanceUsd).account
+    return {
+      demoBalanceUsd: reconciled.demoBalanceUsd ?? reconciled.balanceUsd,
+      realBalanceUsd: reconciled.realBalanceUsd ?? 0,
+    }
   } catch {
     return null
   }
@@ -337,6 +352,7 @@ function activeCreatorRow(email: string, attemptedAtMs: number, deviceLabel: str
     demoBalanceUsd: 10_000,
     liveBalanceUsd: 10_000,
     realBalanceUsd: 0,
+    profileRealBalanceUsd: 0,
     role: 'user',
     isAnonymous: false,
     publicUid: '',
@@ -373,7 +389,12 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
           toAdminUserRow(
             d.id,
             d.data(),
-            await readLiveBalance(d.id),
+            await readTradingBalances(
+              d.id,
+              typeof d.data().realBalanceUsd === 'number'
+                ? (d.data().realBalanceUsd as number)
+                : 0,
+            ),
             await listUserDevices(d.id),
           ),
         ),
@@ -471,7 +492,7 @@ export async function getUserLiveBalance(adminUid: string, uid: string): Promise
   await requireAdmin(adminUid)
   if (!uid) throw new Error('Missing user id.')
   const { db } = getFirebase()
-  const live = await readLiveBalance(uid)
+  const live = (await readTradingBalances(uid, 0))?.demoBalanceUsd ?? null
   if (live !== null) return live
   const profile = await getDoc(doc(db, 'users', uid))
   if (!profile.exists()) throw new Error('User not found.')
@@ -579,24 +600,74 @@ export async function adjustRealBalance(
 
   const { db } = getFirebase()
   const targetRef = doc(db, 'users', uid)
-  const targetSnap = await getDoc(targetRef)
-  if (!targetSnap.exists()) throw new Error('User not found.')
-  const stored = targetSnap.data().realBalanceUsd
-  const oldBalance =
-    typeof stored === 'number' && Number.isFinite(stored) ? stored : 0
-
-  const batch = writeBatch(db)
-  batch.update(targetRef, { realBalanceUsd: newBalance })
-  batch.set(doc(collection(db, 'adminAudit')), {
-    type: 'real_balance_adjust' as const,
-    targetUid: uid,
-    adminUid,
-    oldBalance,
-    newBalance,
-    reason: reason.trim(),
-    createdAt: serverTimestamp(),
+  const stateRef = doc(db, 'users', uid, 'demoAccount', 'state')
+  // Exact set, atomically: profile ledger AND trading state real
+  // balance + baseline move together with a sync-version bump, so
+  // the user sees exactly this Real balance on every device and no
+  // stale device can resurrect the old one (2026-12-28).
+  const oldBalance = await runTransaction(db, async (tx) => {
+    const targetSnap = await tx.get(targetRef)
+    if (!targetSnap.exists()) throw new Error('User not found.')
+    const profile = targetSnap.data()
+    const stored = profile.realBalanceUsd
+    const profileReal =
+      typeof stored === 'number' && Number.isFinite(stored) ? stored : 0
+    const stateSnap = await tx.get(stateRef)
+    const state = stateSnap.exists()
+      ? validPersistedAccount(stateSnap.data(), uid)
+      : null
+    const old = state
+      ? (reconcileAccountState(state, profileReal).account.realBalanceUsd ?? 0)
+      : profileReal
+    const version =
+      (typeof state?.syncVersion === 'number' ? state.syncVersion : 0) + 1
+    tx.update(targetRef, { realBalanceUsd: newBalance })
+    if (state) {
+      tx.set(
+        stateRef,
+        {
+          realBalanceUsd: newBalance,
+          profileRealBalanceUsd: newBalance,
+          updatedAt: serverNowMs(),
+          syncVersion: version,
+          baseSyncVersion: version,
+          syncWriterId: `admin:${adminUid}`,
+        },
+        { merge: true },
+      )
+    } else {
+      const demo =
+        typeof profile.demoBalanceUsd === 'number' &&
+        Number.isFinite(profile.demoBalanceUsd)
+          ? profile.demoBalanceUsd
+          : 10_000
+      tx.set(stateRef, {
+        version: 1,
+        userId: uid,
+        balanceUsd: demo,
+        demoBalanceUsd: demo,
+        realBalanceUsd: newBalance,
+        profileRealBalanceUsd: newBalance,
+        positions: [],
+        history: [],
+        startingBalanceUsd: demo,
+        updatedAt: serverNowMs(),
+        syncVersion: version,
+        baseSyncVersion: version,
+        syncWriterId: `admin:${adminUid}`,
+      })
+    }
+    tx.set(doc(collection(db, 'adminAudit')), {
+      type: 'real_balance_adjust' as const,
+      targetUid: uid,
+      adminUid,
+      oldBalance: old,
+      newBalance,
+      reason: reason.trim(),
+      createdAt: serverTimestamp(),
+    })
+    return old
   })
-  await batch.commit()
   return { oldBalance, newBalance }
 }
 

@@ -61,6 +61,11 @@ export interface PersistedAccount {
   syncVersion?: number
   baseSyncVersion?: number
   syncWriterId?: string
+  /** Mirror-only starting seed; not a server account state yet. */
+  seeded?: boolean
+  /** Last explicit demo-balance editor adjustment (concurrent merge). */
+  demoBalanceAdjustmentId?: string
+  demoBalanceAdjustmentUsd?: number
 }
 
 export interface AccountPersistence {

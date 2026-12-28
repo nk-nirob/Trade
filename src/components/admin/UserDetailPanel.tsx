@@ -40,7 +40,7 @@ export default function UserDetailPanel({
 
   // Real balance (profile field, admin-only, never used for trading):
   // same reason-required flow as the demo balance, separate form state.
-  const [realBalanceInput, setRealBalanceInput] = useState(String(user.realBalanceUsd))
+  const [realBalanceInput, setRealBalanceInput] = useState(String(user.profileRealBalanceUsd ?? user.realBalanceUsd))
   const [realReason, setRealReason] = useState('')
   const [confirmRealBalance, setConfirmRealBalance] = useState(false)
   const [realBalanceBusy, setRealBalanceBusy] = useState(false)
@@ -98,14 +98,14 @@ export default function UserDetailPanel({
     setReason('')
     setConfirmBalance(false)
     setBalanceMsg(null)
-    setRealBalanceInput(String(user.realBalanceUsd))
+    setRealBalanceInput(String(user.profileRealBalanceUsd ?? user.realBalanceUsd))
     setRealReason('')
     setConfirmRealBalance(false)
     setRealBalanceMsg(null)
     setBanReason('')
     setConfirmBan(false)
     setBanMsg(null)
-  }, [user.uid, user.liveBalanceUsd, user.realBalanceUsd])
+  }, [user.uid, user.liveBalanceUsd, user.realBalanceUsd, user.profileRealBalanceUsd])
 
   const submitBalance = async () => {
     if (balanceBusy) return
@@ -256,7 +256,7 @@ export default function UserDetailPanel({
 
       <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
         <div className="rounded-xl bg-ink-950 p-3">
-          <dt className="text-xs text-slate-400">Live balance</dt>
+          <dt className="text-xs text-slate-400">Demo balance</dt>
           <dd className="mt-1 font-mono font-bold text-white">{formatUsd(user.liveBalanceUsd)}</dd>
         </div>
         <div className="rounded-xl bg-ink-950 p-3">
@@ -371,8 +371,7 @@ export default function UserDetailPanel({
           <Wallet className="h-4 w-4 text-accent" /> Adjust real balance
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Sets the user&apos;s real balance (shown in their Account panel). It does not affect
-          trading. The change is recorded in the audit log below.
+          Sets the user&apos;s exact Real balance on every device. The change is recorded in the audit log below. The change is recorded in the audit log below.
         </p>
         <div className="mt-3 space-y-3">
           <div>

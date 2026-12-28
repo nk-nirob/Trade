@@ -351,19 +351,45 @@ service cloud.firestore {
     function validAdminBalanceUpdate() {
       let d = request.resource.data;
       return d.diff(resource.data).changedKeys().hasOnly(['balanceUsd',
-            'demoBalanceUsd', 'updatedAt', 'syncVersion',
+            'demoBalanceUsd', 'realBalanceUsd', 'profileRealBalanceUsd',
+            'updatedAt', 'syncVersion',
             'baseSyncVersion', 'syncWriterId'])
         && d.balanceUsd is number
         && d.balanceUsd >= 0
         && d.balanceUsd <= 1000000
         && (!d.keys().hasAny(['demoBalanceUsd'])
           || d.demoBalanceUsd == d.balanceUsd)
-        && (!d.keys().hasAny(['syncVersion'])
-          || (d.syncVersion is int && d.syncVersion >= 0))
+        && (!d.keys().hasAny(['realBalanceUsd'])
+          || (d.realBalanceUsd is number && d.realBalanceUsd >= 0
+            && d.realBalanceUsd <= 1000000))
+        && d.syncVersion is int
+        && d.syncVersion > resource.data.get('syncVersion', 0)
         && (!d.keys().hasAny(['baseSyncVersion'])
           || (d.baseSyncVersion is int && d.baseSyncVersion >= 0))
         && (!d.keys().hasAny(['syncWriterId'])
           || (d.syncWriterId is string && d.syncWriterId.size() <= 80));
+    }
+
+    // Owner account-state writes are monotonic: a stale device (old
+    // local counter, old cached bundle) can never overwrite a newer
+    // server balance. Legitimate saves/merges always write a
+    // syncVersion greater than the stored one (2026-12-28).
+    function validOwnerAccountStateCreate(uid) {
+      let d = request.resource.data;
+      return d.userId == uid
+        && d.version == 1
+        && d.balanceUsd is number && d.balanceUsd >= 0
+        && d.positions is list && d.history is list
+        && d.syncVersion is int && d.syncVersion >= 1;
+    }
+    function validOwnerAccountStateUpdate(uid) {
+      let d = request.resource.data;
+      return d.userId == uid
+        && d.version == 1
+        && d.balanceUsd is number && d.balanceUsd >= 0
+        && d.positions is list && d.history is list
+        && d.syncVersion is int
+        && d.syncVersion > resource.data.get('syncVersion', 0);
     }
 
     // An admin creating a missing live-balance doc (a user who has
@@ -371,13 +397,18 @@ service cloud.firestore {
     // balance fields, for that user's own document.
     function validAdminBalanceCreate(uid) {
       let d = request.resource.data;
-      return d.keys().hasOnly(['balanceUsd', 'demoBalanceUsd', 'updatedAt',
+      return d.keys().hasOnly(['version', 'userId', 'balanceUsd',
+            'demoBalanceUsd', 'realBalanceUsd', 'profileRealBalanceUsd',
+            'positions', 'history', 'startingBalanceUsd', 'updatedAt',
             'syncVersion', 'baseSyncVersion', 'syncWriterId'])
         && d.balanceUsd is number
         && d.balanceUsd >= 0
         && d.balanceUsd <= 1000000
         && (!d.keys().hasAny(['demoBalanceUsd'])
-          || d.demoBalanceUsd == d.balanceUsd);
+          || d.demoBalanceUsd == d.balanceUsd)
+        && (!d.keys().hasAny(['realBalanceUsd'])
+          || (d.realBalanceUsd is number && d.realBalanceUsd >= 0
+            && d.realBalanceUsd <= 1000000));
     }
 
     // Device session registry (2026-12-26): one doc per signed-in
@@ -1019,8 +1050,10 @@ service cloud.firestore {
       // not exist yet, e.g. a user who has never traded).
       match /demoAccount/{docId} {
         allow read: if isOwner(uid) || isAdmin();
-        allow update: if isOwner(uid) || (isAdmin() && validAdminBalanceUpdate());
-        allow create: if isOwner(uid) || (isAdmin() && validAdminBalanceCreate(uid));
+        allow update: if (isOwner(uid) && validOwnerAccountStateUpdate(uid))
+          || (isAdmin() && validAdminBalanceUpdate());
+        allow create: if (isOwner(uid) && validOwnerAccountStateCreate(uid))
+          || (isAdmin() && validAdminBalanceCreate(uid));
         allow delete: if isAnonymousOwner(uid);
       }
 

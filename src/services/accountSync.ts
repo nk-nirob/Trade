@@ -38,6 +38,21 @@ export function accountSyncVersion(account: PersistedAccount | null | undefined)
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0
 }
 
+/** Last server version incorporated into this state (edit base). */
+export function accountBaseSyncVersion(
+  account: PersistedAccount | null | undefined,
+): number {
+  const v = account?.baseSyncVersion
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0
+}
+
+/** Local edits exist that the server has not confirmed yet. */
+export function hasUnsyncedAccountEdits(
+  account: PersistedAccount | null | undefined,
+): boolean {
+  return !!account && !account.seeded && accountSyncVersion(account) > accountBaseSyncVersion(account)
+}
+
 function roundCents(value: number): number {
   return Math.round(value * 100) / 100
 }
@@ -150,6 +165,19 @@ export function mergeConcurrentAccounts(
     realBalanceUsd += incomingBaseline - (serverBaseline ?? 0)
   }
 
+  // Explicit demo-balance editor adjustment made concurrently on the
+  // incoming device: apply its delta once (same adjustment id on the
+  // server means it is already inside the server balance).
+  const incomingAdjustmentId = incoming.demoBalanceAdjustmentId
+  const incomingAdjustment = incoming.demoBalanceAdjustmentUsd
+  const adjustmentApplied =
+    typeof incomingAdjustmentId === 'string' &&
+    incomingAdjustmentId.length > 0 &&
+    incomingAdjustmentId !== server.demoBalanceAdjustmentId &&
+    typeof incomingAdjustment === 'number' &&
+    Number.isFinite(incomingAdjustment)
+  if (adjustmentApplied) demoBalanceUsd += incomingAdjustment
+
   demoBalanceUsd = Math.max(0, roundCents(demoBalanceUsd))
   realBalanceUsd = Math.max(0, roundCents(realBalanceUsd))
   const syncVersion = Math.max(accountSyncVersion(server), accountSyncVersion(incoming)) + 1
@@ -166,8 +194,16 @@ export function mergeConcurrentAccounts(
         : serverBaseline,
     positions,
     history,
-    activePairSymbols: incoming.activePairSymbols ?? server.activePairSymbols,
-    startingBalanceUsd: incoming.startingBalanceUsd ?? server.startingBalanceUsd,
+    // Server state is authoritative for account-level settings too:
+    // a stale device logging in must not revert tabs/starting balance.
+    activePairSymbols: server.activePairSymbols ?? incoming.activePairSymbols,
+    startingBalanceUsd: server.startingBalanceUsd ?? incoming.startingBalanceUsd,
+    demoBalanceAdjustmentId: adjustmentApplied
+      ? incomingAdjustmentId
+      : server.demoBalanceAdjustmentId,
+    demoBalanceAdjustmentUsd: adjustmentApplied
+      ? incomingAdjustment
+      : server.demoBalanceAdjustmentUsd,
     updatedAt: Math.max(nowMs, server.updatedAt, incoming.updatedAt),
     syncVersion,
     baseSyncVersion: syncVersion,
@@ -177,20 +213,174 @@ export function mergeConcurrentAccounts(
 
 /**
  * True when a remote account state should be adopted over the local
- * engine state: strictly newer version, or the same version written
- * by another device (a merged state this device has not seen).
+ * engine state. The server is authoritative on login: ANY server
+ * version this device has not incorporated yet (remote > edit base)
+ * is adopted — even when this device's stale local counter is
+ * higher, which is exactly how an old phone used to keep its own
+ * balance and later overwrite the account. Unsynced local edits are
+ * merged into that server state by the caller, never the reverse.
+ * A same-version state from another writer is adopted only when
+ * this device has no unsynced edits (legacy merged states).
  */
 export function shouldAdoptRemoteAccount(
   remote: PersistedAccount,
   localSyncVersion: number,
   localWriterId: string,
+  localBaseSyncVersion: number = localSyncVersion,
 ): boolean {
   const remoteVersion = accountSyncVersion(remote)
+  if (remoteVersion > localBaseSyncVersion) return true
   if (remoteVersion > localSyncVersion) return true
   return (
     remoteVersion === localSyncVersion &&
+    localSyncVersion === localBaseSyncVersion &&
     remoteVersion > 0 &&
     typeof remote.syncWriterId === 'string' &&
     remote.syncWriterId !== localWriterId
   )
+}
+
+export function validPersistedAccount(data: unknown, userId: string): PersistedAccount | null {
+  if (!data || typeof data !== 'object') return null
+  const account = data as PersistedAccount
+  if (!Number.isFinite(account.balanceUsd)) return null
+  // Admin balance adjustment can create a partial state doc (balance
+  // fields only) for a user who never traded. Normalize it instead
+  // of rejecting it — rejecting made the next device seed $10,000
+  // and overwrite the admin-set balance.
+  if (account.version !== 1 || account.userId !== userId) {
+    if (account.version !== undefined && account.version !== 1) return null
+    if (account.userId !== undefined && account.userId !== userId) return null
+    return {
+      ...account,
+      version: 1,
+      userId,
+      demoBalanceUsd: Number.isFinite(account.demoBalanceUsd)
+        ? account.demoBalanceUsd
+        : account.balanceUsd,
+      realBalanceUsd: Number.isFinite(account.realBalanceUsd)
+        ? account.realBalanceUsd
+        : 0,
+      positions: Array.isArray(account.positions) ? account.positions : [],
+      history: Array.isArray(account.history) ? account.history : [],
+      updatedAt: Number.isFinite(account.updatedAt) ? account.updatedAt : 0,
+    }
+  }
+  if (!Array.isArray(account.positions) || !Array.isArray(account.history)) return null
+  return account
+}
+
+/**
+ * Reconcile an existing account state to the correct balance
+ * without inventing money (2026-12-28):
+ * - demo balance present in state is authoritative (admin/editor
+ *   sets live there) — never recomputed from history;
+ * - real balance = trading-state real + any profile-ledger change
+ *   not yet adopted (approved deposit/withdraw/affiliate/admin),
+ *   applied exactly once via the profile baseline;
+ * - real balance missing entirely is derived from the profile
+ *   ledger + settled real P&L - open real stakes;
+ * - duplicate history/positions dedupe (closed wins), and an OPEN
+ *   history record whose position was lost is reconstructed so the
+ *   running trade shows and settles on every device.
+ */
+export function reconcileAccountState(
+  account: PersistedAccount,
+  profileRealBalanceUsd?: number,
+  options: { seeded?: boolean } = {},
+): { account: PersistedAccount; changed: boolean } {
+  const historyById = new Map<string, TradeRecord>()
+  for (const record of account.history) {
+    const existing = historyById.get(record.id)
+    if (!existing || (existing.status !== 'CLOSED' && record.status === 'CLOSED')) {
+      historyById.set(record.id, record)
+    }
+  }
+  const history = [...historyById.values()].sort((a, b) => b.createdAt - a.createdAt)
+  const closedIds = new Set(history.filter((h) => h.status === 'CLOSED').map((h) => h.id))
+  const positionsById = new Map<string, Position>()
+  for (const position of account.positions) {
+    if (!closedIds.has(position.id) && !positionsById.has(position.id)) {
+      positionsById.set(position.id, position)
+    }
+  }
+  for (const record of history) {
+    if (record.status !== 'OPEN' || positionsById.has(record.id)) continue
+    if (!record.symbol || !record.direction || !(record.amountUsd > 0)) continue
+    positionsById.set(record.id, {
+      id: record.id,
+      userId: account.userId,
+      symbol: record.symbol,
+      direction: record.direction,
+      entryPriceUsd: record.priceUsd,
+      amountUsd: record.amountUsd,
+      status: 'OPEN',
+      createdAt: record.createdAt,
+      durationSeconds: record.durationSeconds,
+      expiresAt: record.expiresAt,
+      payoutPercent: record.payoutPercent,
+      entryAt: record.entryAt,
+      pendingEntry: record.pendingEntry,
+      accountMode: record.accountMode ?? 'demo',
+      localTimeTrade: record.localTimeTrade,
+    })
+  }
+  const positions = [...positionsById.values()].sort((a, b) => a.createdAt - b.createdAt)
+
+  const demoBalanceUsd = Math.max(0, roundCents(demoOf(account)))
+  const profileReal =
+    typeof profileRealBalanceUsd === 'number' && Number.isFinite(profileRealBalanceUsd)
+      ? Math.max(0, roundCents(profileRealBalanceUsd))
+      : undefined
+  let realBalanceUsd: number
+  let profileBaseline = account.profileRealBalanceUsd
+  if (options.seeded && history.length === 0 && positions.length === 0) {
+    realBalanceUsd = profileReal ?? realOf(account)
+    if (profileReal !== undefined) profileBaseline = profileReal
+  } else if (
+    typeof account.realBalanceUsd === 'number' &&
+    Number.isFinite(account.realBalanceUsd)
+  ) {
+    realBalanceUsd = account.realBalanceUsd
+    if (profileReal !== undefined) {
+      if (
+        typeof profileBaseline === 'number' &&
+        Number.isFinite(profileBaseline)
+      ) {
+        // Unadopted ledger change (deposit/withdraw/admin) once.
+        realBalanceUsd += profileReal - profileBaseline
+      }
+      profileBaseline = profileReal
+    }
+  } else {
+    const settledRealPnl = history
+      .filter((h) => h.status === 'CLOSED' && h.accountMode === 'real')
+      .reduce((sum, h) => sum + (Number.isFinite(h.pnlUsd) ? (h.pnlUsd as number) : 0), 0)
+    const openRealStakes = positions
+      .filter((p) => p.accountMode === 'real')
+      .reduce((sum, p) => sum + p.amountUsd, 0)
+    realBalanceUsd = (profileReal ?? 0) + settledRealPnl - openRealStakes
+    if (profileReal !== undefined) profileBaseline = profileReal
+  }
+  realBalanceUsd = Math.max(0, roundCents(realBalanceUsd))
+
+  const next: PersistedAccount = {
+    ...account,
+    balanceUsd: demoBalanceUsd,
+    demoBalanceUsd,
+    realBalanceUsd,
+    profileRealBalanceUsd: profileBaseline,
+    positions,
+    history,
+  }
+  const changed =
+    next.balanceUsd !== account.balanceUsd ||
+    next.demoBalanceUsd !== account.demoBalanceUsd ||
+    next.realBalanceUsd !== account.realBalanceUsd ||
+    next.profileRealBalanceUsd !== account.profileRealBalanceUsd ||
+    positions.length !== account.positions.length ||
+    history.length !== account.history.length ||
+    positions.some((p, i) => p.id !== account.positions[i]?.id) ||
+    history.some((h, i) => h.id !== account.history[i]?.id || h.status !== account.history[i]?.status)
+  return { account: next, changed }
 }

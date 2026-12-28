@@ -62,9 +62,11 @@ import { findLatestMarket, type AutoSettlementDirective } from './marketControl'
 import { formatUsd } from '../lib/format'
 import { serverNowMs } from './serverClock'
 import {
+  accountBaseSyncVersion,
   accountSyncVersion,
   getOrCreateDeviceId,
   mergeConcurrentAccounts,
+  reconcileAccountState,
   shouldAdoptRemoteAccount,
 } from './accountSync'
 
@@ -181,6 +183,8 @@ export class TradeEngine {
   private banned = false
   /** Persisted account existed at load (real P&L already inside). */
   private hasPersistedAccount = false
+  private demoBalanceAdjustmentId: string | undefined
+  private demoBalanceAdjustmentUsd: number | undefined
   /** Serializes placement so a double-tap cannot overdraw. */
   private placeQueue: Promise<unknown> = Promise.resolve()
   /** Serializes settlement so concurrent loops credit once. */
@@ -210,7 +214,13 @@ export class TradeEngine {
   load(): void {
     const saved = this.persistence.loadAccount(this.userId)
     if (!saved) return
-    this.hasPersistedAccount = true
+    // A mirror-only $10,000 seed is NOT a persisted account: treating
+    // it as one made first profile adoption skip a real deposit, and
+    // its stale balance could be saved over the server account.
+    this.hasPersistedAccount = !(
+      saved.seeded === true ||
+      (saved.updatedAt === 0 && accountSyncVersion(saved) === 0)
+    )
     // Older accounts only stored one balance (`balanceUsd` = demo).
     this.demoBalanceUsd = Number.isFinite(saved.demoBalanceUsd)
       ? (saved.demoBalanceUsd as number)
@@ -230,8 +240,13 @@ export class TradeEngine {
       )
     }
     this.activePairSymbols = saved.activePairSymbols ?? null
+    this.demoBalanceAdjustmentId = saved.demoBalanceAdjustmentId
+    this.demoBalanceAdjustmentUsd = saved.demoBalanceAdjustmentUsd
     this.syncVersion = accountSyncVersion(saved)
-    this.baseSyncVersion = this.syncVersion
+    // Edit base = last SERVER version incorporated, stored in the
+    // mirror. Claiming base = local version on load hid unsynced
+    // edits and let a stale device overwrite the server account.
+    this.baseSyncVersion = accountBaseSyncVersion(saved)
     this.trading.restore({ positions: saved.positions, history: saved.history })
     /**
      * One-time $10,000 seeding for pre-existing $0 demo accounts
@@ -270,6 +285,8 @@ export class TradeEngine {
       history,
       activePairSymbols: this.activePairSymbols ?? undefined,
       startingBalanceUsd: this.startingBalanceUsd,
+      demoBalanceAdjustmentId: this.demoBalanceAdjustmentId,
+      demoBalanceAdjustmentUsd: this.demoBalanceAdjustmentUsd,
       updatedAt: serverNowMs(),
       syncVersion,
       baseSyncVersion: this.baseSyncVersion,
@@ -285,6 +302,11 @@ export class TradeEngine {
   /** Current cross-device sync version (tests/diagnostics). */
   getSyncVersion(): number {
     return this.syncVersion
+  }
+
+  /** Last server version incorporated (tests/diagnostics). */
+  getBaseSyncVersion(): number {
+    return this.baseSyncVersion
   }
 
   /** Mark the account banned/unbanned (profile live subscription). */
@@ -306,7 +328,7 @@ export class TradeEngine {
    */
   applyRemoteAccount(remote: PersistedAccount): boolean {
     if (remote.userId !== this.userId) return false
-    if (!shouldAdoptRemoteAccount(remote, this.syncVersion, this.syncWriterId)) {
+    if (!shouldAdoptRemoteAccount(remote, this.syncVersion, this.syncWriterId, this.baseSyncVersion)) {
       // Still advance the edit base when the server confirms our
       // own latest version, so the next save is not a false conflict.
       if (accountSyncVersion(remote) >= this.syncVersion) {
@@ -315,9 +337,13 @@ export class TradeEngine {
       return false
     }
     const hasUnsyncedEdits = this.syncVersion > this.baseSyncVersion
+    const reconciledRemote = reconcileAccountState(remote)
     const next = hasUnsyncedEdits
-      ? mergeConcurrentAccounts(remote, this.buildAccount(this.syncVersion), serverNowMs())
-      : remote
+      ? reconcileAccountState(
+          mergeConcurrentAccounts(remote, this.buildAccount(this.syncVersion), serverNowMs()),
+        ).account
+      : reconciledRemote.account
+    const structuralRepair = !hasUnsyncedEdits && reconciledRemote.changed
     this.demoBalanceUsd = Number.isFinite(next.demoBalanceUsd)
       ? (next.demoBalanceUsd as number)
       : next.balanceUsd
@@ -342,16 +368,22 @@ export class TradeEngine {
       this.startingBalanceUsd = next.startingBalanceUsd
     }
     this.activePairSymbols = next.activePairSymbols ?? this.activePairSymbols
+    this.demoBalanceAdjustmentId = next.demoBalanceAdjustmentId
+    this.demoBalanceAdjustmentUsd = next.demoBalanceAdjustmentUsd
+    this.hasPersistedAccount = true
     this.trading.restore({ positions: next.positions, history: next.history })
+    const remoteVersion = accountSyncVersion(remote)
     this.syncVersion = accountSyncVersion(next)
-    this.baseSyncVersion = this.syncVersion
-    if (hasUnsyncedEdits) {
+    // Base stays at the server version we incorporated; the merged
+    // state is a local edit until its save lands on the server.
+    this.baseSyncVersion =
+      hasUnsyncedEdits || structuralRepair ? remoteVersion : this.syncVersion
+    if (hasUnsyncedEdits || structuralRepair) {
       // Persist the merged state so the other devices adopt it too.
-      this.syncVersion += 1
       this.persistence.saveAccount({
         ...next,
         syncVersion: this.syncVersion,
-        baseSyncVersion: this.baseSyncVersion,
+        baseSyncVersion: remoteVersion,
         syncWriterId: this.syncWriterId,
         updatedAt: serverNowMs(),
       })
@@ -430,6 +462,31 @@ export class TradeEngine {
     return true
   }
 
+  /**
+   * Login migration/reconciliation: adopt any unadopted profile
+   * ledger change exactly once, repair duplicate/lost running
+   * trades, and persist the corrected state so every device and
+   * the Admin Panel show the same correct balance.
+   */
+  reconcileWithProfile(profileRealBalanceUsd: number): boolean {
+    if (!Number.isFinite(profileRealBalanceUsd)) return false
+    const current = this.buildAccount(this.syncVersion)
+    const { account: next, changed } = reconcileAccountState(
+      current,
+      profileRealBalanceUsd,
+      { seeded: !this.hasPersistedAccount },
+    )
+    if (!changed) return false
+    this.demoBalanceUsd = next.demoBalanceUsd ?? next.balanceUsd
+    this.realBalanceUsd = next.realBalanceUsd ?? 0
+    this.lastAdoptedProfileRealBalanceUsd = next.profileRealBalanceUsd
+    this.hasPersistedAccount = true
+    this.trading.restore({ positions: next.positions, history: next.history })
+    this.persist()
+    this.emit()
+    return true
+  }
+
   /** Persisted active market tabs, or null when the user never customised them. */
   getActivePairSymbols(): string[] | null {
     return this.activePairSymbols
@@ -437,6 +494,16 @@ export class TradeEngine {
 
   /** Save the user's active market tabs (add/remove market on the Trade page). */
   setActivePairSymbols(symbols: string[]): void {
+    // No-op when unchanged: this runs on mount, and persisting a
+    // stale mirror before the server state lands was one path that
+    // overwrote the account balance from another device.
+    if (
+      this.activePairSymbols !== null &&
+      this.activePairSymbols.length === symbols.length &&
+      this.activePairSymbols.every((symbol, i) => symbol === symbols[i])
+    ) {
+      return
+    }
     this.activePairSymbols = symbols
     this.persist()
     this.emit()
@@ -631,7 +698,10 @@ export class TradeEngine {
         `Demo balance must be between $${DEMO_BALANCE_MIN_USD.toLocaleString('en-US')} and $${DEMO_BALANCE_MAX_USD.toLocaleString('en-US')}.`,
       )
     }
-    this.demoBalanceUsd = Math.round(amountUsd * 100) / 100
+    const nextBalance = Math.round(amountUsd * 100) / 100
+    this.demoBalanceAdjustmentUsd = roundCents(nextBalance - this.demoBalanceUsd)
+    this.demoBalanceAdjustmentId = `${this.syncWriterId}:${serverNowMs()}:${Math.random().toString(36).slice(2, 8)}`
+    this.demoBalanceUsd = nextBalance
     this.persist()
     this.emit()
   }

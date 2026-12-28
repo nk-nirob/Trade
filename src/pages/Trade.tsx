@@ -833,6 +833,16 @@ export default function Trade({
     setEngine(new TradeEngine(user.uid, persistence))
   }, [user, persistence])
   const [snapshot, setSnapshot] = useState<TradeSnapshot | null>(null)
+  /**
+   * Uid whose SERVER account state has landed (hydrate/subscribe).
+   * Until then a registered user must not trade, adopt profile
+   * balance, or persist tabs from a stale local mirror — that is
+   * how another device's balance used to replace the account
+   * balance on login (2026-12-28). Local guests are ready at once.
+   */
+  const [accountSyncReadyUid, setAccountSyncReadyUid] = useState<string | null>(null)
+  const accountSyncReady =
+    isLocalGuest || (user !== null && accountSyncReadyUid === user.uid)
   const [activeDeviceCount, setActiveDeviceCount] = useState(0)
   /** Active market tabs — add with +, remove with the X on any tab, any time. */
   const [activePairs, setActivePairs] = useState<OtcPair[]>(() => {
@@ -1559,9 +1569,9 @@ export default function Trade({
   useEffect(() => {
     // Never overwrite saved tabs before market settings load — a saved
     // custom tab is unknown at first render and would be lost.
-    if (!marketsLoaded) return
+    if (!marketsLoaded || !accountSyncReady) return
     engine.setActivePairSymbols(activePairs.map((p) => p.symbol))
-  }, [activePairs, engine, marketsLoaded])
+  }, [activePairs, engine, marketsLoaded, accountSyncReady])
 
   /** Add a market tab (from the + button / Market picker) and select it. */
   const addPair = (p: OtcPair) => {
@@ -1651,30 +1661,42 @@ export default function Trade({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine])
 
-  // Pull the Firestore account state once after sign-in: when the
-  // server copy is newer than this browser's mirror (e.g. trades
-  // placed on another device), adopt it and reload the engine.
+  // Pull the Firestore account state once after sign-in: the server
+  // copy is authoritative on EVERY device — exact balance, open
+  // (running) trades and history adopt at login, whatever this
+  // device's stale mirror says. Live subscription then keeps every
+  // device on the same balance without a refresh.
   useEffect(() => {
-    if (!user) return
+    if (!user || isLocalGuest) return
     let cancelled = false
+    const readyTimer = window.setTimeout(() => {
+      // Offline/slow Firestore: unblock after 3s on the mirror; the
+      // subscription still adopts the server state when it lands
+      // and merges any unsynced edits into it.
+      if (!cancelled) setAccountSyncReadyUid(user.uid)
+    }, 3000)
     void persistence.hydrate(user.uid).then((replaced) => {
-      if (cancelled || !replaced) return
-      engine.load()
-      void refresh()
+      if (cancelled) return
+      if (replaced) {
+        engine.load()
+        void refresh()
+      }
+      window.clearTimeout(readyTimer)
+      setAccountSyncReadyUid(user.uid)
     })
-    // Live cross-device sync: balance/trades from any other device
-    // (or an admin adjustment) arrive here and are adopted at once,
-    // so PC, phone and tablet always show the same balance.
     const unsubscribe = persistence.subscribeAccount(user.uid, (remote) => {
       if (cancelled) return
       if (engine.applyRemoteAccount(remote)) void refresh()
+      window.clearTimeout(readyTimer)
+      setAccountSyncReadyUid(user.uid)
     })
     return () => {
       cancelled = true
+      window.clearTimeout(readyTimer)
       unsubscribe()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, persistence, user])
+  }, [engine, persistence, user, isLocalGuest])
 
   // Banned accounts cannot trade; profile subscription keeps this live.
   useEffect(() => {
@@ -1701,9 +1723,9 @@ export default function Trade({
   // is still loading (null) so a placeholder $0 never clobbers a
   // real balance.
   useEffect(() => {
-    if (!profile) return
-    engine.syncRealBalanceFromProfile(profile.realBalanceUsd ?? 0)
-  }, [engine, profile])
+    if (!profile || !accountSyncReady) return
+    engine.reconcileWithProfile(profile.realBalanceUsd ?? 0)
+  }, [engine, profile, accountSyncReady])
 
   // Live-account leaderboard: keep this user's own `leaderboard/{uid}`
   // doc in sync with their settled LIVE trades (the owner's rule: top 20
@@ -3936,6 +3958,10 @@ export default function Trade({
     // in (the engine throws the same message as a backstop).
     if (profile?.banned === true) {
       setError('Your account is banned. Trading is disabled. Contact support.')
+      return
+    }
+    if (!accountSyncReady) {
+      setError('Syncing your account — try again in a second.')
       return
     }
     if (accountMode === 'real' && realBalance < minTradeUsd) {
