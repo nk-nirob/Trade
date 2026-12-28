@@ -35,6 +35,7 @@ import {
   MAX_EVENT_MAGNITUDE_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
   MAX_DRIFT_TOTAL_PCT,
+  MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC,
   MAX_ADMIN_CANDLE_MOVE_PCT,
   capAdminMagnitudes,
   CANDLE_HEIGHT_LIMIT_PCT,
@@ -2619,7 +2620,76 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('separate wick/body: natural body below height, wick <= half height',
     Math.abs(Math.log(naturalSep.close / naturalSep.open)) * 100 < 0.099 && natWick <= 0.051,
     `wick=${natWick} ${JSON.stringify(naturalSep)}`)
+  // Controlled press speed + own-candle segment (owner 2026-12-28
+  // 14:53-14:55): previous candle huge, next started huge, panel
+  // said Moving with no move, opposite moved very fast. Presses
+  // after the cutoff move immediately at a capped smooth speed,
+  // only in the pressed direction, end at their own close, and
+  // the next candle starts natural from that close.
+  const R = 1_798_448_460_000 // minute-aligned, after controlled-speed cutoff
+  const bodyAt = (events: MarketEvent[], bucketMs: number, nowMs: number) => {
+    const chart = buildAdjustedChartCandles(
+      'USD/BDT (OTC)', 122.5, events, 60, bucketMs / 1000, nowMs, 10,
+    )
+    const live = chart[chart.length - 1]
+    return Math.log(live.close / live.open) * 100
+  }
+  // Immediate visible movement: press at candle start and in the
+  // final second both move within 1 second, pressed direction.
+  for (const off of [0, 59]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const press = [ev({
+        id: buildDriftEventId('start', R + off * 1000, 400 + off),
+        direction: dir, magnitudePct: DRIFT_RATE_PCT_PER_10S,
+        executeAtMs: R + off * 1000, createdAtMs: R + off * 1000,
+        marketId: 'nkb',
+      })]
+      const before = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, R + off * 1000)
+      const after = adjustedPriceAtMs(
+        'USD/BDT (OTC)', 122.5, press,
+        Math.min(R + off * 1000 + 1000, R + 59_999),
+      )
+      check(
+        `controlled press ${dir} at :${String(off).padStart(2, '0')} moves immediately, exact direction`,
+        dir === 'UP' ? after > before : after < before,
+        `${before} -> ${after}`,
+      )
+    }
+  }
+  // Late opposite press: speed capped, no compressed reversal.
+  const controlledLateReverse = [
+    ev({ id: buildDriftEventId('start', R + 5_000, 410), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: R + 5_000,
+      createdAtMs: R + 5_000, marketId: 'nkb' }),
+    ev({ id: buildDriftEventId('start', R + 55_000, 411), direction: 'DOWN',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: R + 55_000,
+      createdAtMs: R + 55_000, marketId: 'nkb' }),
+  ]
+  const revMove2s = Math.abs(Math.log(
+    adjustedPriceAtMs('USD/BDT (OTC)', 122.5, controlledLateReverse, R + 57_000) /
+      adjustedPriceAtMs('USD/BDT (OTC)', 122.5, controlledLateReverse, R + 55_000),
+  )) * 100
+  check('late opposite press moves at controlled speed (not very fast)',
+    revMove2s <= MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC * 2 + 0.001 && revMove2s > 0.005,
+    `2s move=${revMove2s}%`)
+  // Press leaks nowhere: next candle opens at the press close and
+  // its body 6s in is natural-small, never huge at the start.
+  for (const off of [10, 50, 58]) {
+    const press = [ev({
+      id: buildDriftEventId('start', R + off * 1000, 420 + off),
+      direction: 'UP', magnitudePct: DRIFT_RATE_PCT_PER_10S,
+      executeAtMs: R + off * 1000, createdAtMs: R + off * 1000,
+      marketId: 'nkb',
+    })]
+    const nextBody = Math.abs(bodyAt(press, R + 60_000, R + 66_000))
+    check(`press at :${off} ends at own close, next candle natural at +6s`,
+      nextBody < 0.05, `nextBody=${nextBody}`)
+  }
   const controlsSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('panel: Moving status only from shared event, Sending until landed',
+    controlsSrc2.includes('Truthful status') &&
+    controlsSrc2.includes('Sending press') &&
+    controlsSrc2.includes('const drift = snapshotDrift'))
   check('panel: press never height-limit blocked (GAP keeps block)',
     controlsSrc2.includes('A press is NEVER height-limit blocked') &&
     controlsSrc2.includes('heightLimitBlock(gapDirection'))

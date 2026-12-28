@@ -525,31 +525,19 @@ export default function CandleControls() {
   const optimisticCloseMs = optimisticDrift
     ? Math.floor(optimisticDrift.tapMs / 60_000) * 60_000 + 60_000
     : 0
-  const drift =
-    optimisticDrift !== null && nowMs < optimisticCloseMs
-      ? optimisticDrift.direction === null
-        ? null
-        : {
-            direction: optimisticDrift.direction,
-            ratePct: DRIFT_RATE_PCT_PER_10S,
-            startMs: optimisticDrift.tapMs,
-            driftedPct: Math.min(
-              (DRIFT_RATE_PCT_PER_10S * Math.max(0, nowMs - optimisticDrift.tapMs)) / 10_000,
-              CANDLE_HEIGHT_LIMIT_PCT,
-            ),
-            capped:
-              nowMs >=
-              Math.min(
-                optimisticDrift.tapMs <= optimisticCloseMs - 2_000
-                  ? optimisticCloseMs - 2_000
-                  : optimisticCloseMs - 250,
-                optimisticDrift.tapMs +
-                  Math.ceil(
-                    (CANDLE_HEIGHT_LIMIT_PCT / DRIFT_RATE_PCT_PER_10S) * 10_000,
-                  ),
-              ),
-          }
-      : snapshotDrift
+  // Truthful status (owner, 2026-12-28): "Moving" comes ONLY from
+  // the shared event snapshot — the same event every user chart
+  // moves from. A tap whose shared write has not landed yet is
+  // "Sending press", never Moving, so the panel cannot claim a
+  // move that is not actually happening.
+  const drift = snapshotDrift
+  const pressPending =
+    optimisticDrift !== null &&
+    nowMs < optimisticCloseMs &&
+    (optimisticDrift.direction === null
+      ? snapshotDrift !== null
+      : snapshotDrift?.direction !== optimisticDrift.direction ||
+        snapshotDrift.startMs < optimisticDrift.tapMs - 1_000)
   // Shared snapshot caught up with the tap: drop the optimistic
   // override so the panel follows the shared event set exactly.
   useEffect(() => {
@@ -750,14 +738,13 @@ export default function CandleControls() {
       direction: action === 'stop' ? null : driftDirection,
       tapMs,
     })
-    // One press confirms: instant feedback, write in background.
+    // Truthful status: until the shared write lands this is only
+    // "Sending press" — Moving is claimed from the shared event.
     setSuccess(
       action === 'stop'
-        ? `${market.symbol} drift stopped — the price now moves naturally again.`
-        : `${market.symbol} is now moving ${driftDirection} to the full ` +
-            'height candle. It keeps moving even if this panel goes to ' +
-            'the background. Press STOP to stop, or ' +
-            'the opposite to reverse.',
+        ? `Sending STOP for ${market.symbol}…`
+        : `Sending press ${driftDirection} for ${market.symbol}… ` +
+            'movement starts the instant it lands, even in the final second.',
     )
     try {
       await driftEvent({
@@ -772,10 +759,9 @@ export default function CandleControls() {
       setSuccess(
         action === 'stop'
           ? `${market.symbol} drift stopped — the price now moves naturally again.`
-          : `${market.symbol} is now drifting slowly ${driftDirection} ` +
-              `(${DRIFT_RATE_PCT_PER_10S}% per 10 seconds). It keeps drifting until you ` +
-              `press STOP to stop, or the opposite ` +
-              'direction to reverse. Total drift is capped at 0.10% so the candle never becomes giant.',
+          : `${market.symbol} press landed — moving ${driftDirection} now, ` +
+              'smooth and controlled, until STOP, the opposite press, or this ' +
+              'candle closes. The next candle runs naturally.',
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
@@ -861,7 +847,12 @@ export default function CandleControls() {
       {/* Manual / Auto mode (the owner, corrected 2026-12-21): Auto by
           default, manual only for the candle he controls. */}
       <p className="mt-4 rounded-xl border border-ink-600 bg-ink-950 px-4 py-3 text-sm font-semibold text-slate-200" aria-live="polite">
-        {drift !== null ? (
+        {pressPending ? (
+          <span className="inline-flex items-center gap-2">
+            <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400" />
+            Sending press… movement starts the instant the shared press lands.
+          </span>
+        ) : drift !== null ? (
           <span className="inline-flex items-center gap-2">
             <span className={`inline-block h-2.5 w-2.5 animate-ping rounded-full ${drift.direction === 'UP' ? 'bg-up' : 'bg-down'}`} />
             Moving {drift.direction} by your press — a little faster than normal, no jump.
