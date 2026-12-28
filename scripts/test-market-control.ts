@@ -1751,7 +1751,7 @@ console.log('smooth chart display')
   check('candle control fast: memoized chips + history',
     controlsSrc3.includes('const ChipButton = memo') &&
     controlsSrc3.includes('const EventHistory = memo') &&
-    controlsSrc3.includes('handleSelectTimeframe'))
+    controlsSrc3.includes('handleSelectMarket'))
   check('copy: press moves a little faster than normal, no jump',
     controlsSrc3.includes('a little faster than normal') &&
     controlsSrc3.includes('no instant'))
@@ -2641,6 +2641,21 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   const eventsSrc2 = readFileSync('src/services/marketEvents.ts', 'utf8')
   check('GAP write is deterministic-id setDoc, never addDoc',
     !eventsSrc2.includes('addDoc') && eventsSrc2.includes('gap-${now}-${gapTapSequence}'))
+  // Candle Control one-press guard (2026-12-28): pointerdown fires
+  // the command, the trailing click must not fire it again (a slow
+  // tap's click lands past the 200ms dedupe and toggled the press
+  // off / restarted after STOP). Click = keyboard only (detail 0).
+  const controlsSrcPress = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('press buttons fire once per press (click is keyboard-only)',
+    !controlsSrcPress.includes("onClick={() => void handleDriftTap") &&
+    !controlsSrcPress.includes("onClick={() => void handleGap") &&
+    controlsSrcPress.includes('e.detail === 0'))
+  check('candle control defaults to first enabled market, not hardcoded nkb',
+    !controlsSrcPress.includes("useState<string>('nkb')") &&
+    controlsSrcPress.includes('cryptonixx:admin-candle-market'))
+  check('candle control fixed to local-time 1m candle',
+    controlsSrcPress.includes('const candleTimeframe = LOCAL_TIME_CANDLE_SECONDS') &&
+    !controlsSrcPress.includes('CHART_TIMEFRAMES.map'))
   const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
   check('chart does not rebuild on admin event snapshots',
     !tradeSrc.includes('marketEventsForChart') &&

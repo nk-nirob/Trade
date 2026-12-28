@@ -351,7 +351,17 @@ const ChipButton = memo(function ChipButton(props: {
 export default function CandleControls() {
   const { user } = useAuth()
   const [markets, setMarkets] = useState<OtcPair[]>([])
-  const [marketId, setMarketId] = useState<string>('nkb')
+  // Default to the market the admin last controlled on this device,
+  // else the first enabled market (USD/BDT). Hardcoding 'nkb' meant
+  // a fresh panel silently controlled NKB while the admin watched
+  // another market's candle and saw no movement (2026-12-28).
+  const [marketId, setMarketId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('cryptonixx:admin-candle-market') ?? ''
+    } catch {
+      return ''
+    }
+  })
   // Manual GAP size (%), picked from the gap chips.
   // Default GAP is the smallest chip: one press must never jump the
   // candle several normal bodies unless the admin explicitly picks
@@ -363,9 +373,12 @@ export default function CandleControls() {
   const [error, setError] = useState<string | null>(null)
   const [busyEventId, setBusyEventId] = useState<string | null>(null)
   const [, setSettings] = useState<MarketSettings | null>(null)
-  // Default target is the local-time candle (1m) for the confirm
-  // prompt, no selection needed first.
-  const [candleTimeframe, setCandleTimeframe] = useState(LOCAL_TIME_CANDLE_SECONDS)
+  // Press control always targets the local-time 1m candle (the only
+  // trade expiry since duration options were removed). The old
+  // timeframe chips only changed the displayed bucket/totals while
+  // the press segment always belonged to the running minute, so a
+  // non-1m selection made control look broken (2026-12-28).
+  const candleTimeframe = LOCAL_TIME_CANDLE_SECONDS
   // Only the latest tap may set the status message, so rapid
   // UP -> DOWN -> UP taps never show a stale direction.
   const candleTapRef = useRef(0)
@@ -418,7 +431,11 @@ export default function CandleControls() {
   }, [])
 
   const market = useMemo(
-    () => markets.find((m) => marketIdOf(m) === marketId) ?? markets[0] ?? null,
+    () =>
+      markets.find((m) => marketIdOf(m) === marketId) ??
+      markets.find((m) => m.enabled !== false) ??
+      markets[0] ??
+      null,
     [markets, marketId],
   )
   const activeMarketId = market ? marketIdOf(market) : marketId
@@ -768,12 +785,9 @@ export default function CandleControls() {
 
   const handleSelectMarket = useCallback((value: string | number) => {
     setMarketId(String(value))
-    setNowMs(serverNowMs())
-  }, [])
-  const handleSelectTimeframe = useCallback((value: string | number) => {
-    setCandleTimeframe(Number(value))
-    // Refresh the clock in the same tap, so the closing time shown
-    // is for this exact instant, never up to one tick stale.
+    try {
+      window.localStorage.setItem('cryptonixx:admin-candle-market', String(value))
+    } catch { /* storage unavailable */ }
     setNowMs(serverNowMs())
   }, [])
   const handleSelectGap = useCallback(
@@ -937,23 +951,8 @@ export default function CandleControls() {
           press again.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
-          Candle time
+          Candle time — 1m · Local time
         </p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {CHART_TIMEFRAMES.map((tf) => (
-            <ChipButton
-              key={tf.label}
-              selected={candleTimeframe === tf.seconds}
-              label={
-                tf.seconds === LOCAL_TIME_CANDLE_SECONDS
-                  ? `${tf.label} · Local time`
-                  : tf.label
-              }
-              value={tf.seconds}
-              onSelect={handleSelectTimeframe}
-            />
-          ))}
-        </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/50 bg-accent/10 px-4 py-3">
           <div className="flex items-center gap-3">
             <Clock className="h-6 w-6 shrink-0 text-accent" aria-hidden="true" />
@@ -996,11 +995,18 @@ export default function CandleControls() {
             {currentPrice.toFixed(market.decimals)}
           </p>
         )}
+        {/* One press = one command: pointerdown fires the command;
+            the following click must NOT fire it again. A slow tap's
+            click can land >200ms after pointerdown, past the dedupe
+            window — the second fire toggled the press back off (and
+            STOP restarted movement), so control looked broken
+            (owner, 2026-12-28). Click only handles keyboard
+            activation (detail === 0). */}
         <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
           <button
             type="button"
             onPointerDown={() => void handleDriftTap('UP')}
-            onClick={() => void handleDriftTap('UP')}
+            onClick={(e) => { if (e.detail === 0) void handleDriftTap('UP') }}
             disabled={!market}
             aria-pressed={drift?.direction === 'UP'}
             className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
@@ -1022,7 +1028,7 @@ export default function CandleControls() {
           <button
             type="button"
             onPointerDown={() => void handleDriftTap('DOWN')}
-            onClick={() => void handleDriftTap('DOWN')}
+            onClick={(e) => { if (e.detail === 0) void handleDriftTap('DOWN') }}
             disabled={!market}
             aria-pressed={drift?.direction === 'DOWN'}
             className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
@@ -1046,7 +1052,7 @@ export default function CandleControls() {
           <button
             type="button"
             onPointerDown={() => void handleDriftTap(drift.direction, true)}
-            onClick={() => void handleDriftTap(drift.direction, true)}
+            onClick={(e) => { if (e.detail === 0) void handleDriftTap(drift.direction, true) }}
             disabled={!market}
             className="mt-2 inline-flex items-center justify-center gap-2 rounded-xl border border-slate-400 bg-slate-200 px-4 py-2.5 text-sm font-extrabold text-ink-950 transition hover:opacity-90 active:scale-95 disabled:opacity-60"
           >
@@ -1064,6 +1070,25 @@ export default function CandleControls() {
         </p>
 
       </div>
+
+      {heightLimitMessage && (
+        <p
+          aria-live="polite"
+          className="mt-4 rounded-xl border-2 border-down/60 bg-down/10 px-4 py-3 text-sm font-extrabold text-white"
+        >
+          {heightLimitMessage}
+        </p>
+      )}
+      {success && (
+        <p className="mt-4 rounded-xl border border-up/40 bg-up/10 px-4 py-3 text-sm font-semibold text-up">
+          {success}
+        </p>
+      )}
+      {error && (
+        <p className="mt-4 rounded-xl border border-down/40 bg-down/10 px-4 py-3 text-sm font-semibold text-down">
+          {error}
+        </p>
+      )}
 
       {/* Gap up / Gap down (the owner, 2026-12-20): its own clean block.
           Pick any gap % from the chips and tap GAP UP / GAP DOWN to
@@ -1097,7 +1122,8 @@ export default function CandleControls() {
         <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
           <button
             type="button"
-            onClick={() => void handleGap('UP')}
+            onPointerDown={() => void handleGap('UP')}
+            onClick={(e) => { if (e.detail === 0) void handleGap('UP') }}
             disabled={!market}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-up/50 bg-up/15 px-4 py-3 text-sm font-bold text-up transition hover:opacity-90 active:scale-95 disabled:opacity-60"
           >
@@ -1105,7 +1131,8 @@ export default function CandleControls() {
           </button>
           <button
             type="button"
-            onClick={() => void handleGap('DOWN')}
+            onPointerDown={() => void handleGap('DOWN')}
+            onClick={(e) => { if (e.detail === 0) void handleGap('DOWN') }}
             disabled={!market}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-down/50 bg-down/15 px-4 py-3 text-sm font-bold text-down transition hover:opacity-90 active:scale-95 disabled:opacity-60"
           >
@@ -1125,24 +1152,6 @@ export default function CandleControls() {
           will not grow bigger. It stays here until you press the opposite
           direction, closes at this size, and the next candle runs naturally
           unless you press again.
-        </p>
-      )}
-      {heightLimitMessage && (
-        <p
-          aria-live="polite"
-          className="mt-4 rounded-xl border-2 border-down/60 bg-down/10 px-4 py-3 text-sm font-extrabold text-white"
-        >
-          {heightLimitMessage}
-        </p>
-      )}
-      {success && (
-        <p className="mt-4 rounded-xl border border-up/40 bg-up/10 px-4 py-3 text-sm font-semibold text-up">
-          {success}
-        </p>
-      )}
-      {error && (
-        <p className="mt-4 rounded-xl border border-down/40 bg-down/10 px-4 py-3 text-sm font-semibold text-down">
-          {error}
         </p>
       )}
 
