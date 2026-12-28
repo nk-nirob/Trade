@@ -15,10 +15,12 @@
  *   next login and settles deterministically there.
  * A stale OPEN publish can never downgrade a CLOSED doc.
  *
- * Failures are never silent: publish/subscribe errors are logged
- * with their Firestore code and reported to the caller so the UI
- * can show a retrying notice, and a periodic one-shot fetch backs
- * up the live listener so a dead listener cannot hide a trade.
+ * Failures retry quietly in the background (logged with their
+ * Firestore code, never a scary UI notice): the whole-account
+ * state save is the original all-device path and keeps carrying
+ * the trade/balance even if this per-trade doc is denied, and a
+ * periodic one-shot fetch backs up the live listener so a dead
+ * listener cannot hide a trade.
  */
 import {
   collection,
@@ -47,6 +49,30 @@ function errorCode(err: unknown): string {
   return typeof code === 'string' ? code : 'unknown'
 }
 
+const RETRYABLE_CODES = new Set([
+  'aborted',
+  'unavailable',
+  'deadline-exceeded',
+  'internal',
+  'resource-exhausted',
+])
+
+/** Firestore rejects NaN/Infinity anywhere in a document: one
+ * non-finite optional field failed the whole trade publish. */
+function finiteOnly(value: unknown): unknown {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (Array.isArray(value)) return value.map(finiteOnly)
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      const clean = finiteOnly(v)
+      if (clean !== undefined) out[key] = clean
+    }
+    return out
+  }
+  return value
+}
+
 /** Publish one trade doc. False = caller retries + shows a notice. */
 export async function publishOwnTrade(
   uid: string,
@@ -60,6 +86,7 @@ export async function publishOwnTrade(
   const ownPosition: Position | undefined = position
     ? { ...position, userId: uid }
     : undefined
+  for (let attempt = 0; attempt < 4; attempt += 1) {
   try {
     const { db } = getFirebase()
     const ref = tradeDoc(uid, ownRecord.id)
@@ -83,7 +110,7 @@ export async function publishOwnTrade(
       }
       tx.set(
         ref,
-        cleanFirestoreValue({
+        cleanFirestoreValue(finiteOnly({
           uid,
           tradeId: ownRecord.id,
           status: ownRecord.status,
@@ -91,17 +118,28 @@ export async function publishOwnTrade(
           updatedAt: serverNowMs(),
           record: ownRecord,
           position: ownRecord.status === 'OPEN' ? ownPosition : undefined,
-        }) as Record<string, unknown>,
+        })) as Record<string, unknown>,
       )
     })
     return true
   } catch (err) {
+    // Transaction contention (same trade publishing from desktop +
+    // phone at once) and transient network codes retry here with
+    // backoff instead of surfacing to the user; a hard denial
+    // returns false so the caller falls back to the whole-account
+    // save, which carries the same trade + balance.
+    if (attempt < 3 && RETRYABLE_CODES.has(errorCode(err))) {
+      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)))
+      continue
+    }
     console.warn(
-      `[cryptonixx] trade sync publish failed (${errorCode(err)}), retrying:`,
+      `[cryptonixx] trade sync publish failed (${errorCode(err)}), whole-account fallback carries it:`,
       err,
     )
     return false
   }
+  }
+  return false
 }
 
 function parseEntry(uid: string, data: DocumentData): RemoteTradeEntry | null {

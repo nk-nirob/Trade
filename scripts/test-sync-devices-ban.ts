@@ -580,6 +580,10 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(tradeSrc2.includes('fetchOwnTrades'), 'trade page backs up listener with periodic fetch')
   assert(ownSrc.includes('console.warn'), 'trade sync failures are logged, never silent')
   assert(ownSrc.includes('userId: uid'), 'trade docs normalize owner to signed-in uid')
+  assert(!tradeSrc2.includes('Trade sync retrying'), 'no scary trade-sync notice in UI')
+  assert(ownSrc.includes('RETRYABLE_CODES') && ownSrc.includes('finiteOnly'), 'publish retries contention and strips non-finite fields')
+  assert(tradeSrc2.includes('persistence.saveAccount(mirror)'), 'whole-account fallback carries trade when per-trade doc denied')
+  assert(tradeSrc2.includes('isLocalGuest || isAnonymous || !snapshot'), 'anonymous leftover never publishes trade docs')
 }
 
 // Regression (2026-12-28 evening): trade doc merged on the phone,

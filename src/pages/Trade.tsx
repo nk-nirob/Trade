@@ -1051,8 +1051,6 @@ export default function Trade({
     }
   }, [percentInput])
   const [error, setError] = useState<string | null>(null)
-  /** Visible notice while per-trade cross-device sync retries. */
-  const [tradeSyncError, setTradeSyncError] = useState<string | null>(null)
   /** Stepper limit notice shown under the amount box (e.g. "Minimum trade $0.40"). */
   const [stepNotice, setStepNotice] = useState<string | null>(null)
   /** Most recently settled trade — shown as a result pill on the chart. */
@@ -1929,7 +1927,10 @@ export default function Trade({
   // every device. All accounts, Demo and Live.
   const publishedOwnTradeKeysRef = useRef(new Set<string>())
   useEffect(() => {
-    if (!user || isLocalGuest || !snapshot) return
+    // Leftover anonymous sessions are being deleted: publishing as
+    // them only earns permission-denied noise. Registered accounts
+    // sync per-trade; the whole-account save below is the fallback.
+    if (!user || isLocalGuest || isAnonymous || !snapshot) return
     const openById = new Map(snapshot.openPositions.map((p) => [p.id, p]))
     const historyIds = new Set(snapshot.history.map((record) => record.id))
     const entries = snapshot.history
@@ -1970,11 +1971,13 @@ export default function Trade({
           (landed) => {
             if (!landed) {
               publishedOwnTradeKeysRef.current.delete(key)
-              if (record.status === 'OPEN') {
-                setTradeSyncError('Trade sync retrying — keep this tab open.')
-              }
-            } else if (record.status === 'OPEN') {
-              setTradeSyncError(null)
+              // Fallback (the original all-device path): re-queue
+              // the whole-account state save so the running trade
+              // + exact balance still reach every device even if
+              // the per-trade doc is denied. No UI notice: sync
+              // retries quietly in the background.
+              const mirror = persistence.loadAccount(user.uid)
+              if (mirror) persistence.saveAccount(mirror)
             }
           },
         )
@@ -1983,17 +1986,17 @@ export default function Trade({
     publishAll()
     const retryTimer = setInterval(publishAll, 2000)
     return () => clearInterval(retryTimer)
-  }, [snapshot, user, isLocalGuest])
+  }, [snapshot, user, isLocalGuest, isAnonymous, persistence])
 
   useEffect(() => {
-    if (!user || isLocalGuest) return
+    if (!user || isLocalGuest || isAnonymous) return
     const apply = (entries: Parameters<typeof engine.applyRemoteTradeRecords>[0]) => {
       if (engine.applyRemoteTradeRecords(entries)) void refresh()
-      setTradeSyncError(null)
     }
-    const unsubscribe = subscribeOwnTrades(user.uid, apply, () => {
-      setTradeSyncError('Trade sync retrying — keep this tab open.')
-    })
+    // Errors retry quietly (listener resubscribes, fetch repeats);
+    // the whole-account subscription still carries trade + balance,
+    // so no scary notice is shown to the user.
+    const unsubscribe = subscribeOwnTrades(user.uid, apply)
     // Listener backup: a one-shot fetch now and every 5s, so a dead
     // listener can never hide another device's running trade or
     // leave this device on a different balance.
@@ -2002,7 +2005,6 @@ export default function Trade({
         .then(apply)
         .catch((err: unknown) => {
           console.warn('[cryptonixx] trade sync fetch failed, retrying:', err)
-          setTradeSyncError('Trade sync retrying — keep this tab open.')
         })
     }
     fetchNow()
@@ -2012,7 +2014,7 @@ export default function Trade({
       clearInterval(fetchTimer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, user, isLocalGuest])
+  }, [engine, user, isLocalGuest, isAnonymous])
 
   // Subscribe to the engine so balance / positions / history re-render.
   useEffect(() => engine.subscribe(() => void refresh()), [engine])
@@ -5561,9 +5563,9 @@ export default function Trade({
               (limit 4).
             </p>
           )}
-          {(realBlockedMessageText ?? error ?? tradeSyncError) && (
+          {(realBlockedMessageText ?? error) && (
             <p role="alert" className="mt-2 rounded-lg border border-down/40 bg-down/10 px-3 py-2 text-xs font-medium text-down">
-              {realBlockedMessageText ?? error ?? tradeSyncError}
+              {realBlockedMessageText ?? error}
             </p>
           )}
 
@@ -6118,9 +6120,9 @@ export default function Trade({
                 (limit 4).
               </p>
             )}
-            {(realBlockedMessageText ?? error ?? tradeSyncError) && (
+            {(realBlockedMessageText ?? error) && (
               <p role="alert" className="mt-4 rounded-lg border border-down/40 bg-down/10 px-3 py-2.5 text-sm font-medium text-down">
-                {realBlockedMessageText ?? error ?? tradeSyncError}
+                {realBlockedMessageText ?? error}
               </p>
             )}
 
