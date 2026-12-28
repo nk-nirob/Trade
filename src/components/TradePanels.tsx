@@ -48,6 +48,7 @@ import PairBadges from './PairBadges'
 import DemoBalanceInlineEditor from './DemoBalanceInlineEditor'
 import type { AccountMode, OtcPair, TradeRecord } from '../types'
 import { formatCountdown, formatDateTime, formatUsd } from '../lib/format'
+import { visibleTradeHistory } from '../lib/tradeHistoryView'
 import { serverNowMs } from '../services/serverClock'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -436,6 +437,9 @@ export function HistoryModal({
   onClose: () => void
 }) {
   const clockNow = nowMs ?? serverNowMs()
+  // Last 20 trades only (open trades always show) — display limit,
+  // full history stays in account state for balance/sync.
+  const visibleHistory = visibleTradeHistory(history)
   return (
     <Modal title="Trade history" onClose={onClose} wide>
       <p className="mb-4 text-sm text-slate-400">
@@ -447,7 +451,7 @@ export function HistoryModal({
           {formatUsd(totalPnlUsd)}
         </span>
       </p>
-      {history.length === 0 ? (
+      {visibleHistory.length === 0 ? (
         <p className="py-6 text-center text-sm text-slate-400">
           No trades yet. Your settled trades will appear here with entry price, exit price and
           result.
@@ -456,7 +460,7 @@ export function HistoryModal({
         <>
         {/* Mobile: one card per trade — no horizontal scrolling. */}
         <ul className="space-y-2.5 sm:hidden">
-          {history.map((t) => {
+          {visibleHistory.map((t) => {
             const live = openTradeLive(t, clockNow, livePrices)
             return (
             <li key={t.id} className="rounded-xl border border-white/10 bg-ink-850 p-3.5">
@@ -551,7 +555,7 @@ export function HistoryModal({
               </tr>
             </thead>
             <tbody>
-              {history.map((t) => {
+              {visibleHistory.map((t) => {
                 const live = openTradeLive(t, clockNow, livePrices)
                 return (
                 <tr key={t.id} className="border-b border-white/5 text-slate-300">
@@ -632,7 +636,7 @@ export function HistoryModal({
         </>
       )}
       <p className="mt-4 text-xs text-slate-500">
-        History is saved to your account and survives a page refresh.
+        Showing the last 20 trades. History is saved to your account and survives a page refresh.
       </p>
     </Modal>
   )

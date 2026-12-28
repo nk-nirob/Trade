@@ -239,6 +239,7 @@ import type {
   Position,
 } from '../types'
 import { formatClock, formatCountdown, formatUsd } from '../lib/format'
+import { visibleTradeHistory } from '../lib/tradeHistoryView'
 
 /**
  * Candles kept per timeframe (seeded + live ticks). 2000 gives a long
@@ -4309,6 +4310,9 @@ export default function Trade({
       : null
   const openPositions = snapshot?.openPositions ?? []
   const history = snapshot?.history ?? []
+  // Last 20 trades only in history lists (open trades always show);
+  // full history stays in state for balance/leaderboard/sync.
+  const visibleHistory = visibleTradeHistory(history)
   /**
    * The Local time grid close that is highlighted right now — the
    * exact expiry a trade placed right now would get, recomputed from
@@ -6203,20 +6207,20 @@ export default function Trade({
                 <h3 className="flex items-center gap-2 text-sm font-bold text-white">
                   Trades
                   <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs font-semibold text-slate-300">
-                    {history.length}
+                    {visibleHistory.length}
                   </span>
                 </h3>
                 <span className="font-mono text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
                   {formatDhakaDate(now)}
                 </span>
               </div>
-              {history.length === 0 ? (
+              {visibleHistory.length === 0 ? (
                 <p className="mt-3 text-sm text-slate-400">
                   No trades yet. Your trades will appear here with a live countdown while open.
                 </p>
               ) : (
                 <ul className="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-                  {history.map((t) => {
+                  {visibleHistory.map((t) => {
                     const isOpen = t.status === 'OPEN'
                     const live = priceMapRef.current.get(t.symbol) ?? t.priceUsd
                     const winning =
