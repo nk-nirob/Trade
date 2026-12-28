@@ -32,7 +32,7 @@
  * their balance. The seed's `updatedAt` is 0 on purpose: a real server
  * state is always newer and wins on the next hydrate.
  */
-import { doc, getDoc, onSnapshot, runTransaction } from 'firebase/firestore'
+import { doc, getDoc, getDocFromServer, onSnapshot, runTransaction } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { AccountPersistence, PersistedAccount } from './persistence'
 import { serverNowMs } from './serverClock'
@@ -217,7 +217,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
    */
   subscribeAccount(
     userId: string,
-    onRemote: (account: PersistedAccount) => void,
+    onRemote: (account: PersistedAccount, fromCache: boolean) => void,
     onError?: () => void,
   ): () => void {
     if (isLocalGuestId(userId)) return () => {}
@@ -229,8 +229,12 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           if (!snap.exists()) return
           const account = validPersistedAccount(snap.data(), userId)
           if (!account) return
-          writeMirror(account, true)
-          onRemote(account)
+          // A cache snapshot is NOT server truth: never let it
+          // force-adopt over the account (2026-12-28 balance
+          // mismatch — a stale cached version blocked the real
+          // server balance from ever adopting).
+          if (!snap.metadata.fromCache) writeMirror(account, true)
+          onRemote(account, snap.metadata.fromCache)
         },
         () => {
           // Offline/rules: caller retries the subscription; the
@@ -253,7 +257,10 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     if (isLocalGuestId(userId)) return false
     try {
       const { db } = getFirebase()
-      const snap = await getDoc(doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID))
+      const ref = doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID)
+      // Server first: a cached copy must never pose as the account
+      // balance on login. Offline falls back to cache/mirror.
+      const snap = await getDocFromServer(ref).catch(() => getDoc(ref))
       if (!snap.exists()) return false
       const data = validPersistedAccount(snap.data(), userId)
       if (!data) return false
@@ -277,6 +284,8 @@ export class FirestoreAccountPersistence implements AccountPersistence {
         accountSyncVersion(local) !== accountSyncVersion(data) ||
         local.updatedAt !== data.updatedAt ||
         local.balanceUsd !== data.balanceUsd ||
+        local.demoBalanceUsd !== data.demoBalanceUsd ||
+        local.accountMode !== data.accountMode ||
         local.realBalanceUsd !== data.realBalanceUsd ||
         local.positions.length !== data.positions.length ||
         local.history.length !== data.history.length

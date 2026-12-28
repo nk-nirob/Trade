@@ -92,6 +92,8 @@ export interface TradeSnapshot {
   demoBalanceUsd: number
   /** Real (admin-granted) balance. */
   realBalanceUsd: number
+  /** Synced active Demo/Live mode (null = never set on server). */
+  accountMode: AccountMode | null
   openPositions: Position[]
   history: TradeRecord[]
   totalTrades: number
@@ -185,6 +187,8 @@ export class TradeEngine {
   private hasPersistedAccount = false
   private demoBalanceAdjustmentId: string | undefined
   private demoBalanceAdjustmentUsd: number | undefined
+  /** Synced active mode; null until set/adopted. */
+  private accountMode: AccountMode | null = null
   /** Serializes placement so a double-tap cannot overdraw. */
   private placeQueue: Promise<unknown> = Promise.resolve()
   /** Serializes settlement so concurrent loops credit once. */
@@ -242,6 +246,10 @@ export class TradeEngine {
     this.activePairSymbols = saved.activePairSymbols ?? null
     this.demoBalanceAdjustmentId = saved.demoBalanceAdjustmentId
     this.demoBalanceAdjustmentUsd = saved.demoBalanceAdjustmentUsd
+    this.accountMode =
+      saved.accountMode === 'real' || saved.accountMode === 'demo'
+        ? saved.accountMode
+        : null
     this.syncVersion = accountSyncVersion(saved)
     // Edit base = last SERVER version incorporated, stored in the
     // mirror. Claiming base = local version on load hid unsynced
@@ -287,6 +295,7 @@ export class TradeEngine {
       startingBalanceUsd: this.startingBalanceUsd,
       demoBalanceAdjustmentId: this.demoBalanceAdjustmentId,
       demoBalanceAdjustmentUsd: this.demoBalanceAdjustmentUsd,
+      accountMode: this.accountMode ?? undefined,
       updatedAt: serverNowMs(),
       syncVersion,
       baseSyncVersion: this.baseSyncVersion,
@@ -307,6 +316,24 @@ export class TradeEngine {
   /** Last server version incorporated (tests/diagnostics). */
   getBaseSyncVersion(): number {
     return this.baseSyncVersion
+  }
+
+  /** Local edits the server has not confirmed yet. */
+  hasUnsyncedEdits(): boolean {
+    return this.syncVersion > this.baseSyncVersion
+  }
+
+  /** Synced active Demo/Live mode, or null when never set. */
+  getAccountMode(): AccountMode | null {
+    return this.accountMode
+  }
+
+  /** Switch active mode and sync it to every device. */
+  setAccountMode(mode: AccountMode): void {
+    if (this.accountMode === mode) return
+    this.accountMode = mode
+    this.persist()
+    this.emit()
   }
 
   /** Mark the account banned/unbanned (profile live subscription). */
@@ -375,6 +402,9 @@ export class TradeEngine {
     this.activePairSymbols = next.activePairSymbols ?? this.activePairSymbols
     this.demoBalanceAdjustmentId = next.demoBalanceAdjustmentId
     this.demoBalanceAdjustmentUsd = next.demoBalanceAdjustmentUsd
+    if (next.accountMode === 'real' || next.accountMode === 'demo') {
+      this.accountMode = next.accountMode
+    }
     this.hasPersistedAccount = true
     this.trading.restore({ positions: next.positions, history: next.history })
     const remoteVersion = accountSyncVersion(remote)
@@ -522,6 +552,7 @@ export class TradeEngine {
       balanceUsd: this.demoBalanceUsd,
       demoBalanceUsd: this.demoBalanceUsd,
       realBalanceUsd: this.realBalanceUsd,
+      accountMode: this.accountMode,
       openPositions,
       history,
       totalTrades: closed.length,

@@ -66,6 +66,10 @@ export interface PersistedAccount {
   /** Last explicit demo-balance editor adjustment (concurrent merge). */
   demoBalanceAdjustmentId?: string
   demoBalanceAdjustmentUsd?: number
+  /** Active Demo/Live mode — synced so every device shows the SAME
+   * account + balance in the header (2026-12-28: desktop Demo vs
+   * phone Live looked like two different balances). */
+  accountMode?: 'demo' | 'real'
 }
 
 export interface AccountPersistence {

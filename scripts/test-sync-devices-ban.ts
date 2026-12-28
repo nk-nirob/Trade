@@ -354,6 +354,24 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'force adopt shows desktop running trade on phone',
   )
 
+  // Demo/Live mode syncs with the account: desktop Live must show
+  // Live (same header balance) on the phone, not phone-local Demo.
+  const modePersistence = new MemoryPersistence2()
+  modePersistence.saved = account({ syncVersion: 5, baseSyncVersion: 5, syncWriterId: 'phone' })
+  const modePhone = new TradeEngine('u1', modePersistence)
+  assert(modePhone.getAccountMode() === null, 'mode unset before server state')
+  assert(
+    modePhone.applyRemoteAccount(account({
+      demoBalanceUsd: 9876.54, balanceUsd: 9876.54, realBalanceUsd: 75,
+      accountMode: 'real', syncVersion: 6, baseSyncVersion: 6, syncWriterId: 'pc',
+    })),
+    'phone adopts desktop account state with Live mode',
+  )
+  assert(modePhone.getAccountMode() === 'real', 'phone shows same Live account + balance as desktop')
+  modePhone.setAccountMode('demo')
+  assert(modePersistence.saved?.accountMode === 'demo', 'mode switch persists for other devices')
+  assert(!modePhone.hasUnsyncedEdits() === false, 'mode switch is an unsynced edit until save lands')
+
   // Genuine unsynced offline trade merges into server, balance exact.
   const dirtyPersistence = new MemoryPersistence2()
   dirtyPersistence.saved = account({ syncWriterId: 'phone' })
@@ -399,7 +417,9 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'rules enforce monotonic syncVersion — stale device cannot overwrite',
   )
   assert(tradeSrc.includes('accountSyncReady'), 'trade/profile/tab saves gated until server state lands')
-  assert(tradeSrc.includes('applyRemoteAccount(remote, firstRemote)'), 'first server snapshot force-adopts over stale phone mirror')
+  assert(tradeSrc.includes('serverBehindLocal'), 'server snapshot behind stale local counter still force-adopts when clean')
+  assert(firestoreSrc.includes('getDocFromServer'), 'login hydrate reads server, not cache')
+  assert(firestoreSrc.includes('snap.metadata.fromCache'), 'cache snapshot never poses as server truth')
   assert(firestoreSrc.includes('attempt < 3'), 'account save retries so desktop trade reaches server')
   assert(firestoreSrc.includes('onAccountSaved'), 'landed save/merge notifies engine, base advances')
 }

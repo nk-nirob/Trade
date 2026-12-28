@@ -197,6 +197,7 @@ export function mergeConcurrentAccounts(
     // Server state is authoritative for account-level settings too:
     // a stale device logging in must not revert tabs/starting balance.
     activePairSymbols: server.activePairSymbols ?? incoming.activePairSymbols,
+    accountMode: server.accountMode ?? incoming.accountMode,
     startingBalanceUsd: server.startingBalanceUsd ?? incoming.startingBalanceUsd,
     demoBalanceAdjustmentId: adjustmentApplied
       ? incomingAdjustmentId

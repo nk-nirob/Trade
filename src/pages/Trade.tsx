@@ -227,7 +227,6 @@ import {
 import { MAX_TRADE_USD, MIN_TRADE_USD } from '../services/TradingService'
 import {
   ANONYMOUS_DEMO_BALANCE_USD,
-  DEMO_STARTING_BALANCE_USD,
   REGISTERED_STARTING_BALANCE_USD,
 } from '../services/WalletService'
 import type {
@@ -802,6 +801,9 @@ export default function Trade({
   /** Switch the active account and remember it for this user. */
   const applyAccountMode = (mode: AccountMode) => {
     setAccountMode(mode)
+    // Sync the mode itself: every device must show the same
+    // account + balance, not desktop Demo vs phone Live.
+    if (accountSyncReady) engine.setAccountMode(mode)
     try {
       localStorage.setItem(accountModeKey(user?.uid ?? ''), mode)
     } catch {
@@ -1705,12 +1707,20 @@ export default function Trade({
         setAccountSyncReadyUid(user.uid)
       }
     })
-    const unsubscribe = persistence.subscribeAccount(user.uid, (remote) => {
+    const unsubscribe = persistence.subscribeAccount(user.uid, (remote, fromCache) => {
         if (cancelled) return
-        // First server snapshot after login wins over any stale
-        // device mirror — exact balance + running trades.
-        if (engine.applyRemoteAccount(remote, firstRemote)) void refresh()
-        firstRemote = false
+        // First SERVER snapshot after login wins over any stale
+        // device mirror/cache — exact balance + running trades.
+        // A later server snapshot behind our local counter also
+        // wins when we have no unsynced edits: the server balance
+        // is the account balance, a stale counter must not block it.
+        const serverBehindLocal =
+          !fromCache &&
+          (remote.syncVersion ?? 0) < engine.getBaseSyncVersion() &&
+          !engine.hasUnsyncedEdits()
+        const force = (!fromCache && firstRemote) || serverBehindLocal
+        if (engine.applyRemoteAccount(remote, force)) void refresh()
+        if (!fromCache) firstRemote = false
         syncLanded = true
         window.clearTimeout(readyTimer)
         window.clearTimeout(retryTimer)
@@ -1885,6 +1895,20 @@ export default function Trade({
 
   // Subscribe to the engine so balance / positions / history re-render.
   useEffect(() => engine.subscribe(() => void refresh()), [engine])
+
+  // Adopt the synced Demo/Live mode from the account state so the
+  // header balance is the same account on every device.
+  useEffect(() => {
+    const mode = snapshot?.accountMode
+    if (!mode || mode === accountMode) return
+    setAccountMode(mode)
+    try {
+      localStorage.setItem(accountModeKey(user?.uid ?? ''), mode)
+    } catch {
+      // Storage unavailable — mode still applies this session.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot?.accountMode])
 
   // Settle trades on a fast 250ms loop (not just on price ticks) so a
   // trade settles at its exact expiry clock time — e.g. a 00:19 trade
@@ -3890,8 +3914,8 @@ export default function Trade({
    * them follow the active mode automatically. The other mode's
    * balance is untouched by trading in this mode.
    */
-  const demoBalance = snapshot?.demoBalanceUsd ?? snapshot?.balanceUsd ?? DEMO_STARTING_BALANCE_USD
-  const realBalance = snapshot?.realBalanceUsd ?? 0
+  const demoBalance = snapshot?.demoBalanceUsd ?? snapshot?.balanceUsd ?? engine.getDemoBalance()
+  const realBalance = snapshot?.realBalanceUsd ?? engine.getRealBalance()
   const balance = accountMode === 'real' ? realBalance : demoBalance
   /**
    * Effective Investment amount in dollars: the typed dollar amount in
