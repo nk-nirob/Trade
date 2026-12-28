@@ -1361,7 +1361,7 @@ export default function Trade({
             x = null
             y = null
           }
-          if (x !== null && y !== null) {
+          if (x !== null && y !== null && Number.isFinite(x) && Number.isFinite(y)) {
             anchors.push({
               id: a.id,
               x,
@@ -2234,12 +2234,18 @@ export default function Trade({
         chart.timeScale().scrollToRealTime()
         job.setChart(chart)
         job.setSeries(series)
+        // Refresh/restore: re-anchor trade pills once the freshly
+        // built chart's scale has settled (next frame), so restored
+        // open trades sit left of their entry candle — never parked
+        // along the top from a pre-scale coordinate.
+        requestAnimationFrame(() => scheduleCandleChipReposition())
       }
       build()
       const ro = new ResizeObserver((entries) => {
         const rect = entries[0].contentRect
         if (chart === null) {
           build()
+          scheduleCandleChipReposition()
           return
         }
         chart.applyOptions({ width: rect.width, height: rect.height })
@@ -4545,6 +4551,9 @@ export default function Trade({
     const marks: TradeMark[] = []
     for (const pos of openPositions) {
       if (pos.symbol !== pair.symbol) continue
+      // Restored/reconstructed position without a real entry price:
+      // no pill (never a top-parked guess) until the price is known.
+      if (!(pos.entryPriceUsd > 0) || !Number.isFinite(pos.entryPriceUsd)) continue
       try {
         // Entry candle bucket in local time; a deferred (local-time)
         // trade enters at its future entry candle, not at placement.
@@ -4556,11 +4565,13 @@ export default function Trade({
           Math.min(1, (entryMs - bucketStartMs) / (timeframeSeconds * 1000)),
         )
         const bucketX = chart.timeScale().timeToCoordinate(bucket as UTCTimestamp)
-        const x =
+        const rawX =
           bucketX === null
             ? null
             : bucketX + (entryFraction - 0.5) * (chart.timeScale().options().barSpacing || 12)
-        const y = series.priceToCoordinate(pos.entryPriceUsd)
+        const x = rawX !== null && Number.isFinite(rawX) ? rawX : null
+        const rawY = series.priceToCoordinate(pos.entryPriceUsd)
+        const y = rawY !== null && Number.isFinite(rawY) ? rawY : null
         const expMs =
           pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000
         const expiryX = chart
@@ -4617,11 +4628,16 @@ export default function Trade({
         Math.min(1, (entryMs - bucketStartMs) / (timeframeSeconds * 1000)),
       )
       const bucketX = chart.timeScale().timeToCoordinate(bucket as UTCTimestamp)
-      const x =
+      const rawX =
         bucketX === null
           ? null
           : bucketX + (entryFraction - 0.5) * (chart.timeScale().options().barSpacing || 12)
-      const y = series.priceToCoordinate(lastSettled.entryPriceUsd)
+      const x = rawX !== null && Number.isFinite(rawX) ? rawX : null
+      const rawY =
+        lastSettled.entryPriceUsd > 0
+          ? series.priceToCoordinate(lastSettled.entryPriceUsd)
+          : null
+      const y = rawY !== null && Number.isFinite(rawY) ? rawY : null
       return { x, y, entryBucket: bucket, entryFraction, entryPriceUsd: lastSettled.entryPriceUsd }
     } catch {
       return null

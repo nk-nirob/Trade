@@ -95,18 +95,42 @@ export interface EntryTradePillPlacement {
  * cascade runs out of chart on the left does the pill clamp to the
  * left edge with a tiny 4px-per-overflow y offset so it stays
  * readable. Pure geometry, phone + desktop + tablet.
+ *
+ * Refresh guard (owner, 2026-12-28): right after a refresh /
+ * cross-device restore the chart scale or container may not be
+ * ready yet, so a coordinate can be NaN or far off-scale. Such a
+ * pill is HIDDEN until a real entry coordinate exists — it must
+ * never clamp-park in a row along the top of the chart, detached
+ * from its entry candle. Once the scale settles the pill appears
+ * left of the exact entry candle at the entry price.
  */
 export function entryTradePillPlacements(
   anchors: EntryTradePillAnchor[],
   containerWidthPx: number,
   containerHeightPx: number,
 ): EntryTradePillPlacement[] {
+  // No layout yet (refresh / hidden surface): show nothing rather
+  // than parking pills at the top with guessed coordinates.
+  if (!(containerWidthPx > 0) || !(containerHeightPx > 0)) return []
   const placed: Array<{ leftEdge: number; rightEdge: number; top: number }> = []
   const clampTop = (top: number) =>
-    containerHeightPx > 0
-      ? Math.max(TRADE_PILL_HEIGHT_PX / 2 + 2, Math.min(top, containerHeightPx - TRADE_PILL_HEIGHT_PX / 2 - 2))
-      : top
-  return anchors.map((anchor) => {
+    Math.max(TRADE_PILL_HEIGHT_PX / 2 + 2, Math.min(top, containerHeightPx - TRADE_PILL_HEIGHT_PX / 2 - 2))
+  const placements: EntryTradePillPlacement[] = []
+  for (const anchor of anchors) {
+    // Invalid or far off-scale entry coordinate (scale not ready
+    // after refresh, entry price panned/zoomed off the price axis):
+    // hide the pill instead of clamp-parking it along the top/bottom
+    // edge away from its entry candle. It reappears at the exact
+    // entry point as soon as the coordinate is on-chart again.
+    if (
+      !Number.isFinite(anchor.x) ||
+      !Number.isFinite(anchor.y) ||
+      !(anchor.pillWidthPx > 0) ||
+      anchor.y < -2 ||
+      anchor.y > containerHeightPx + 2
+    ) {
+      continue
+    }
     const half = Math.max(2, anchor.candleHalfWidthPx ?? 4)
     const minAnchor = anchor.pillWidthPx + 2
     const maxAnchor =
@@ -137,8 +161,9 @@ export function entryTradePillPlacements(
       top = clampTop(baseTop + parked * 4)
     }
     placed.push({ leftEdge: left - anchor.pillWidthPx, rightEdge: left, top })
-    return { id: anchor.id, left, top, transform: 'translate(-100%, -50%)', side: 'left' as const }
-  })
+    placements.push({ id: anchor.id, left, top, transform: 'translate(-100%, -50%)', side: 'left' as const })
+  }
+  return placements
 }
 
 /** Rough pill width from its text (11px mono ≈ 6.6px/char + padding). */

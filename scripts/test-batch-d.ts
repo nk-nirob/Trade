@@ -98,6 +98,31 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
     800, 400,
   )[0]
   assert(offLeft.left - pill >= 0 && offLeft.top === 200, 'entry off-screen left: pill clamped on-screen')
+  // Refresh/restore guard (2026-12-28 screenshot): scale/layout not
+  // ready yet -> pills hidden, never clamp-parked along the top.
+  const refreshBad = entryTradePillPlacements(
+    [
+      { id: 'r1', x: 660, y: Number.NaN, pillWidthPx: pill },
+      { id: 'r2', x: 660, y: -4000, pillWidthPx: pill },
+      { id: 'r3', x: Number.NaN, y: 200, pillWidthPx: pill },
+      { id: 'r4', x: 660, y: 4000, pillWidthPx: pill },
+    ],
+    800, 400,
+  )
+  assert(refreshBad.length === 0, 'refresh: invalid/off-scale entry coordinate hides pill, no top parking')
+  assert(entryTradePillPlacements([{ id: 'r5', x: 660, y: 200, pillWidthPx: pill }], 0, 0).length === 0,
+    'refresh: no container layout yet hides pill')
+  const refreshGood = entryTradePillPlacements(
+    Array.from({ length: 4 }, (_, i) => ({ id: `g${i}`, x: 660, y: 255, pillWidthPx: pill, candleHalfWidthPx: 5 })),
+    800, 400,
+  )
+  assert(refreshGood.length === 4 && refreshGood.every((pl) => pl.top === 255),
+    'refresh: once scale ready, four $1 pills on entry-price line, not top row')
+  assert(refreshGood.every((pl, i) => i === 0 || pl.left < refreshGood[i - 1].left - pill),
+    'refresh: restored pills cascade left of entry candle')
+  assert(trade.includes('Number.isFinite(rawX)'), 'refresh: NaN chart coordinates treated as no coordinate')
+  assert(trade.includes('requestAnimationFrame(() => scheduleCandleChipReposition())'),
+    'refresh: pills re-anchor after chart build scale settles')
   assert(trade.includes('renderEntryTradePills('), 'entry-anchored pills rendered')
   assert(!trade.includes('renderTradePillStack'), 'corner stack removed')
   assert(trade.includes('mobileTradePillElsRef') && trade.includes('desktopTradePillElsRef'), 'phone+desktop pills DOM-anchored for pan/zoom')

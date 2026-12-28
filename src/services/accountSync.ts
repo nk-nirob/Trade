@@ -306,7 +306,7 @@ export function reconcileAccountState(
   }
   for (const record of history) {
     if (record.status !== 'OPEN' || positionsById.has(record.id)) continue
-    if (!record.symbol || !record.direction || !(record.amountUsd > 0)) continue
+    if (!record.symbol || !record.direction || !(record.amountUsd > 0) || !(record.priceUsd > 0)) continue
     positionsById.set(record.id, {
       id: record.id,
       userId: account.userId,
