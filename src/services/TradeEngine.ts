@@ -459,7 +459,13 @@ export class TradeEngine {
       this.accountMode = next.accountMode
     }
     this.hasPersistedAccount = true
-    this.trading.restore({ positions: next.positions, history: next.history })
+    // Normalize ownership: a position/history row carrying a stale
+    // guest userId is filtered out of every snapshot (no pill, no
+    // history) even though the trade is in the account.
+    this.trading.restore({
+      positions: next.positions.map((pos) => ({ ...pos, userId: this.userId })),
+      history: next.history.map((h) => ({ ...h, userId: this.userId })),
+    })
     const remoteVersion = accountSyncVersion(remote)
     this.syncVersion = accountSyncVersion(next)
     // Base stays at the server version we incorporated; the merged

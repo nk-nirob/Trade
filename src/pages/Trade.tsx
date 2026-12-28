@@ -1985,7 +1985,21 @@ export default function Trade({
     }
     publishAll()
     const retryTimer = setInterval(publishAll, 2000)
-    return () => clearInterval(retryTimer)
+    // Periodic republish of OPEN trades: a publish that reported
+    // landed but never reached the server (stale tab, dropped
+    // write) must not leave the trade visible only on this device.
+    const republishTimer = setInterval(() => {
+      for (const record of entries) {
+        if (record.status === 'OPEN') {
+          publishedOwnTradeKeysRef.current.delete(`${record.id}:OPEN`)
+        }
+      }
+      publishAll()
+    }, 10000)
+    return () => {
+      clearInterval(retryTimer)
+      clearInterval(republishTimer)
+    }
   }, [snapshot, user, isLocalGuest, isAnonymous, persistence])
 
   useEffect(() => {
@@ -2009,12 +2023,19 @@ export default function Trade({
     }
     fetchNow()
     const fetchTimer = setInterval(fetchNow, 5000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') fetchNow()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', fetchNow)
     return () => {
       unsubscribe()
       clearInterval(fetchTimer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', fetchNow)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, user, isLocalGuest, isAnonymous])
+  }, [engine, user?.uid, isLocalGuest, isAnonymous])
 
   // Subscribe to the engine so balance / positions / history re-render.
   useEffect(() => engine.subscribe(() => void refresh()), [engine])
@@ -4150,7 +4171,7 @@ export default function Trade({
       expiresAtMs = localPlan.expiresAtMs
     }
     try {
-      await engine.placeTrade({
+      const placed = await engine.placeTrade({
         symbol: livePair.symbol,
         direction,
         amountUsd: amountNum,
@@ -4162,6 +4183,33 @@ export default function Trade({
         accountMode,
         localTimeTrade: true,
       })
+      // Publish the running trade to every device IMMEDIATELY on
+      // placement (not only via the snapshot effect): desktop trade
+      // must show on the phone at once, and vice versa.
+      if (user && !isLocalGuest && !isAnonymous) {
+        void publishOwnTrade(
+          user.uid,
+          {
+            id: placed.id,
+            userId: user.uid,
+            symbol: placed.symbol,
+            side: placed.direction === 'UP' ? 'BUY' : 'SELL',
+            direction: placed.direction,
+            amountUsd: placed.amountUsd,
+            priceUsd: placed.entryPriceUsd,
+            status: 'OPEN',
+            createdAt: placed.createdAt,
+            payoutPercent: placed.payoutPercent,
+            durationSeconds: placed.durationSeconds,
+            expiresAt: placed.expiresAt,
+            entryAt: placed.entryAt,
+            pendingEntry: placed.pendingEntry,
+            accountMode: placed.accountMode,
+            localTimeTrade: placed.localTimeTrade,
+          },
+          placed,
+        )
+      }
       // The picked candle close was for this one trade — clear it so
       // the next trade plans from the clock again, and close the
       // Local time list so the Time box goes back to showing the

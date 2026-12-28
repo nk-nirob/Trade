@@ -19,6 +19,8 @@
  * before — see the no-cache headers in vercel.json).
  */
 
+// Version: 2026-12-28 trade-sync. Bumping this file makes open
+// tabs/apps pick up the new bundle instead of staying stale.
 self.addEventListener('install', () => {
   self.skipWaiting()
 })

@@ -28,7 +28,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   runTransaction,
   setDoc,
@@ -188,7 +187,8 @@ function parseEntry(uid: string, data: DocumentData): RemoteTradeEntry | null {
   // The doc lives under users/{uid}/trades, so ownership is the path
   // uid; a stale local-guest userId inside the record must not make
   // the receiving device drop the trade.
-  if (data.uid !== undefined && data.uid !== uid) return null
+  // data.uid may be a stale local-guest id from an older publish;
+  // the path uid is authoritative, never reject on the field.
   if (typeof rawRecord.id !== 'string' || !rawRecord.id) return null
   if (!(rawRecord.amountUsd > 0) || !Number.isFinite(rawRecord.createdAt)) return null
   if (rawRecord.status !== 'OPEN' && rawRecord.status !== 'CLOSED') return null
@@ -220,12 +220,10 @@ function entriesFromDocs(
 /** One-shot fetch of this account's trade docs (listener backup). */
 export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
   const { db } = getFirebase()
+  // No orderBy: it silently excludes docs missing createdAt,
+  // hiding a running trade. Sort client-side instead.
   const snapshot = await getDocs(
-    query(
-      collection(db, 'users', uid, 'trades'),
-      orderBy('createdAt', 'desc'),
-      limit(500),
-    ),
+    query(collection(db, 'users', uid, 'trades'), limit(500)),
   )
   return entriesFromDocs(uid, snapshot.docs)
 }
@@ -244,11 +242,9 @@ export function subscribeOwnTrades(
     try {
       const { db } = getFirebase()
       unsub = onSnapshot(
-        query(
-          collection(db, 'users', uid, 'trades'),
-          orderBy('createdAt', 'desc'),
-          limit(500),
-        ),
+        // No orderBy: it silently excludes docs missing createdAt,
+        // hiding a running trade. Sort client-side instead.
+        query(collection(db, 'users', uid, 'trades'), limit(500)),
         (snapshot) => {
           const entries = entriesFromDocs(uid, snapshot.docs)
           if (entries.length > 0) onEntries(entries)

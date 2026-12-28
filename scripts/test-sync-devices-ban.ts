@@ -586,6 +586,20 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(ownSrc.includes('RETRYABLE_CODES') && ownSrc.includes('finiteOnly'), 'publish retries contention and strips non-finite fields')
   assert(tradeSrc2.includes('persistence.saveAccount(mirror)'), 'whole-account fallback carries trade when per-trade doc denied')
   assert(tradeSrc2.includes('isLocalGuest || isAnonymous || !snapshot'), 'anonymous leftover never publishes trade docs')
+  // Uid mismatch must never hide a trade (desktop pill, phone none):
+  // stale guest userId inside record/position normalizes to account.
+  const guestRecord = { ...openRecord, id: 'desk-guest', userId: 'local-guest-xyz' }
+  const guestPos = { ...desktopPos, id: 'desk-guest', userId: 'local-guest-xyz' }
+  const guestMerged = mergeRemoteTradeRecords(phoneState, [{ record: guestRecord, position: guestPos }])
+  assert(guestMerged.changed && guestMerged.account.positions[0]?.userId === 'u1' && guestMerged.account.history[0]?.userId === 'u1',
+    'stale guest userId trade still shows on other device, normalized')
+  // History OPEN with lost position: pill position synthesized.
+  const lostPosState = account({ realBalanceUsd: 1026.71, profileRealBalanceUsd: 1027.71, history: [openRecord] })
+  const repaired = mergeRemoteTradeRecords(lostPosState, [{ record: openRecord }])
+  assert(repaired.changed && repaired.account.positions.length === 1, 'OPEN history without position repairs pill')
+  assert(tradeSrc2.includes('placed = await engine.placeTrade') && tradeSrc2.includes('republishTimer'),
+    'placement publishes immediately + open trades republish periodically')
+  assert(!ownSrc.includes("orderBy('createdAt'"), 'trade subscribe/fetch never orderBy-excludes docs')
 }
 
 // Regression (2026-12-28 evening): trade doc merged on the phone,

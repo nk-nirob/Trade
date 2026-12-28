@@ -475,8 +475,12 @@ export function mergeRemoteTradeRecords(
   let changed = false
   const sorted = [...entries].sort((a, b) => a.record.createdAt - b.record.createdAt)
   for (const entry of sorted) {
-    const record = entry.record
-    if (!record || record.userId !== account.userId || !(record.amountUsd > 0)) continue
+    // The doc path users/{uid}/trades is the ownership authority.
+    // A stale local-guest/old userId inside the record must never
+    // make another device drop the trade (2026-12-28: desktop pill,
+    // phone no pill) — normalize to this account instead of rejecting.
+    const record = entry.record ? { ...entry.record, userId: account.userId } : entry.record
+    if (!record || !(record.amountUsd > 0)) continue
     const existing = historyById.get(record.id)
     const existingPosition = positionsById.get(record.id)
     if (record.status === 'CLOSED') {
@@ -497,15 +501,42 @@ export function mergeRemoteTradeRecords(
     }
     if (record.status !== 'OPEN') continue
     if (existing || existingPosition) {
-      // Already known: only repair a lost position, never re-deduct.
-      if (!existingPosition && entry.position) {
-        positionsById.set(record.id, entry.position)
+      // Already known: only repair a lost/mis-owned position (pill),
+      // never re-deduct. Synthesize from the record when the doc
+      // carries no position, so history OPEN always has its pill.
+      const repair =
+        entry.position ??
+        (record.symbol && record.direction && record.priceUsd > 0
+          ? {
+              id: record.id,
+              userId: account.userId,
+              symbol: record.symbol,
+              direction: record.direction,
+              entryPriceUsd: record.priceUsd,
+              amountUsd: record.amountUsd,
+              status: 'OPEN' as const,
+              createdAt: record.createdAt,
+              durationSeconds: record.durationSeconds,
+              expiresAt: record.expiresAt,
+              payoutPercent: record.payoutPercent,
+              entryAt: record.entryAt,
+              pendingEntry: record.pendingEntry,
+              accountMode: record.accountMode ?? 'demo',
+              localTimeTrade: record.localTimeTrade,
+            }
+          : undefined)
+      if (repair && (!existingPosition || existingPosition.userId !== account.userId)) {
+        positionsById.set(record.id, { ...repair, userId: account.userId })
+        changed = true
+      }
+      if (existing && existing.userId !== account.userId) {
+        historyById.set(record.id, record)
         changed = true
       }
       continue
     }
     const position =
-      entry.position ??
+      (entry.position ? { ...entry.position, userId: account.userId } : undefined) ??
       (record.symbol && record.direction && record.priceUsd > 0
         ? {
             id: record.id,

@@ -53,6 +53,9 @@ if ('serviceWorker' in navigator) {
       .register('/firebase-messaging-sw.js', { scope: '/' })
       .then((registration) => {
         void registration.update().catch(() => {})
+        // A tab/app left open across deploys must converge on the
+        // new bundle (stale phone bundle = trade sync missing).
+        window.setInterval(() => void registration.update().catch(() => {}), 60_000)
         document.addEventListener('visibilitychange', () => {
           if (!document.hidden) void registration.update().catch(() => {})
         })
