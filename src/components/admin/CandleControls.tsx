@@ -540,7 +540,9 @@ export default function CandleControls() {
             capped:
               nowMs >=
               Math.min(
-                optimisticCloseMs - 1_000,
+                optimisticDrift.tapMs <= optimisticCloseMs - 2_000
+                  ? optimisticCloseMs - 2_000
+                  : optimisticCloseMs - 250,
                 optimisticDrift.tapMs +
                   Math.ceil(
                     (CANDLE_HEIGHT_LIMIT_PCT / DRIFT_RATE_PCT_PER_10S) * 10_000,
@@ -718,16 +720,13 @@ export default function CandleControls() {
     const running =
       drift ?? activeDrift(tapEvents.length > 0 ? tapEvents : events, tapMs)
     const action = running?.direction === driftDirection ? 'stop' : 'start'
-    if (
-      action === 'start' &&
-      heightLimitBlock(
-        driftDirection,
-        tapEvents.length > 0 ? tapEvents : events,
-        tapMs,
-      ) !== null
-    ) {
-      return
-    }
+    // A press is NEVER height-limit blocked (owner screenshot
+    // 2026-12-28: move ok, height candle not): an earlier GAP/push
+    // in this candle could already read 0.10% pushed, and the old
+    // block then silently ate the press — no height pin formed.
+    // The press pin lands exactly at displayed-open +/- 0.10%,
+    // so it can never overshoot the height limit. GAP taps keep
+    // their block (they add push on top).
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
     // Instant: button/status flip NOW, shared write in background.

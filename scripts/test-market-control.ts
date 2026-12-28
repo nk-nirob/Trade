@@ -2466,7 +2466,90 @@ console.log('one command one candle + gradual movement (2026-12-27)')
       adjustedPriceAtMs('NKB', 100, stopped, P + 25_000) /
         adjustedPriceAtMs('NKB', 100, stopped, P + 24_999) - 1,
     ) < 0.0005)
+  // Height-hold timing (owner screenshot 2026-12-28 14:22: move
+  // ok but at 00:02 the candle was not height size). Presses after
+  // the height-hold cutoff glide linearly and are FULL height by
+  // close-2s, held into the close — measured on the chart candle
+  // (continuity open = previous close), not the raw bucket open.
+  const Q = 1_798_447_200_000 // minute-aligned, after height-hold cutoff
+  for (const pressOffsetSec of [0, 20, 40, 50, 55]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const press = [ev({
+        id: buildDriftEventId('start', Q + pressOffsetSec * 1000, 300 + pressOffsetSec),
+        direction: dir, magnitudePct: DRIFT_RATE_PCT_PER_10S,
+        executeAtMs: Q + pressOffsetSec * 1000,
+        createdAtMs: Q + pressOffsetSec * 1000, marketId: 'nkb',
+      })]
+      const liveChart = buildAdjustedChartCandles(
+        'USD/BDT (OTC)', 122.5, press, 60, Q / 1000, Q + 58_000, 10,
+      )
+      const live = liveChart[liveChart.length - 1]
+      const liveBody = Math.abs(live.close / live.open - 1) * 100
+      check(
+        `height-hold press ${dir} at :${String(pressOffsetSec).padStart(2, '0')} full height at 00:02`,
+        liveBody >= 0.099 && liveBody <= 0.101 &&
+          (dir === 'UP' ? live.close > live.open : live.close < live.open),
+        `body=${liveBody} ${JSON.stringify(live)}`,
+      )
+      const closedChart = buildAdjustedChartCandles(
+        'USD/BDT (OTC)', 122.5, press, 60, Q / 1000 + 60, Q + 61_000, 10,
+      )
+      const closed = closedChart[closedChart.length - 2]
+      check(
+        `height-hold press ${dir} at :${String(pressOffsetSec).padStart(2, '0')} closes full height, held`,
+        Math.abs(closed.close / closed.open - 1) * 100 >= 0.099 &&
+          approx(closed.close, live.close, 1e-9),
+        JSON.stringify(closed),
+      )
+    }
+  }
+  // Press inside the final 2s still completes by close-250ms.
+  const veryLate = [ev({
+    id: buildDriftEventId('start', Q + 58_000, 360), direction: 'DOWN',
+    magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: Q + 58_000,
+    createdAtMs: Q + 58_000, marketId: 'nkb',
+  })]
+  const veryLateChart = buildAdjustedChartCandles(
+    'USD/BDT (OTC)', 122.5, veryLate, 60, Q / 1000, Q + 59_750, 10,
+  )
+  const veryLateLive = veryLateChart[veryLateChart.length - 1]
+  check('press at :58 full height by close-250ms',
+    Math.abs(veryLateLive.close / veryLateLive.open - 1) * 100 >= 0.099 &&
+      veryLateLive.close < veryLateLive.open,
+    JSON.stringify(veryLateLive))
+  // Late opposite press reverses to the opposite height candle.
+  const lateReverse = [
+    ev({ id: buildDriftEventId('start', Q + 5_000, 361), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: Q + 5_000,
+      createdAtMs: Q + 5_000, marketId: 'nkb' }),
+    ev({ id: buildDriftEventId('start', Q + 50_000, 362), direction: 'DOWN',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: Q + 50_000,
+      createdAtMs: Q + 50_000, marketId: 'nkb' }),
+  ]
+  const lateReverseChart = buildAdjustedChartCandles(
+    'USD/BDT (OTC)', 122.5, lateReverse, 60, Q / 1000, Q + 58_000, 10,
+  )
+  const lateReverseLive = lateReverseChart[lateReverseChart.length - 1]
+  check('late opposite press: opposite height candle at 00:02, no jump',
+    lateReverseLive.close < lateReverseLive.open &&
+      Math.abs(lateReverseLive.close / lateReverseLive.open - 1) * 100 >= 0.099 &&
+      Math.abs(
+        adjustedPriceAtMs('USD/BDT (OTC)', 122.5, lateReverse, Q + 50_000) /
+          adjustedPriceAtMs('USD/BDT (OTC)', 122.5, lateReverse, Q + 49_999) - 1,
+      ) < 0.0005,
+    JSON.stringify(lateReverseLive))
+  // Natural candle (no press) stays below height size.
+  const naturalChart = buildAdjustedChartCandles(
+    'USD/BDT (OTC)', 122.5, [], 60, Q / 1000 + 60, Q + 61_000, 10,
+  )
+  const natural = naturalChart[naturalChart.length - 2]
+  check('natural candle below height size (no press)',
+    Math.abs(natural.close / natural.open - 1) * 100 < 0.099,
+    JSON.stringify(natural))
   const controlsSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('panel: press never height-limit blocked (GAP keeps block)',
+    controlsSrc2.includes('A press is NEVER height-limit blocked') &&
+    controlsSrc2.includes('heightLimitBlock(gapDirection'))
   check('panel: press feedback is instant (optimistic + pointerdown)',
     controlsSrc2.includes('optimisticDrift') &&
     controlsSrc2.includes('onPointerDown'))
