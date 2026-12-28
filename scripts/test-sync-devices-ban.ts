@@ -576,7 +576,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(settledAgain.length === 0 && approx(loginEngine.getRealBalance(), 100.91), 'settlement never double-credits')
   const ownSrc = readFileSync('src/services/ownTradeSync.ts', 'utf8')
   const tradeSrc2 = readFileSync('src/pages/Trade.tsx', 'utf8')
-  assert(ownSrc.includes("'users', uid, 'trades'"), 'trade docs are owner-only per account')
+  assert(ownSrc.includes("'users', uid, channel"), 'trade docs are owner-only per account')
   assert(ownSrc.includes("existingStatus === 'CLOSED'"), 'stale OPEN publish cannot downgrade settled trade')
   assert(tradeSrc2.includes('publishOwnTrade') && tradeSrc2.includes('subscribeOwnTrades'), 'trade page publishes + subscribes per-trade sync')
   assert(tradeSrc2.includes('fetchOwnTrades'), 'trade page backs up listener with periodic fetch')
@@ -599,7 +599,13 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(repaired.changed && repaired.account.positions.length === 1, 'OPEN history without position repairs pill')
   assert(tradeSrc2.includes('placed = await engine.placeTrade') && tradeSrc2.includes('republishTimer'),
     'placement publishes immediately + open trades republish periodically')
-  assert(!ownSrc.includes("orderBy('createdAt'"), 'trade subscribe/fetch never orderBy-excludes docs')
+  assert(ownSrc.includes("orderBy('createdAt', 'desc')") && ownSrc.includes('limit(100)'),
+    'trade subscribe/fetch newest-first: running trade never excluded by oldest-500 limit')
+  assert(ownSrc.includes("SYNC_CHANNELS = ['trades', 'positions']"),
+    'dual owner channels trades+positions: one denied channel still syncs pre-publish')
+  const rulesSrc = readFileSync('firestore.rules', 'utf8')
+  assert(rulesSrc.includes('match /trades/{tradeId}') && rulesSrc.includes('match /positions/{positionId}') && rulesSrc.includes('match /demoAccount/{docId}'),
+    'rules: explicit nested matches for trades/positions/demoAccount (users/{uid} not recursive)')
 }
 
 // Regression (2026-12-28 evening): trade doc merged on the phone,
@@ -730,7 +736,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(lb.includes('legacyLeaderboardPayload') && lb.includes('isPermissionDenied'),
     'leaderboard retries legacy no-dayKey shape on denied')
   const own = readFileSync('src/services/ownTradeSync.ts', 'utf8')
-  assert(own.includes('legacyTradePayload') && own.includes('setDoc(tradeDoc'),
+  assert(own.includes('legacyTradePayload') && own.includes('setDoc(tradeDoc('),
     'per-trade publish retries legacy flat direct write on denied')
   const fa = readFileSync('src/services/firestoreAccount.ts', 'utf8')
   assert(fa.includes('saveLegacyAccount') && fa.includes('legacyAccountStatePayload'),
