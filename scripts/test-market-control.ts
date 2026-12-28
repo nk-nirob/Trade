@@ -2750,20 +2750,22 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('permanent wick: high/low never shrink on reverse/refresh/close',
     wickMonotonic, `high=${prevHigh} low=${prevLow}`)
   const controlsSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
-  check('panel: Moving status only from shared event, Sending until landed',
-    controlsSrc2.includes('Truthful status') &&
+  check('panel: press animation flips instantly (optimistic displayDirection)',
+    controlsSrc2.includes('displayDirection') &&
     controlsSrc2.includes('Sending press') &&
-    controlsSrc2.includes('const drift = snapshotDrift'))
+    controlsSrc2.includes('touch-manipulation'))
   check('panel: press never height-limit blocked (GAP keeps block)',
     controlsSrc2.includes('A press is NEVER height-limit blocked') &&
     controlsSrc2.includes('heightLimitBlock(gapDirection'))
   check('panel: press feedback is instant (optimistic + pointerdown)',
     controlsSrc2.includes('optimisticDrift') &&
     controlsSrc2.includes('onPointerDown'))
-  check('panel: same-direction press never toggles stop (only STOP stops)',
+  check('panel: same-direction idempotent, no STOP option, opposite reverses',
     controlsSrc2.includes('Press buttons are idempotent STARTS, never toggles') &&
     controlsSrc2.includes('is already moving') &&
-    !controlsSrc2.includes('again to stop'))
+    !controlsSrc2.includes('STOP — stop directional movement') &&
+    !controlsSrc2.includes('press to stop') &&
+    !controlsSrc2.includes('Press STOP'))
   // 7. Multi-client determinism: same events -> identical price and
   // identical candle on every client, every recompute.
   const shared = [driftStart]
@@ -2949,6 +2951,7 @@ console.log('one command one candle + gradual movement (2026-12-27)')
     controlsSrcPress.includes('cryptonixx:admin-candle-market'))
   check('press write retries with same id, moving animation on button',
     readFileSync('src/services/marketEvents.ts', 'utf8').includes('writeEventWithRetry') &&
+    readFileSync('src/services/marketEvents.ts', 'utf8').includes("input.action === 'stop' && !commandGate.tryAcquire") &&
     controlsSrcPress.includes('MovingDots') &&
     controlsSrcPress.includes('animate-bounce'))
   check('candle control fixed to local-time 1m candle',

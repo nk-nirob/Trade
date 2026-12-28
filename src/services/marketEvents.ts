@@ -775,12 +775,15 @@ export async function driftEvent(input: {
 }): Promise<number> {
   const { db } = getFirebase()
   const now = input.executeAtMs ?? serverNowMs()
-  // One press = one command: without this, a double-fired Drift UP
-  // press read its own optimistic start and toggled itself off,
-  // writing start+stop (or start+stop+start) segments from one
-  // press. STOP is a different key and always lands immediately.
+  // Press registration must never be eaten (owner, 2026-12-28:
+  // most presses did not register/move). A start press bypasses
+  // the command gate entirely: the UI fires once per physical
+  // press (pointerdown; click is keyboard-only), same-direction
+  // is idempotent there, and segments sort by executeAtMs so a
+  // rapid opposite press always lands latest. Only legacy stop
+  // writes keep the dedupe gate.
   const gateKey = `drift:${input.marketId}:${input.action}:${input.direction}`
-  if (!commandGate.tryAcquire(gateKey, serverNowMs())) return now
+  if (input.action === 'stop' && !commandGate.tryAcquire(gateKey, serverNowMs())) return now
   driftTapSequence += 1
   const eventId = buildDriftEventId(input.action, now, driftTapSequence)
   // Stop events carry the smallest valid magnitude; the price

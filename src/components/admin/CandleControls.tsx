@@ -8,7 +8,7 @@
  * Live totals above the market selector are information only.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Clock, Square, Trash2, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, Clock, Trash2, X, Zap } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
@@ -431,13 +431,13 @@ export default function CandleControls() {
   const [heightLimitMessage, setHeightLimitMessage] = useState<string | null>(null)
   const [staleMessage, setStaleMessage] = useState<string | null>(null)
   const [pressedDirection, setPressedDirection] = useState<Direction | null>(null)
-  // Instant press feedback (owner, 2026-12-28: "button a chap dile
-  // slow chap lage, fast kore dew"): the pressed state shows the
-  // SAME instant as the tap, before the Firestore snapshot lands.
-  // direction null = optimistic stop. Cleared when the shared
-  // snapshot reflects the tap, on failure, or at the candle close.
+  // Instant press feedback (owner, 2026-12-28: most presses felt
+  // unregistered): the tapped direction's Moving animation shows
+  // the SAME instant as the tap, before the Firestore snapshot
+  // lands. Cleared when the shared snapshot reflects the tap, on
+  // failure (error shown, animation reverts), or at candle close.
   const [optimisticDrift, setOptimisticDrift] = useState<{
-    direction: Direction | null
+    direction: Direction
     tapMs: number
   } | null>(null)
 
@@ -525,29 +525,29 @@ export default function CandleControls() {
   const optimisticCloseMs = optimisticDrift
     ? Math.floor(optimisticDrift.tapMs / 60_000) * 60_000 + 60_000
     : 0
-  // Truthful status (owner, 2026-12-28): "Moving" comes ONLY from
-  // the shared event snapshot — the same event every user chart
-  // moves from. A tap whose shared write has not landed yet is
-  // "Sending press", never Moving, so the panel cannot claim a
-  // move that is not actually happening.
+  // Instant optimistic direction (owner, 2026-12-28): the button
+  // animation flips to the tapped direction on pointerdown, so a
+  // press always visibly registers fast; the shared event write
+  // follows in the background and an error reverts + shows. The
+  // candle itself still moves only from the shared event, same
+  // for every user.
   const drift = snapshotDrift
+  const displayDirection: Direction | null =
+    optimisticDrift !== null && nowMs < optimisticCloseMs
+      ? optimisticDrift.direction
+      : (snapshotDrift?.direction ?? null)
   const pressPending =
     optimisticDrift !== null &&
     nowMs < optimisticCloseMs &&
-    (optimisticDrift.direction === null
-      ? snapshotDrift !== null
-      : snapshotDrift?.direction !== optimisticDrift.direction ||
-        snapshotDrift.startMs < optimisticDrift.tapMs - 1_000)
+    (snapshotDrift?.direction !== optimisticDrift.direction ||
+      snapshotDrift.startMs < optimisticDrift.tapMs - 1_000)
   // Shared snapshot caught up with the tap: drop the optimistic
   // override so the panel follows the shared event set exactly.
   useEffect(() => {
     if (optimisticDrift === null) return
     const reflected =
-      optimisticDrift.direction === null
-        ? snapshotDrift === null &&
-          events.some((e) => e.executeAtMs >= optimisticDrift.tapMs)
-        : snapshotDrift?.direction === optimisticDrift.direction &&
-          snapshotDrift.startMs >= optimisticDrift.tapMs - 1_000
+      snapshotDrift?.direction === optimisticDrift.direction &&
+      snapshotDrift.startMs >= optimisticDrift.tapMs - 1_000
     if (reflected || nowMs >= optimisticCloseMs) setOptimisticDrift(null)
   }, [events, nowMs, optimisticCloseMs, optimisticDrift, snapshotDrift])
 
@@ -688,10 +688,12 @@ export default function CandleControls() {
     }
   }
 
-  async function handleDriftTap(driftDirection: Direction, viaStop = false): Promise<void> {
+  async function handleDriftTap(driftDirection: Direction): Promise<void> {
     setPressedDirection(driftDirection)
     window.setTimeout(() => setPressedDirection((d) => (d === driftDirection ? null : d)), 900)
-    if (isDuplicatePress(viaStop ? `stop:${driftDirection}` : `drift:${driftDirection}`)) return
+    // No duplicate-press guard on Press: pointerdown fires once
+    // (click is keyboard-only below) and same-direction is
+    // idempotent, so a guard only ever ate real presses.
     setSuccess(null)
     setError(null)
     setHeightLimitMessage(null)
@@ -714,16 +716,17 @@ export default function CandleControls() {
     // visible yet while the snapshot landed — stopped the move,
     // the third restarted it late and compressed, so the candle
     // suddenly dropped. Now pressing the running direction again
-    // does nothing (already moving that way); only STOP stops,
-    // and one opposite press reverses immediately.
-    if (!viaStop && running?.direction === driftDirection) {
+    // does nothing (already moving that way); there is no STOP
+    // option (owner, 2026-12-28) — one opposite press reverses
+    // immediately with its Moving animation, no stop step needed.
+    if (displayDirection === driftDirection || running?.direction === driftDirection) {
       setSuccess(
         `${market.symbol} is already moving ${driftDirection} by your press. ` +
-          'Press the opposite direction to reverse, or STOP to stop.',
+          'Press the opposite direction to reverse.',
       )
       return
     }
-    const action = viaStop ? 'stop' : 'start'
+    const action = 'start' as const
     // A press is NEVER height-limit blocked (owner screenshot
     // 2026-12-28: move ok, height candle not): an earlier GAP/push
     // in this candle could already read 0.10% pushed, and the old
@@ -734,17 +737,10 @@ export default function CandleControls() {
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
     // Instant: button/status flip NOW, shared write in background.
-    setOptimisticDrift({
-      direction: action === 'stop' ? null : driftDirection,
-      tapMs,
-    })
-    // Truthful status: until the shared write lands this is only
-    // "Sending press" — Moving is claimed from the shared event.
+    setOptimisticDrift({ direction: driftDirection, tapMs })
     setSuccess(
-      action === 'stop'
-        ? `Sending STOP for ${market.symbol}…`
-        : `Sending press ${driftDirection} for ${market.symbol}… ` +
-            'movement starts the instant it lands, even in the final second.',
+      `Press ${driftDirection} registered for ${market.symbol} — ` +
+        'moving that way now, even in the final second.',
     )
     try {
       await driftEvent({
@@ -757,11 +753,9 @@ export default function CandleControls() {
       })
       if (candleTapRef.current !== tapSequence) return
       setSuccess(
-        action === 'stop'
-          ? `${market.symbol} drift stopped — the price now moves naturally again.`
-          : `${market.symbol} press landed — moving ${driftDirection} now, ` +
-              'smooth and controlled, until STOP, the opposite press, or this ' +
-              'candle closes. The next candle runs naturally.',
+        `${market.symbol} press landed — moving ${driftDirection} now, ` +
+          'smooth and controlled, until the opposite press or this ' +
+          'candle closes. The next candle runs naturally.',
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
@@ -847,16 +841,12 @@ export default function CandleControls() {
       {/* Manual / Auto mode (the owner, corrected 2026-12-21): Auto by
           default, manual only for the candle he controls. */}
       <p className="mt-4 rounded-xl border border-ink-600 bg-ink-950 px-4 py-3 text-sm font-semibold text-slate-200" aria-live="polite">
-        {pressPending ? (
+        {displayDirection !== null ? (
           <span className="inline-flex items-center gap-2">
-            <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400" />
-            Sending press… movement starts the instant the shared press lands.
-          </span>
-        ) : drift !== null ? (
-          <span className="inline-flex items-center gap-2">
-            <span className={`inline-block h-2.5 w-2.5 animate-ping rounded-full ${drift.direction === 'UP' ? 'bg-up' : 'bg-down'}`} />
-            Moving {drift.direction} by your press — a little faster than normal, no jump.
-            Press STOP to stop, or the opposite direction to reverse.
+            <span className={`inline-block h-2.5 w-2.5 animate-ping rounded-full ${displayDirection === 'UP' ? 'bg-up' : 'bg-down'}`} />
+            Moving {displayDirection} by your press — a little faster than normal, no jump.
+            Press the opposite direction to reverse.
+            {pressPending ? ' Sending press…' : ''}
           </span>
         ) : (
           'Natural candle — no Auto Mode. Whoever the candle favours at expiry profits; the other side loses. Press UP or DOWN below to move it.'
@@ -975,9 +965,9 @@ export default function CandleControls() {
           at that size — even if this panel goes to the background or is
           closed. The wick is separate from the body and at most half the
           height size (0.05%).
-          Same direction stops it, opposite direction reverses it from the
-          current position. The next candle runs naturally unless you
-          press again.
+          Pressing the same direction again does nothing; the opposite
+          direction reverses it from the current position, no stop step
+          needed. The next candle runs naturally unless you press again.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time — 1m · Local time
@@ -1034,19 +1024,19 @@ export default function CandleControls() {
         <div className="mt-3 grid grid-cols-2 gap-2 sm:max-w-md">
           <button
             type="button"
-            onPointerDown={() => void handleDriftTap('UP')}
+            onPointerDown={(e) => { e.preventDefault(); void handleDriftTap('UP') }}
             onClick={(e) => { if (e.detail === 0) void handleDriftTap('UP') }}
             disabled={!market}
-            aria-pressed={drift?.direction === 'UP'}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
-              drift?.direction === 'UP' || pressedDirection === 'UP'
+            aria-pressed={displayDirection === 'UP'}
+            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
+              displayDirection === 'UP' || pressedDirection === 'UP'
                 ? 'border-up bg-up text-ink-950 ring-4 ring-up/40 animate-pulse'
                 : 'border-up/50 bg-up/15 text-up'
             }`}
           >
-            {drift?.direction === 'UP' ? (
+            {displayDirection === 'UP' ? (
               <>
-                <ArrowUp className="h-5 w-5 animate-bounce" /> Moving UP <MovingDots /> — press to stop
+                <ArrowUp className="h-5 w-5 animate-bounce" /> Moving UP <MovingDots />
               </>
             ) : (
               <>
@@ -1056,19 +1046,19 @@ export default function CandleControls() {
           </button>
           <button
             type="button"
-            onPointerDown={() => void handleDriftTap('DOWN')}
+            onPointerDown={(e) => { e.preventDefault(); void handleDriftTap('DOWN') }}
             onClick={(e) => { if (e.detail === 0) void handleDriftTap('DOWN') }}
             disabled={!market}
-            aria-pressed={drift?.direction === 'DOWN'}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
-              drift?.direction === 'DOWN' || pressedDirection === 'DOWN'
+            aria-pressed={displayDirection === 'DOWN'}
+            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
+              displayDirection === 'DOWN' || pressedDirection === 'DOWN'
                 ? 'border-down bg-down text-ink-950 ring-4 ring-down/40 animate-pulse'
                 : 'border-down/50 bg-down/15 text-down'
             }`}
           >
-            {drift?.direction === 'DOWN' ? (
+            {displayDirection === 'DOWN' ? (
               <>
-                <ArrowDown className="h-5 w-5 animate-bounce" /> Moving DOWN <MovingDots /> — press to stop
+                <ArrowDown className="h-5 w-5 animate-bounce" /> Moving DOWN <MovingDots />
               </>
             ) : (
               <>
@@ -1077,25 +1067,14 @@ export default function CandleControls() {
             )}
           </button>
         </div>
-        {drift !== null && (
-          <button
-            type="button"
-            onPointerDown={() => void handleDriftTap(drift.direction, true)}
-            onClick={(e) => { if (e.detail === 0) void handleDriftTap(drift.direction, true) }}
-            disabled={!market}
-            className="mt-2 inline-flex items-center justify-center gap-2 rounded-xl border border-slate-400 bg-slate-200 px-4 py-2.5 text-sm font-extrabold text-ink-950 transition hover:opacity-90 active:scale-95 disabled:opacity-60"
-          >
-            <Square className="h-4 w-4" /> STOP — stop directional movement
-          </button>
-        )}
         <p className="mt-2 text-sm font-semibold text-slate-200" aria-live="polite">
           {drift !== null
             ? `Moving ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
               `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
               (drift.capped
                 ? ' — height limit reached, holding here until you press the opposite direction. It closes at this size; the next candle runs naturally.'
-                : `. Press STOP to stop, or the opposite direction to reverse.`)
-            : 'Natural movement. Press UP or DOWN and the price moves that way, a little faster than normal, until you press STOP or the opposite direction.'}
+                : `. Press the opposite direction to reverse.`)
+            : 'Natural movement. Press UP or DOWN and the price moves that way, a little faster than normal, until the opposite press or this candle closes.'}
         </p>
 
       </div>
