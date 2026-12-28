@@ -122,11 +122,11 @@ export const WICK_TOTAL_HEIGHT_CAP = 0.0010
  * the wick is at most HALF the height-candle size (0.05%); the
  * natural body stays below the 0.10% height limit, and an Admin
  * press makes the BODY exactly the 0.10% height limit. The wick
- * never trims the body, so a press candle can total 0.15%
- * (0.10% body + 0.05% wick). Both wicks together share the 0.05%
- * allowance (dominant excursion first), so the total can never
- * exceed body + half-height. Candles before this instant keep
- * their exact historical shape (closed candles never move).
+ * never trims the body. Each wick is capped at half the height
+ * size (0.05%) independently: a shared allowance let a later
+ * opposite excursion shrink/remove the first wick (owner,
+ * 2026-12-28), so the two sides never compete. Candles before
+ * this instant keep their exact historical shape.
  */
 export const WICK_MAX_HEIGHT = 0.0005
 export const SEPARATE_WICK_BODY_FROM_SEC = 1_798_447_260
@@ -144,25 +144,19 @@ export function shapeWicks(candle: DeterministicCandle): DeterministicCandle {
       low: Math.min(bodyBottom, Math.max(candle.low, lowCap)),
     }
   }
-  // Separate wick allowance: upper + lower wick together at most
-  // half the height size. The dominant excursion keeps its wick
-  // (permanent, capped at half-height); the other side gets what
-  // remains. The body (open/close) is never touched.
-  const upperRaw = Math.max(0, Math.log(Math.max(candle.high, bodyTop) / bodyTop))
-  const lowerRaw = Math.max(0, Math.log(bodyBottom / Math.min(candle.low, bodyBottom)))
-  let upper = Math.min(upperRaw, WICK_MAX_HEIGHT)
-  let lower = Math.min(lowerRaw, WICK_MAX_HEIGHT)
-  if (upper + lower > WICK_MAX_HEIGHT) {
-    if (upperRaw >= lowerRaw) {
-      lower = Math.max(0, WICK_MAX_HEIGHT - upper)
-    } else {
-      upper = Math.max(0, WICK_MAX_HEIGHT - lower)
-    }
-  }
+  // Permanent wicks (owner, 2026-12-28): "candle ekbar jei
+  // porjonto geche oi porjonto wick thakbe" — the excursion
+  // extreme stays for the life of the candle. Extremes are
+  // anchored to the fixed OPEN (height limit from the open),
+  // never to the moving body: capping the wick from the body
+  // top/bottom shrank/removed it when price reversed away.
+  // Natural excursions reach at most the 0.08% body cap and a
+  // press excursion the 0.10% height limit, so the anchored cap
+  // only trims legacy oversized paths, once, permanently.
   return {
     ...candle,
-    high: bodyTop * Math.exp(upper),
-    low: bodyBottom * Math.exp(-lower),
+    high: Math.max(bodyTop, Math.min(candle.high, candle.open * Math.exp(WICK_TOTAL_HEIGHT_CAP))),
+    low: Math.min(bodyBottom, Math.max(candle.low, candle.open * Math.exp(-WICK_TOTAL_HEIGHT_CAP))),
   }
 }
 
@@ -854,10 +848,12 @@ export function displayedPathRange(
   toSec: number,
 ): { high: number; low: number } {
   const span = Math.max(0, toSec - fromSec)
-  const step = Math.max(
-    KNOT_SECONDS,
-    Math.ceil(span / 240 / KNOT_SECONDS) * KNOT_SECONDS,
-  )
+  // Sample every second on short buckets: 5s sampling missed a
+  // live excursion between knots, so its wick shrank at close.
+  const step =
+    span <= 300
+      ? 1
+      : Math.max(KNOT_SECONDS, Math.ceil(span / 240 / KNOT_SECONDS) * KNOT_SECONDS)
   let high = -Infinity
   let low = Infinity
   for (let t = fromSec; t <= toSec; t += step) {

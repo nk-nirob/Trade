@@ -2353,6 +2353,10 @@ export default function Trade({
             pair.symbol, pair.basePrice, marketEventsRef.current,
             timeframeSeconds, mergedRaw[0].time as number,
           ),
+        ).map((c) =>
+          capPressCandleRange(
+            c, marketEventsRef.current, (c.time as number) * 1000, timeframeSeconds,
+          ),
         )
         candlesRef.current = merged
         haCandlesRef.current =
@@ -2681,6 +2685,11 @@ export default function Trade({
               finalized.open = prevClose
               finalized.high = Math.max(finalized.high, prevClose)
               finalized.low = Math.min(finalized.low, prevClose)
+              const cappedFinalized = capPressCandleRange(
+                finalized, marketEventsRef.current, lastTime * 1000, candleSeconds,
+              )
+              finalized.high = cappedFinalized.high
+              finalized.low = cappedFinalized.low
               candles[candles.length - 1] = finalized
               pushToAll(finalized, updateHa(finalized, false))
               for (let t = lastTime + candleSeconds; t < bucket; t += candleSeconds) {
@@ -2692,6 +2701,11 @@ export default function Trade({
                 c.open = candles[candles.length - 1].close
                 c.high = Math.max(c.high, c.open)
                 c.low = Math.min(c.low, c.open)
+                const cappedC = capPressCandleRange(
+                  c, marketEventsRef.current, t * 1000, candleSeconds,
+                )
+                c.high = cappedC.high
+                c.low = cappedC.low
                 candles.push(c)
                 if (candles.length > SEED_CANDLES) candles.splice(0, candles.length - SEED_CANDLES)
                 // The series keeps every bar ever pushed (unlike the
@@ -2708,6 +2722,11 @@ export default function Trade({
               next.open = candles[candles.length - 1].close
               next.high = Math.max(next.high, next.open)
               next.low = Math.min(next.low, next.open)
+              const cappedNext = capPressCandleRange(
+                next, marketEventsRef.current, bucket * 1000, candleSeconds,
+              )
+              next.high = cappedNext.high
+              next.low = cappedNext.low
               candles.push(next)
               if (candles.length > SEED_CANDLES) candles.splice(0, candles.length - SEED_CANDLES)
               seriesBarCountRef.current += 1

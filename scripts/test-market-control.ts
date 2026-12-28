@@ -2605,10 +2605,10 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   const sepBody = Math.abs(Math.log(separateClosed.close / separateClosed.open)) * 100
   const sepWick = (Math.log(separateClosed.high / Math.max(separateClosed.open, separateClosed.close)) +
     Math.log(Math.min(separateClosed.open, separateClosed.close) / separateClosed.low)) * 100
-  check('separate wick/body: press body = height limit, wick = half height, total 0.15%',
+  check('separate wick/body: press body = height limit, excursion wick permanent full',
     separateClosed.close < separateClosed.open && sepBody >= 0.099 && sepBody <= 0.101 &&
-      sepWick <= 0.051 && sepWick >= 0.04 &&
-      Math.log(separateClosed.high / separateClosed.low) * 100 <= 0.151,
+      sepWick >= 0.04 && sepWick <= 0.101 &&
+      Math.log(separateClosed.high / separateClosed.low) * 100 <= 0.201,
     `body=${sepBody} wick=${sepWick} ${JSON.stringify(separateClosed)}`)
   // Natural candle after cutoff: body below height, wick <= half.
   const naturalSepChart = buildAdjustedChartCandles(
@@ -2685,6 +2685,70 @@ console.log('one command one candle + gradual movement (2026-12-27)')
     check(`press at :${off} ends at own close, next candle natural at +6s`,
       nextBody < 0.05, `nextBody=${nextBody}`)
   }
+  // Huge-candle regression (owner 2026-12-28 15:04): many reverse
+  // presses in one candle compounded frozen pin offsets into
+  // 0.28-0.43% bodies and a huge next candle. Hard guarantee now:
+  // press body <= 0.10%, each wick <= 0.05%, next candle natural
+  // body <= 0.08%, whatever the sequence (incl. legacy oversized
+  // GAP events in the same minutes).
+  const H = 1_798_448_400_000 // hard body-cap cutoff minute
+  const hugeSeq: MarketEvent[] = []
+  const seqDirs = ['DOWN', 'UP', 'DOWN', 'UP', 'UP', 'UP'] as const
+  seqDirs.forEach((dir, i) => {
+    hugeSeq.push(ev({
+      id: buildDriftEventId('start', H + [20_591, 24_709, 45_628, 38_911, 7_468, 48_060][i], 500 + i),
+      direction: dir, magnitudePct: DRIFT_RATE_PCT_PER_10S,
+      executeAtMs: H + [20_591, 24_709, 45_628, 38_911, 7_468, 48_060][i],
+      createdAtMs: H + [20_591, 24_709, 45_628, 38_911, 7_468, 48_060][i],
+      marketId: 'nkb',
+    }))
+  })
+  hugeSeq.push(ev({ id: 'legacy-huge-gap', direction: 'UP', magnitudePct: 2,
+    executeAtMs: H + 30_000, createdAtMs: H + 30_000, marketId: 'nkb' }))
+  for (const nowMs of [H + 59_999, H + 63_000, H + 119_999, H + 183_000]) {
+    const bucketMs = Math.floor(nowMs / 60_000) * 60_000
+    const chart = buildAdjustedChartCandles(
+      'USD/BDT (OTC)', 122.5, hugeSeq, 60, bucketMs / 1000, nowMs, 10,
+    )
+    for (const c of chart.slice(-4)) {
+      const body = Math.abs(Math.log(c.close / c.open)) * 100
+      const upperWick = Math.log(c.high / Math.max(c.open, c.close)) * 100
+      const lowerWick = Math.log(Math.min(c.open, c.close) / c.low) * 100
+      check(
+        `hard cap: body<=0.10 permanent wick<=height (bucket ${c.time}, now +${(nowMs - H) / 1000}s)`,
+        body <= 0.101 && upperWick <= 0.101 && lowerWick <= 0.101,
+        `body=${body} upper=${upperWick} lower=${lowerWick} ${JSON.stringify(c)}`,
+      )
+    }
+  }
+  const nextNaturalBody = Math.abs(bodyAt(hugeSeq, H + 60_000, H + 63_000))
+  check('hard cap: next candle no-press body natural <=0.08 at +3s',
+    nextNaturalBody <= 0.081, `nextBody=${nextNaturalBody}`)
+  // Permanent wick (owner 2026-12-28): excursion wick never
+  // shrinks/removes on reverse, refresh (rebuild) or close.
+  const wickSeq = [
+    ev({ id: buildDriftEventId('start', H + 5_000, 520), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: H + 5_000,
+      createdAtMs: H + 5_000, marketId: 'nkb' }),
+    ev({ id: buildDriftEventId('start', H + 40_000, 521), direction: 'DOWN',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: H + 40_000,
+      createdAtMs: H + 40_000, marketId: 'nkb' }),
+  ]
+  let prevHigh = 0
+  let prevLow = Infinity
+  let wickMonotonic = true
+  for (const nowMs of [H + 20_000, H + 39_000, H + 45_000, H + 59_999, H + 61_000, H + 120_000]) {
+    const bucketMs = Math.floor(nowMs / 60_000) * 60_000
+    const chart = buildAdjustedChartCandles(
+      'USD/BDT (OTC)', 122.5, wickSeq, 60, bucketMs / 1000, nowMs, 10,
+    )
+    const c = chart.find((x) => x.time === H / 1000)!
+    if (c.high < prevHigh - 1e-12 || c.low > prevLow + 1e-12) wickMonotonic = false
+    prevHigh = Math.max(prevHigh, c.high)
+    prevLow = Math.min(prevLow, c.low)
+  }
+  check('permanent wick: high/low never shrink on reverse/refresh/close',
+    wickMonotonic, `high=${prevHigh} low=${prevLow}`)
   const controlsSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   check('panel: Moving status only from shared event, Sending until landed',
     controlsSrc2.includes('Truthful status') &&

@@ -685,6 +685,24 @@ export const PRESS_SEPARATE_WICK_FROM_MS = SEPARATE_WICK_BODY_FROM_SEC * 1000
 export const PRESS_CONTROLLED_SPEED_FROM_MS = 1_798_448_400_000
 /** Max press glide speed (% per second), a little faster than normal. */
 export const MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC = 0.0075
+/**
+ * Hard minute-body cap (owner, 2026-12-28 15:04, frustrated):
+ * press before the last second still made a huge candle and the
+ * NEXT candle suddenly went huge with no press. Root cause was
+ * press-pin frozen offsets compounding across reversals (each
+ * superseded pin's total offset multiplied into later references),
+ * plus continuity chaining a detached open into a giant body.
+ * From 15:00 Dhaka this day the adjusted price itself is clamped
+ * inside its minute: body at most 0.10% in a control minute,
+ * 0.08% in a natural minute, measured from the previous minute's
+ * clamped close — so no event sequence, legacy oversized event,
+ * cache seam or continuity chain can render a huge candle or
+ * leak one into the next candle. Earlier closed candles keep
+ * their exact historical shape; uploaded-chart series stay
+ * exempt (they follow the uploaded picture).
+ */
+export const HARD_BODY_CAP_FROM_MS = 1_798_448_400_000
+export const NATURAL_BODY_CAP_PCT = 0.08
 
 export interface DriftSegment {
   direction: Direction
@@ -2188,7 +2206,16 @@ const closePinFactorsCache = new WeakMap<
   Map<string, { length: number; factors: ClosePinDetail[] }>
 >()
 
+const closePinsCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; pins: ClosePin[] }
+>()
+
 function closePins(events: readonly MarketEvent[]): ClosePin[] {
+  const cachedPins = closePinsCache.get(events)
+  if (cachedPins !== undefined && cachedPins.length === events.length) {
+    return cachedPins.pins
+  }
   const pins: ClosePin[] = [
     ...equalClosePins(events).map((pin) => ({
       kind: 'equal' as const,
@@ -2247,6 +2274,7 @@ function closePins(events: readonly MarketEvent[]): ClosePin[] {
   pins.sort(
     (a, b) => a.candleCloseMs - b.candleCloseMs || a.startMs - b.startMs,
   )
+  closePinsCache.set(events, { length: events.length, pins })
   return pins
 }
 
@@ -2272,14 +2300,40 @@ function closePinFactors(
     // offset; a later press in the SAME candle supersedes it, so
     // the superseded offset is excluded from this pin's open/close
     // references (it still applies between stop and re-press).
+    // Applying-pin accounting (owner huge-candle bug, 2026-12-28):
+    // a press pin's frozenFactor is its TOTAL offset versus the
+    // non-pin price for its candle, not an independent increment.
+    // Multiplying every superseded reversal pin into later
+    // references compounded the offset on each reverse press —
+    // bodies of 0.28-0.43% and a huge next candle. Only the FINAL
+    // press pin of each earlier candle carries forward; for this
+    // pin's start price the immediately preceding same-candle
+    // press (the one being reversed) is the applying offset.
+    const isFinalPressOfCandle = (j: number): boolean =>
+      !pins.some(
+        (other, k) =>
+          k > j &&
+          k < pinIndex &&
+          other.kind === 'press' &&
+          other.candleCloseMs === pins[j].candleCloseMs,
+      )
     let earlierPinFactor = 1
     let startPinFactor = 1
     for (let j = 0; j < pinIndex; j++) {
-      startPinFactor *= factors[j].frozenFactor
-      const superseded =
-        pins[j].kind === 'press' &&
-        pins[j].candleCloseMs === pin.candleCloseMs
-      if (!superseded) earlierPinFactor *= factors[j].frozenFactor
+      if (pins[j].kind === 'press') {
+        if (!isFinalPressOfCandle(j)) continue
+        if (pins[j].candleCloseMs === pin.candleCloseMs) {
+          // Same-candle predecessor: applies at this pin's start
+          // (actual price being reversed from), superseded after.
+          startPinFactor *= factors[j].frozenFactor
+        } else {
+          earlierPinFactor *= factors[j].frozenFactor
+          startPinFactor *= factors[j].frozenFactor
+        }
+      } else {
+        earlierPinFactor *= factors[j].frozenFactor
+        startPinFactor *= factors[j].frozenFactor
+      }
     }
     const refMs = pin.candleCloseMs - 1
     const refPrice =
@@ -2367,10 +2421,18 @@ function closePinFactors(
     // terminates at its own candle close (no next-candle leak).
     let effectiveEndMs = pin.endMs
     if (pin.kind === 'press' && pin.controlledSpeed && startPrice > 0) {
+      // Hold at the height target when already beyond it that way
+      // — but never beyond it: holding an overshoot startPrice as
+      // the level rendered a body larger than the height size.
       effectiveLevel =
         pin.direction === 'DOWN'
           ? Math.min(effectiveLevel, startPrice)
           : Math.max(effectiveLevel, startPrice)
+      if (pin.direction === 'UP') {
+        effectiveLevel = Math.min(effectiveLevel, level)
+      } else {
+        effectiveLevel = Math.max(effectiveLevel, level)
+      }
       const distance = Math.abs(Math.log(effectiveLevel / startPrice))
       const minDurationMs =
         (distance / (MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC / 100)) * 1000
@@ -2417,8 +2479,8 @@ function closePinFactors(
   return factors
 }
 
-/** Adjusted price of one market at `atMs` (epoch ms). */
-export function adjustedPriceAtMs(
+/** Raw adjusted price before the hard minute-body cap. */
+function rawAdjustedPriceAtMs(
   symbol: string,
   basePrice: number,
   events: readonly MarketEvent[],
@@ -2488,6 +2550,139 @@ export function adjustedPriceAtMs(
     if (progress > 0) price *= Math.pow(factors[i].factor, progress)
   }
   return price
+}
+
+const minuteControlCache = new WeakMap<
+  readonly MarketEvent[],
+  { length: number; byMinute: Map<number, boolean> }
+>()
+
+/** True when a minute contains any Admin control event/pin. */
+function minuteHasControl(
+  events: readonly MarketEvent[],
+  minuteStartMs: number,
+): boolean {
+  let cache = minuteControlCache.get(events)
+  if (cache === undefined || cache.length !== events.length) {
+    cache = { length: events.length, byMinute: new Map() }
+    minuteControlCache.set(events, cache)
+  }
+  const hit = cache.byMinute.get(minuteStartMs)
+  if (hit !== undefined) return hit
+  const result = computeMinuteHasControl(events, minuteStartMs)
+  cache.byMinute.set(minuteStartMs, result)
+  return result
+}
+
+function computeMinuteHasControl(
+  events: readonly MarketEvent[],
+  minuteStartMs: number,
+): boolean {
+  const minuteEndMs = minuteStartMs + MINUTE_MS
+  for (const e of events) {
+    if (!isAppliedEvent(e)) continue
+    if (e.executeAtMs >= minuteStartMs && e.executeAtMs < minuteEndMs) {
+      return true
+    }
+  }
+  for (const seg of driftSegments(events)) {
+    const segEnd = seg.endMs ?? seg.closeMs ?? seg.startMs
+    if (seg.startMs < minuteEndMs && segEnd > minuteStartMs) return true
+  }
+  for (const pin of closePins(events)) {
+    if (pin.candleCloseMs > minuteStartMs && pin.candleCloseMs <= minuteEndMs) {
+      return true
+    }
+  }
+  return false
+}
+
+function minuteBodyCapPct(
+  events: readonly MarketEvent[],
+  minuteStartMs: number,
+): number {
+  return minuteHasControl(events, minuteStartMs)
+    ? CANDLE_HEIGHT_LIMIT_PCT
+    : NATURAL_BODY_CAP_PCT
+}
+
+// Keyed by event-set signature (not array identity) so a fresh
+// Firestore snapshot of the same events reuses the chained refs
+// instead of re-walking every minute since the cutoff.
+const minuteReferenceCache = new Map<string, Map<number, number>>()
+
+/**
+ * Displayed open reference for a minute: the previous minute's
+ * CLAMPED close, chained from the hard-cap cutoff. Pure function
+ * of the shared event set — identical on every device, and the
+ * next candle always starts from the capped close, so a press
+ * can never leak a huge body into it.
+ */
+function minuteOpenReference(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  minuteStartMs: number,
+): number {
+  const key = `${eventsSignature(events)}|${symbol}|${basePrice}`
+  let refs = minuteReferenceCache.get(key)
+  if (refs === undefined) {
+    if (minuteReferenceCache.size > 8) minuteReferenceCache.clear()
+    refs = new Map()
+    minuteReferenceCache.set(key, refs)
+  }
+  const hit = refs.get(minuteStartMs)
+  if (hit !== undefined) return hit
+  let startMinute = HARD_BODY_CAP_FROM_MS
+  let reference = rawAdjustedPriceAtMs(
+    symbol,
+    basePrice,
+    events,
+    HARD_BODY_CAP_FROM_MS - 1,
+  )
+  for (const [minute, value] of refs) {
+    if (minute <= minuteStartMs && minute > startMinute) {
+      startMinute = minute
+      reference = value
+    }
+  }
+  refs.set(startMinute, reference)
+  for (let m = startMinute; m < minuteStartMs; m += MINUTE_MS) {
+    const cap = minuteBodyCapPct(events, m) / 100
+    const rawClose = rawAdjustedPriceAtMs(symbol, basePrice, events, m + MINUTE_MS - 1)
+    reference = Math.min(
+      reference * Math.exp(cap),
+      Math.max(reference * Math.exp(-cap), rawClose),
+    )
+    refs.set(m + MINUTE_MS, reference)
+  }
+  return reference
+}
+
+/**
+ * Adjusted price of one market at `atMs` (epoch ms), hard-capped
+ * inside its minute from HARD_BODY_CAP_FROM_MS (see above):
+ * control minute body <= 0.10%, natural minute body <= 0.08%,
+ * from the previous clamped close. Entry, settlement, live and
+ * closed candles all read this one price, so they always agree.
+ */
+export function adjustedPriceAtMs(
+  symbol: string,
+  basePrice: number,
+  events: readonly MarketEvent[],
+  atMs: number,
+): number {
+  const raw = rawAdjustedPriceAtMs(symbol, basePrice, events, atMs)
+  if (atMs < HARD_BODY_CAP_FROM_MS) return raw
+  if (activeUploadedChart(symbol) !== null) return raw
+  const minuteStartMs = Math.floor(atMs / MINUTE_MS) * MINUTE_MS
+  const reference = minuteOpenReference(symbol, basePrice, events, minuteStartMs)
+  if (!(reference > 0) || !Number.isFinite(raw)) return raw
+  const cap = minuteBodyCapPct(events, minuteStartMs) / 100
+  return Math.min(
+    reference * Math.exp(cap),
+    Math.max(reference * Math.exp(-cap), raw),
+  )
 }
 
 /**
@@ -2574,8 +2769,25 @@ function shapeRangeWicks(
   close: number,
   range: { high: number; low: number },
   bucketStartSec = 0,
+  events: readonly MarketEvent[] = [],
+  bucketSeconds = 60,
 ): void {
   if (activeUploadedChart(symbol) !== null) return
+  // Permanent press wick (owner, 2026-12-28): candle jei porjonto
+  // geche oi porjonto wick thakbe. A press excursion to the height
+  // limit that then reverses keeps its FULL excursion as wick —
+  // the half-height wick cap is for natural candles only and must
+  // never trim a formed press wick on reverse/refresh/close.
+  const bucketStartMs = bucketStartSec * 1000
+  const bucketEndMs = bucketStartMs + bucketSeconds * 1000
+  const hasPress = driftSegments(events).some(
+    (seg) =>
+      seg.heightTarget &&
+      seg.closeMs !== null &&
+      seg.startMs < bucketEndMs &&
+      seg.closeMs > bucketStartMs,
+  )
+  if (hasPress) return
   const shaped = shapeWicks({ time: bucketStartSec, open, high: range.high, low: range.low, close })
   range.high = shaped.high
   range.low = shaped.low
@@ -2606,13 +2818,34 @@ export function capPressCandleRange<
   // the full 0.10% height limit and the wick is separate, at most
   // half the height size (0.05% both sides together) — total at
   // most 0.15%. The wick never trims the body.
-  const hasSeparatePress = segments.some(
+  // Separate-era buckets ALWAYS get permanent-wick shaping, press
+  // or not: continuity chaining in Trade (backfill/roll) expands
+  // high/low to the chained open after the builder shaped them,
+  // which could resurrect a giant wick or shrink a formed one.
+  const hasPressSegment = segments.some(
     (seg) =>
-      seg.separateWickBody &&
+      seg.heightTarget &&
       seg.closeMs !== null &&
       seg.startMs < bucketEndMs &&
       seg.closeMs > bucketStartMs,
   )
+  if (hasPressSegment && bucketStartMs >= SEPARATE_WICK_BODY_FROM_SEC * 1000) {
+    // Permanent press wick: keep the full excursion extreme.
+    return {
+      ...candle,
+      high: Math.max(candle.high, candle.open, candle.close),
+      low: Math.min(candle.low, candle.open, candle.close),
+    }
+  }
+  const hasSeparatePress =
+    bucketStartMs >= SEPARATE_WICK_BODY_FROM_SEC * 1000 ||
+    segments.some(
+      (seg) =>
+        seg.separateWickBody &&
+        seg.closeMs !== null &&
+        seg.startMs < bucketEndMs &&
+        seg.closeMs > bucketStartMs,
+    )
   if (hasSeparatePress) {
     const shaped = shapeWicks({
       time: Math.floor(bucketStartMs / 1000),
@@ -2684,10 +2917,12 @@ function adjustedPathRange(
   toMs: number,
 ): { high: number; low: number } {
   const spanSec = Math.max(0, Math.floor((toMs - fromMs) / 1000))
-  const stepSec = Math.max(
-    KNOT_SECONDS,
-    Math.ceil(spanSec / 240 / KNOT_SECONDS) * KNOT_SECONDS,
-  )
+  // Every second on short buckets so a live wick excursion between
+  // 5s knots survives into the closed candle (permanent wick).
+  const stepSec =
+    spanSec <= 300
+      ? 1
+      : Math.max(KNOT_SECONDS, Math.ceil(spanSec / 240 / KNOT_SECONDS) * KNOT_SECONDS)
   let high = -Infinity
   let low = Infinity
   for (let t = fromMs; t <= toMs; t += stepSec * 1000) {
@@ -2776,6 +3011,23 @@ function includeEventExtremes(
       if (price < range.low) range.low = price
     }
   }
+  // Press-pin glide extremes: start/terminate/glide-end instants,
+  // so the furthest press excursion stays as a permanent wick
+  // after a reverse, refresh or close.
+  for (const seg of driftSegments(events)) {
+    if (!seg.heightTarget || seg.closeMs === null) continue
+    for (const instantMs of [
+      seg.startMs,
+      Math.min(seg.endMs ?? seg.closeMs, seg.closeMs),
+      Math.min(pressGlideEndMs(seg), seg.closeMs),
+      seg.closeMs - 1,
+    ]) {
+      if (instantMs <= fromMs || instantMs > toMs) continue
+      const price = adjustedPriceAtMs(symbol, basePrice, events, instantMs)
+      if (price > range.high) range.high = price
+      if (price < range.low) range.low = price
+    }
+  }
   // Uploaded-chart extremes: the instants the uploaded path touches
   // a row high/low, so the uploaded wicks appear exactly (with any
   // event multiplier on top) at the base interval and above.
@@ -2809,7 +3061,7 @@ export function adjustedFiveSecondCandle(
     low: Math.min(path.low, open, close),
   }
   includeEventExtremes(symbol, basePrice, events, startSec * 1000, (endSec + 1) * 1000 - 1, range)
-  shapeRangeWicks(symbol, open, close, range, startSec)
+  shapeRangeWicks(symbol, open, close, range, startSec, events, KNOT_SECONDS)
   return capPressCandleRange(
     { time: startSec, open, high: range.high, low: range.low, close },
     events,
@@ -2886,7 +3138,7 @@ export function adjustedClosedCandle(
     }
     const range = { high, low }
     includeEventExtremes(symbol, basePrice, events, bucketStartSec * 1000, endSec * 1000 - 1, range)
-    shapeRangeWicks(symbol, open, close, range, bucketStartSec)
+    shapeRangeWicks(symbol, open, close, range, bucketStartSec, events, bucketSeconds)
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   } else {
     const bucketStartMs = bucketStartSec * 1000
@@ -2909,7 +3161,7 @@ export function adjustedClosedCandle(
       low: Math.min(path.low, open, close),
     }
     includeEventExtremes(symbol, basePrice, events, bucketStartMs, bucketEndMs - 1, range)
-    shapeRangeWicks(symbol, open, close, range, bucketStartSec)
+    shapeRangeWicks(symbol, open, close, range, bucketStartSec, events, bucketSeconds)
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
   candle = capPressCandleRange(candle, events, bucketStartSec * 1000, bucketSeconds)
@@ -2947,7 +3199,7 @@ export function adjustedLiveCandle(
     low: Math.min(path.low, open, close),
   }
   includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
-  shapeRangeWicks(symbol, open, close, range, bucketStartSec)
+  shapeRangeWicks(symbol, open, close, range, bucketStartSec, events, bucketSeconds)
   return capPressCandleRange(
     { time: bucketStartSec, open, high: range.high, low: range.low, close },
     events,
