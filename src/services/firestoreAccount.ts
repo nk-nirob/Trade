@@ -48,6 +48,11 @@ import {
   validPersistedAccount,
 } from './accountSync'
 import { recordSyncDiagnostic, syncErrorCode, uidTail } from './syncDiagnostics'
+import {
+  clearSyncQuotaBackoff,
+  noteSyncQuotaError,
+  syncQuotaBackoffRemainingMs,
+} from './syncQuota'
 
 const STATE_DOC_ID = 'state'
 
@@ -223,7 +228,10 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     const existingTimer = this.saveTimers.get(userId)
     if (existingTimer) clearTimeout(existingTimer)
     const waited = Date.now() - (this.pendingSince.get(userId) ?? Date.now())
-    const backoff = this.saveBackoffMs.get(userId) ?? 0
+    const backoff = Math.max(
+      this.saveBackoffMs.get(userId) ?? 0,
+      syncQuotaBackoffRemainingMs(),
+    )
     const delay = Math.max(backoff, Math.min(700, Math.max(0, 3000 - waited)))
     const timer = setTimeout(() => {
       this.saveTimers.delete(userId)
@@ -317,6 +325,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           accountContentFingerprint(written),
         )
         this.saveBackoffMs.delete(account.userId)
+        clearSyncQuotaBackoff()
         this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
         recordSyncDiagnostic('account-save-landed', {
           uidTail: uidTail(account.userId),
@@ -343,11 +352,10 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           code === 'deadline-exceeded' ||
           code === 'unavailable'
         ) {
-          const prev = this.saveBackoffMs.get(account.userId) ?? 0
-          this.saveBackoffMs.set(
-            account.userId,
-            Math.min(120_000, prev > 0 ? prev * 2 : 15_000),
-          )
+          // ONE global pause (2m -> 10m -> 30m -> 1h for daily
+          // quota) shared by trade publish/fetch/cleanup too.
+          const pauseMs = noteSyncQuotaError(code)
+          this.saveBackoffMs.set(account.userId, pauseMs)
           return 'retry'
         }
         if (attempt < 1 && code === 'aborted') {
@@ -397,10 +405,12 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       writeMirror(trimAccountForSync(written), true)
       this.lastLandedFingerprint.set(account.userId, accountContentFingerprint(written))
       this.saveBackoffMs.delete(account.userId)
+      clearSyncQuotaBackoff()
       this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
       recordSyncDiagnostic('account-save-legacy-landed', { uidTail: uidTail(account.userId) })
       return true
     } catch (err) {
+      noteSyncQuotaError(syncErrorCode(err))
       recordSyncDiagnostic('account-save-legacy-failed', { uidTail: uidTail(account.userId), code: syncErrorCode(err) })
       return false
     }

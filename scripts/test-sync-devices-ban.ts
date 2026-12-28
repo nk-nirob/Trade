@@ -838,8 +838,8 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(fpA === fpB, 'content fingerprint ignores version/writer/updatedAt (echo dedupe)')
   assert(fa.includes('scheduleDrain') && fa.includes('lastLandedFingerprint') && fa.includes('saveBackoffMs'),
     'account saves debounce/coalesce, dedupe landed, backoff on quota')
-  assert(fa.includes('resource-exhausted') && fa.includes('120_000'),
-    'resource-exhausted backs off to 120s cap, never hammered')
+  assert(fa.includes('resource-exhausted') && fa.includes('noteSyncQuotaError(code)'),
+    'resource-exhausted enters global quota backoff, never hammered')
   const engineSrc = readFileSync('src/services/TradeEngine.ts', 'utf8')
   assert(engineSrc.includes('confirmAccountSaved') && engineSrc.includes('Own-save echo'),
     'engine own-save echo advances base only, never re-saves')

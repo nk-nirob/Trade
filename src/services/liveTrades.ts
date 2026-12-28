@@ -27,6 +27,7 @@ import { getFirebase } from '../config/firebase'
 import type { LiveTradeDoc } from './marketControl'
 import { serverNowMs } from './serverClock'
 import { publishAutoContribution } from './autoTotals'
+import { noteSyncQuotaError, syncQuotaBackoffRemainingMs } from './syncQuota'
 
 export const LIVE_TRADES_COLLECTION = 'liveTrades'
 
@@ -35,6 +36,8 @@ export const LIVE_TRADES_COLLECTION = 'liveTrades'
  * retries — a silently unpublished trade never reaches Auto Mode
  * totals (the owner's equal $1/$1 test). */
 export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
+  // Global quota backoff: no live-total writes during the pause.
+  if (syncQuotaBackoffRemainingMs() > 0) return false
   // Both paths attempted and awaited: Admin merges liveTrades +
   // autoTradeTotals deduped by trade id, so either landing shows
   // the trade; fire-and-forget contribution failures were silent.
@@ -63,7 +66,12 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
           : {}),
       })
       liveLanded = true
-    } catch {
+    } catch (err) {
+      // Quota/transient: pause globally, do not retry shape variants.
+      const code = (err as { code?: unknown } | null)?.code
+      if (typeof code === 'string' && noteSyncQuotaError(code) > 0) {
+        return false
+      }
       // Older published rules reject the timeframeSeconds field —
       // retry without it so live totals/Auto keep working until
       // the owner publishes the latest rules.

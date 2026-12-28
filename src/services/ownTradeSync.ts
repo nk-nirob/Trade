@@ -43,6 +43,11 @@ import { recordSyncDiagnostic, syncErrorCode, uidTail } from './syncDiagnostics'
 import { cleanFirestoreValue } from './firestoreAccount'
 import { serverNowMs } from './serverClock'
 import {
+  clearSyncQuotaBackoff,
+  noteSyncQuotaError,
+  syncQuotaBackoffRemainingMs,
+} from './syncQuota'
+import {
   cleanupDeleteBudget,
   nextCleanupDelayMs,
   selectTradeDocsToDelete,
@@ -186,6 +191,7 @@ async function publishToChannel(
       }
       tx.set(ref, minimalTradePayload(uid, ownRecord, ownPosition))
     })
+    clearSyncQuotaBackoff()
     return 'landed'
   } catch (err) {
     // Transaction contention (same trade publishing from desktop +
@@ -208,6 +214,7 @@ async function publishToChannel(
     if (isPermissionDenied(err)) {
       try {
         await setDoc(tradeDoc(uid, ownRecord.id, channel), legacyTradePayload(uid, ownRecord, ownPosition))
+        clearSyncQuotaBackoff()
         return 'landed'
       } catch (legacyErr) {
         console.warn(
@@ -216,6 +223,8 @@ async function publishToChannel(
         )
       }
     }
+    // Quota/transient: ONE global pause for every sync path.
+    noteSyncQuotaError(errorCode(err))
     console.warn(
       `[cryptonixx] trade sync publish failed (${errorCode(err)}), whole-account fallback carries it:`,
       err,
@@ -232,6 +241,9 @@ export async function publishOwnTrade(
   record: TradeRecord,
   position?: Position,
 ): Promise<boolean> {
+  // Global quota backoff: no publish attempt (and no failure spam)
+  // until the pause ends; caller retries the OPEN/new settlement.
+  if (syncQuotaBackoffRemainingMs() > 0) return false
   if (!authMatches(uid, 'trade-publish')) return false
   const key = `${uid}:${record.id}:${record.status}:${record.pnlUsd ?? ''}:${position?.entryPriceUsd ?? ''}`
   if (landedPublishKeys.has(key)) return true
@@ -378,6 +390,7 @@ function writeCleanupState(uid: string, state: CleanupState): void {
  */
 export function scheduleTradeRetentionCleanup(uid: string): void {
   if (!uid || uid.startsWith('local-guest-') || cleanupRunningFor.has(uid)) return
+  if (syncQuotaBackoffRemainingMs() > 0) return
   const now = serverNowMs()
   const state = readCleanupState(uid)
   const budget = cleanupDeleteBudget(state.deletedToday)
@@ -399,6 +412,7 @@ export function scheduleTradeRetentionCleanup(uid: string): void {
       })
     })
     .catch((err: unknown) => {
+      noteSyncQuotaError(errorCode(err))
       const fresh = readCleanupState(uid)
       writeCleanupState(uid, {
         ...fresh,
@@ -465,6 +479,7 @@ function entriesFromDocs(
 
 /** One-shot fetch: OPEN trades by status first, then newest. */
 export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
+  if (syncQuotaBackoffRemainingMs() > 0) return []
   if (!authMatches(uid, 'trade-fetch')) return []
   const { db } = getFirebase()
   // Fetch by status/expiry scope first: where(status == OPEN) can
@@ -481,6 +496,7 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
       )
       found.push(...entriesFromDocs(uid, openSnap.docs))
     } catch (err) {
+      noteSyncQuotaError(errorCode(err))
       openFailed = true
       recordSyncDiagnostic('trade-fetch-open-failed', {
         uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
@@ -493,6 +509,7 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
       )
       found.push(...entriesFromDocs(uid, recentSnap.docs))
     } catch (err) {
+      noteSyncQuotaError(errorCode(err))
       recordSyncDiagnostic('trade-fetch-recent-failed', {
         uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
       })
@@ -560,6 +577,7 @@ export function subscribeOwnTrades(
               if (entries.length > 0) onEntries(entries)
             },
             (err) => {
+              noteSyncQuotaError(errorCode(err))
               recordSyncDiagnostic('trade-subscribe-failed', {
                 uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
               })

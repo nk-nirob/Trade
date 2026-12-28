@@ -240,6 +240,8 @@ import type {
 } from '../types'
 import { formatClock, formatCountdown, formatUsd } from '../lib/format'
 import { visibleTradeHistory } from '../lib/tradeHistoryView'
+import { TradePublishTracker } from '../lib/tradePublish'
+import { syncQuotaBackoffRemainingMs } from '../services/syncQuota'
 
 /**
  * Candles kept per timeframe (seeded + live ticks). 2000 gives a long
@@ -1930,18 +1932,26 @@ export default function Trade({
   // account save queued/retried, and settlement credits once on
   // every device. All accounts, Demo and Live.
   const publishedOwnTradeKeysRef = useRef(new Set<string>())
+  const ownTradeRetryAtRef = useRef(new Map<string, number>())
+  const ownTradeTrackerRef = useRef<{ uid: string; tracker: TradePublishTracker } | null>(null)
+  const ownTradeFallbackAtRef = useRef(0)
   useEffect(() => {
     // Leftover anonymous sessions are being deleted: publishing as
     // them only earns permission-denied noise. Registered accounts
     // sync per-trade; the whole-account save below is the fallback.
     if (!user || isLocalGuest || isAnonymous || !snapshot) return
+    if (ownTradeTrackerRef.current?.uid !== user.uid) {
+      ownTradeTrackerRef.current = {
+        uid: user.uid,
+        tracker: new TradePublishTracker(serverNowMs()),
+      }
+      publishedOwnTradeKeysRef.current.clear()
+      ownTradeRetryAtRef.current.clear()
+    }
+    const tracker = ownTradeTrackerRef.current.tracker
     const openById = new Map(snapshot.openPositions.map((p) => [p.id, p]))
     const historyIds = new Set(snapshot.history.map((record) => record.id))
-    const entries = snapshot.history
-      .filter((record) => record.status === 'OPEN' || openById.has(record.id))
-      .concat(
-        snapshot.history.filter((record) => record.status === 'CLOSED').slice(0, 20),
-      )
+    const candidates = snapshot.history
       // An open position whose history record was lost still travels:
       // synthesize its OPEN record so every device shows the trade.
       .concat(
@@ -1966,31 +1976,60 @@ export default function Trade({
             localTimeTrade: pos.localTimeTrade,
           })),
       )
+    // ONLY open trades + new settlements publish. Old CLOSED
+    // history is never republished (2026-12-28 console: last-20
+    // closed republish storm exhausted the daily quota).
+    const entries = tracker.observe(candidates)
+    const retryTimers: Array<ReturnType<typeof setTimeout>> = []
     const publishAll = () => {
+      const nowMs = Date.now()
+      let nextRetryAt = Number.POSITIVE_INFINITY
       for (const record of entries) {
         const key = `${record.id}:${record.status}`
         if (publishedOwnTradeKeysRef.current.has(key)) continue
+        const retryAt = ownTradeRetryAtRef.current.get(key) ?? 0
+        if (retryAt > nowMs) {
+          nextRetryAt = Math.min(nextRetryAt, retryAt)
+          continue
+        }
+        // Claim before the async write; a failure keeps the key
+        // with a retry time instead of forgetting it (forgetting
+        // made every snapshot retry every failed trade at once).
         publishedOwnTradeKeysRef.current.add(key)
         void publishOwnTrade(user.uid, record, openById.get(record.id)).then(
           (landed) => {
-            if (!landed) {
-              publishedOwnTradeKeysRef.current.delete(key)
-              // Fallback (the original all-device path): re-queue
-              // the whole-account state save so the running trade
-              // + exact balance still reach every device even if
-              // the per-trade doc is denied. No UI notice: sync
-              // retries quietly in the background.
+            if (landed) {
+              ownTradeRetryAtRef.current.delete(key)
+              tracker.markLanded(record.id, record.status)
+              return
+            }
+            publishedOwnTradeKeysRef.current.delete(key)
+            const pauseMs = Math.max(syncQuotaBackoffRemainingMs(), 60_000)
+            ownTradeRetryAtRef.current.set(key, Date.now() + pauseMs)
+            retryTimers.push(setTimeout(publishAll, pauseMs))
+            // Fallback (the original all-device path): re-queue the
+            // whole-account save at most once a minute, and never
+            // during quota backoff (that save would fail too).
+            if (
+              syncQuotaBackoffRemainingMs() === 0 &&
+              Date.now() - ownTradeFallbackAtRef.current >= 60_000
+            ) {
+              ownTradeFallbackAtRef.current = Date.now()
               const mirror = persistence.loadAccount(user.uid)
               if (mirror) persistence.saveAccount(mirror)
             }
           },
         )
       }
+      if (Number.isFinite(nextRetryAt)) {
+        retryTimers.push(
+          setTimeout(publishAll, Math.max(1000, nextRetryAt - Date.now())),
+        )
+      }
     }
     publishAll()
-    const retryTimer = setInterval(publishAll, 15000)
     return () => {
-      clearInterval(retryTimer)
+      retryTimers.forEach(clearTimeout)
     }
   }, [snapshot, user, isLocalGuest, isAnonymous, persistence])
 
