@@ -330,15 +330,24 @@ export class DemoTradingService implements TradingService {
 
   /** Snapshot in-memory state so the persistence layer can save it. */
   snapshot(): { positions: Position[]; history: TradeRecord[] } {
+    // OPEN positions + newest 500 history only: closed positions and
+    // unlimited history bloated demoAccount/state past Firestore's
+    // 1 MiB doc limit and every cross-device save failed (2026-12-28).
     return {
-      positions: [...this.positions.values()],
-      history: [...this.history],
+      positions: [...this.positions.values()].filter((p) => p.status === 'OPEN'),
+      history: [...this.history]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 500),
     }
   }
 
   /** Restore previously persisted state (e.g. after a page refresh). */
   restore(state: { positions: Position[]; history: TradeRecord[] }): void {
-    this.positions = new Map(state.positions.map((p) => [p.id, p]))
+    this.positions = new Map(
+      state.positions.filter((p) => p.status === 'OPEN').map((p) => [p.id, p]),
+    )
     this.history = [...state.history]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 500)
   }
 }

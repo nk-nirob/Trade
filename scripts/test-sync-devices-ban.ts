@@ -21,7 +21,10 @@ import {
   mergeRemoteTradeRecords,
   reconcileAccountState,
   realLedgerStateWrite,
+  accountPayloadBytes,
+  minimalTradeRecord,
   shouldAdoptRemoteAccount,
+  trimAccountForSync,
   validPersistedAccount,
 } from '../src/services/accountSync.ts'
 import {
@@ -450,7 +453,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(tradeSrc.includes('serverBehindLocal'), 'server snapshot behind stale local counter still force-adopts when clean')
   assert(firestoreSrc.includes('getDocFromServer'), 'login hydrate reads server, not cache')
   assert(firestoreSrc.includes('snap.metadata.fromCache'), 'cache snapshot never poses as server truth')
-  assert(firestoreSrc.includes('attempt < 6'), 'account save retries so desktop trade reaches server')
+  assert(firestoreSrc.includes('attempt < 3') && firestoreSrc.includes('pendingSaves'), 'account save retries latest state so desktop trade reaches server')
   assert(firestoreSrc.includes('onAccountSaved'), 'landed save/merge notifies engine, base advances')
 }
 
@@ -788,6 +791,45 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'user panel warns on multiple login and banned account')
   assert(trade.includes('subscribeAccount(user.uid'), 'trade page live-subscribes account state')
   assert(!trade.includes('Candle closes at ${') && trade.includes('const candleCloseChipLabel = formatCountdown(candleCloseRemainingMs)'), 'user chart chip is small countdown only')
+}
+
+// --------------------------------- oversized state / sync diagnostics
+{
+  const hugeHistory = Array.from({ length: 5000 }, (_, i) => ({
+    id: `h-${i}`, userId: 'u1', symbol: 'USD/BDT (OTC)', side: 'BUY' as const,
+    direction: 'UP' as const, amountUsd: 1, priceUsd: 122, status: 'CLOSED' as const,
+    pnlUsd: 0.9, createdAt: 1_000_000 + i, accountMode: 'real' as const,
+    junk: 'x'.repeat(500),
+  }))
+  const huge = account({
+    history: hugeHistory as never,
+    positions: [
+      { ...pos('open-1', 1, 'real'), status: 'OPEN' as const },
+      { ...pos('closed-1', 1, 'real'), status: 'CLOSED' as const },
+    ],
+  })
+  const trimmed = trimAccountForSync(huge)
+  assert(trimmed.history.length === 500 && trimmed.history[0].id === 'h-4999',
+    'state trim keeps newest 500 history, never unlimited')
+  assert(trimmed.positions.length === 1 && trimmed.positions[0].id === 'open-1',
+    'state trim keeps OPEN positions only, closed positions shed')
+  assert(accountPayloadBytes(trimmed) < 650_000 && !JSON.stringify(trimmed).includes('junk'),
+    'trimmed state payload under byte budget, unknown fields stripped')
+  assert(!('junk' in minimalTradeRecord(hugeHistory[0] as never)),
+    'minimal trade record whitelists fields')
+  const fa = readFileSync('src/services/firestoreAccount.ts', 'utf8')
+  assert(fa.includes('pendingSaves') && fa.includes('drainSaves') && !fa.includes('saveQueue'),
+    'account save queue coalesces to latest, never blocked behind old saves')
+  assert(fa.includes('account-save-auth-mismatch') && fa.includes('payloadBytes'),
+    'account save diagnostic records auth uid + payload bytes')
+  const own = readFileSync('src/services/ownTradeSync.ts', 'utf8')
+  assert(own.includes("where('status', '==', 'OPEN')") && own.includes('minimalTradePayload'),
+    'trade fetch/subscribe by OPEN status with minimal doc')
+  assert(own.includes('trade-publish-landed') && own.includes('trade-subscribe-failed') && own.includes('authMatches'),
+    'trade publish/subscribe diagnostic + auth uid check')
+  const diag = readFileSync('src/services/syncDiagnostics.ts', 'utf8')
+  assert(diag.includes('SYNC_BUNDLE_VERSION') && diag.includes('cryptonixx:sync-diagnostic'),
+    'sync diagnostic records bundle version')
 }
 
 }

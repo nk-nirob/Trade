@@ -38,12 +38,15 @@ import type { AccountPersistence, PersistedAccount } from './persistence'
 import { serverNowMs } from './serverClock'
 import {
   accountBaseSyncVersion,
+  accountPayloadBytes,
   accountSyncVersion,
   isPermissionDenied,
   legacyAccountStatePayload,
   mergeConcurrentAccounts,
+  trimAccountForSync,
   validPersistedAccount,
 } from './accountSync'
+import { recordSyncDiagnostic, syncErrorCode, uidTail } from './syncDiagnostics'
 
 const STATE_DOC_ID = 'state'
 
@@ -65,7 +68,8 @@ function readMirror(userId: string): PersistedAccount | null {
   }
 }
 
-function writeMirror(account: PersistedAccount, force = false): void {
+function writeMirror(rawAccount: PersistedAccount, force = false): void {
+  const account = trimAccountForSync(rawAccount)
   try {
     // Never let a stale LOCAL state overwrite a newer mirror. A
     // server state (force) always wins on login, even when this
@@ -107,12 +111,30 @@ export function cleanFirestoreValue(value: unknown): unknown {
 }
 
 function firestorePayload(account: PersistedAccount): Record<string, unknown> {
-  return cleanFirestoreValue(account) as Record<string, unknown>
+  // Trimmed (open positions + newest 500 history, whitelisted
+  // fields): an oversized state doc fails every save at Firestore's
+  // 1 MiB limit and balance/trades never sync (2026-12-28).
+  return cleanFirestoreValue(trimAccountForSync(account)) as Record<string, unknown>
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(Object.assign(new Error('sync timeout'), { code: 'deadline-exceeded' })), ms),
+    ),
+  ])
 }
 
 export class FirestoreAccountPersistence implements AccountPersistence {
-  /** Serialises saves per user so transactions land in order. */
-  private saveQueue: Promise<void> = Promise.resolve()
+  /**
+   * Coalescing save queue: only the LATEST pending account per user
+   * is kept. The old serial queue ran every persist() in order, so
+   * one slow/failing save blocked every later trade/balance update
+   * behind minutes of retries (2026-12-28).
+   */
+  private pendingSaves = new Map<string, PersistedAccount>()
+  private drainingSaves = new Set<string>()
   private savedListeners = new Map<string, Set<(account: PersistedAccount) => void>>()
 
   /** Notify when a save/merge has actually landed on the server. */
@@ -132,33 +154,68 @@ export class FirestoreAccountPersistence implements AccountPersistence {
 
   saveAccount(account: PersistedAccount): void {
     writeMirror(account)
-    // Local guests are device-only: never write their state to
-    // Firestore (denied writes + guest contamination of sync).
     if (isLocalGuestId(account.userId)) return
-    // Transactional server write (2026-12-26 cross-device fix): if
-    // another device saved a newer version than this edit was built
-    // on, merge instead of overwriting — a stale phone can never
-    // clobber the balance/trades from the PC, and vice versa. The
-    // merged state comes back through subscribeAccount and every
-    // device adopts it, so all devices converge on one balance.
-    this.saveQueue = this.saveQueue.then(async () => {
-      // A desktop trade must reach the server for the phone to see
-      // it: retry transient transaction failures instead of logging
-      // once and losing the running trade/balance sync.
-      for (let attempt = 0; attempt < 6; attempt += 1) {
+    const trimmed = trimAccountForSync(account)
+    this.pendingSaves.set(account.userId, trimmed)
+    recordSyncDiagnostic('account-save-queued', {
+      uidTail: uidTail(account.userId),
+      queueDepth: this.pendingSaves.size,
+      payloadBytes: accountPayloadBytes(trimmed),
+      detail: `history=${trimmed.history.length} open=${trimmed.positions.length}`,
+    })
+    if (!this.drainingSaves.has(account.userId)) {
+      this.drainingSaves.add(account.userId)
+      void this.drainSaves(account.userId)
+    }
+  }
+
+  private async drainSaves(userId: string): Promise<void> {
+    try {
+      while (this.pendingSaves.has(userId)) {
+        const account = this.pendingSaves.get(userId) as PersistedAccount
+        this.pendingSaves.delete(userId)
+        await this.saveAccountOnce(account)
+      }
+    } finally {
+      this.drainingSaves.delete(userId)
+      if (this.pendingSaves.has(userId)) {
+        this.drainingSaves.add(userId)
+        void this.drainSaves(userId)
+      }
+    }
+  }
+
+  private async saveAccountOnce(account: PersistedAccount): Promise<void> {
+    // Auth uid must match the account uid, or rules deny every
+    // write silently. Record it; the next persist after auth lands
+    // (or the periodic republish) carries the state.
+    try {
+      const authUid = getFirebase().auth.currentUser?.uid
+      if (authUid !== account.userId) {
+        recordSyncDiagnostic('account-save-auth-mismatch', {
+          uidTail: uidTail(account.userId),
+          detail: `authUid=…${uidTail(authUid) ?? 'none'}`,
+        })
+        return
+      }
+    } catch (err) {
+      recordSyncDiagnostic('account-save-failed', {
+        uidTail: uidTail(account.userId),
+        code: syncErrorCode(err),
+      })
+      return
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const { db } = getFirebase()
         const ref = doc(db, 'users', account.userId, 'demoAccount', STATE_DOC_ID)
-        const written = await runTransaction(db, async (tx) => {
+        const written = await withTimeout(runTransaction(db, async (tx) => {
           const snap = await tx.get(ref)
           const server = snap.exists()
             ? validPersistedAccount(snap.data(), account.userId)
             : null
           const baseVersion = accountBaseSyncVersion(account)
           const serverVersion = accountSyncVersion(server)
-          // Sequential saves from THIS device: the server copy is our
-          // own previous write and this edit descends from it, so it
-          // replaces it wholesale (merging would double-apply).
           const ownSequential =
             !!server &&
             typeof account.syncWriterId === 'string' &&
@@ -166,14 +223,9 @@ export class FirestoreAccountPersistence implements AccountPersistence {
             accountSyncVersion(account) > serverVersion &&
             baseVersion <= serverVersion
           if (server && serverVersion !== baseVersion && !ownSequential) {
-            // Server moved since this edit's base (another device
-            // traded/settled, admin adjusted, or this device's base
-            // was never on the server): merge the unseen trade
-            // effects into the SERVER balance — never overwrite the
-            // account with this device's stale whole state.
             const merged = mergeConcurrentAccounts(server, account, serverNowMs())
             tx.set(ref, firestorePayload(merged))
-            return merged
+            return trimAccountForSync(merged)
           }
           const version = Math.max(accountSyncVersion(account), serverVersion + 1)
           const next: PersistedAccount = {
@@ -183,29 +235,31 @@ export class FirestoreAccountPersistence implements AccountPersistence {
             baseSyncVersion: version,
           }
           tx.set(ref, firestorePayload(next))
-          return next
-        })
+          return trimAccountForSync(next)
+        }), 10_000)
         writeMirror(written, true)
         this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
+        recordSyncDiagnostic('account-save-landed', {
+          uidTail: uidTail(account.userId),
+          queueDepth: this.pendingSaves.size,
+          payloadBytes: accountPayloadBytes(written),
+        })
         return
       } catch (err) {
-        // Rules-shape lag (latest rules not published yet): retry
-        // ONCE with the legacy core payload every published rules
-        // version accepts, merged against the server state, so a
-        // desktop trade + balance reach the phone before publish.
+        recordSyncDiagnostic('account-save-failed', {
+          uidTail: uidTail(account.userId),
+          code: syncErrorCode(err),
+          detail: `attempt=${attempt + 1}`,
+        })
         if (isPermissionDenied(err)) {
           if (await this.saveLegacyAccount(account)) return
-          console.warn('[cryptonixx] account sync denied even with legacy payload:', err)
           return
         }
-        if (attempt === 5) {
-          console.warn('[nk-trader] Firestore account sync failed:', err)
-        } else {
+        if (attempt < 2) {
           await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)))
         }
       }
-      }
-    })
+    }
   }
 
   /** Legacy-shape account write for previously published rules. */
@@ -237,11 +291,12 @@ export class FirestoreAccountPersistence implements AccountPersistence {
         baseSyncVersion: version,
       }
       await setDoc(ref, cleanFirestoreValue(legacyAccountStatePayload(written)) as Record<string, unknown>)
-      writeMirror(written, true)
+      writeMirror(trimAccountForSync(written), true)
       this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
+      recordSyncDiagnostic('account-save-legacy-landed', { uidTail: uidTail(account.userId) })
       return true
     } catch (err) {
-      console.warn('[cryptonixx] legacy account sync failed:', err)
+      recordSyncDiagnostic('account-save-legacy-failed', { uidTail: uidTail(account.userId), code: syncErrorCode(err) })
       return false
     }
   }
@@ -284,9 +339,11 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           if (!snap.metadata.fromCache) writeMirror(account, true)
           onRemote(account, snap.metadata.fromCache)
         },
-        () => {
-          // Offline/rules: caller retries the subscription; the
-          // mirror must not silently stay on a stale balance.
+        (err) => {
+          recordSyncDiagnostic('account-subscribe-failed', {
+            uidTail: uidTail(userId),
+            code: syncErrorCode(err),
+          })
           onError?.()
         },
       )
@@ -337,7 +394,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       writeMirror(data, true)
       return changed
     } catch (err) {
-      console.warn('[nk-trader] Firestore account hydrate failed:', err)
+      recordSyncDiagnostic('account-hydrate-failed', { uidTail: uidTail(userId), code: syncErrorCode(err) })
       return false
     }
   }

@@ -32,11 +32,13 @@ import {
   query,
   runTransaction,
   setDoc,
+  where,
   type DocumentData,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { Position, TradeRecord } from '../types'
-import { isPermissionDenied, type RemoteTradeEntry } from './accountSync'
+import { isPermissionDenied, minimalPosition, minimalTradeRecord, type RemoteTradeEntry } from './accountSync'
+import { recordSyncDiagnostic, syncErrorCode, uidTail } from './syncDiagnostics'
 import { cleanFirestoreValue } from './firestoreAccount'
 import { serverNowMs } from './serverClock'
 
@@ -90,16 +92,55 @@ export function legacyTradePayload(
   record: TradeRecord,
   position?: Position,
 ): Record<string, unknown> {
+  const own = minimalTradeRecord({ ...record, userId: uid })
   return cleanFirestoreValue(finiteOnly({
-    ...record,
-    userId: uid,
+    ...own,
     uid,
-    tradeId: record.id,
-    status: record.status,
-    createdAt: record.createdAt,
+    tradeId: own.id,
+    status: own.status,
+    createdAt: own.createdAt,
+    expiresAt: own.expiresAt,
     updatedAt: serverNowMs(),
-    position: record.status === 'OPEN' ? position : undefined,
+    position: own.status === 'OPEN' && position
+      ? minimalPosition({ ...position, userId: uid })
+      : undefined,
   })) as Record<string, unknown>
+}
+
+/** Minimal nested trade doc: whitelisted record/position only. */
+export function minimalTradePayload(
+  uid: string,
+  record: TradeRecord,
+  position?: Position,
+): Record<string, unknown> {
+  const own = minimalTradeRecord({ ...record, userId: uid })
+  return cleanFirestoreValue(finiteOnly({
+    uid,
+    tradeId: own.id,
+    status: own.status,
+    createdAt: own.createdAt,
+    expiresAt: own.expiresAt,
+    updatedAt: serverNowMs(),
+    record: own,
+    position: own.status === 'OPEN' && position
+      ? minimalPosition({ ...position, userId: uid })
+      : undefined,
+  })) as Record<string, unknown>
+}
+
+function authMatches(uid: string, event: string): boolean {
+  try {
+    const authUid = getFirebase().auth.currentUser?.uid
+    if (authUid === uid) return true
+    recordSyncDiagnostic(`${event}-auth-mismatch`, {
+      uidTail: uidTail(uid),
+      detail: `authUid=…${uidTail(authUid) ?? 'none'}`,
+    })
+    return false
+  } catch (err) {
+    recordSyncDiagnostic(`${event}-failed`, { uidTail: uidTail(uid), code: syncErrorCode(err) })
+    return false
+  }
 }
 
 /** Publish one trade doc. False = caller retries + shows a notice. */
@@ -138,18 +179,7 @@ async function publishToChannel(
       ) {
         return
       }
-      tx.set(
-        ref,
-        cleanFirestoreValue(finiteOnly({
-          uid,
-          tradeId: ownRecord.id,
-          status: ownRecord.status,
-          createdAt: ownRecord.createdAt,
-          updatedAt: serverNowMs(),
-          record: ownRecord,
-          position: ownRecord.status === 'OPEN' ? ownPosition : undefined,
-        })) as Record<string, unknown>,
-      )
+      tx.set(ref, minimalTradePayload(uid, ownRecord, ownPosition))
     })
     return true
   } catch (err) {
@@ -194,10 +224,16 @@ export async function publishOwnTrade(
   record: TradeRecord,
   position?: Position,
 ): Promise<boolean> {
+  if (!authMatches(uid, 'trade-publish')) return false
   const results = await Promise.all(
     SYNC_CHANNELS.map((channel) => publishToChannel(channel, uid, record, position)),
   )
-  return results.some(Boolean)
+  const landed = results.some(Boolean)
+  recordSyncDiagnostic(landed ? 'trade-publish-landed' : 'trade-publish-failed', {
+    uidTail: uidTail(uid),
+    detail: `${record.id} ${record.status} channels=${results.map((r) => (r ? 'ok' : 'fail')).join('/')}`,
+  })
+  return landed
 }
 
 function parseEntry(uid: string, data: DocumentData): RemoteTradeEntry | null {
@@ -212,15 +248,26 @@ function parseEntry(uid: string, data: DocumentData): RemoteTradeEntry | null {
   // data.uid may be a stale local-guest id from an older publish;
   // the path uid is authoritative, never reject on the field.
   if (typeof rawRecord.id !== 'string' || !rawRecord.id) return null
-  if (!(rawRecord.amountUsd > 0) || !Number.isFinite(rawRecord.createdAt)) return null
+  // createdAt may be epoch ms (current), an ISO/numeric string, or a
+  // Firestore Timestamp from an older writer — normalize, never drop.
+  const rawCreated = rawRecord.createdAt as unknown
+  const createdAt =
+    typeof rawCreated === 'number' ? rawCreated
+    : typeof rawCreated === 'string' ? (Number(rawCreated) || Date.parse(rawCreated))
+    : rawCreated && typeof (rawCreated as { toMillis?: unknown }).toMillis === 'function'
+      ? (rawCreated as { toMillis: () => number }).toMillis()
+      : rawCreated && typeof (rawCreated as { seconds?: unknown }).seconds === 'number'
+        ? (rawCreated as { seconds: number }).seconds * 1000
+        : NaN
+  if (!(rawRecord.amountUsd > 0) || !Number.isFinite(createdAt)) return null
   if (rawRecord.status !== 'OPEN' && rawRecord.status !== 'CLOSED') return null
-  const record: TradeRecord = { ...rawRecord, userId: uid }
+  const record: TradeRecord = { ...minimalTradeRecord(rawRecord), createdAt, userId: uid }
   const rawPosition = data.position as Position | undefined
   return {
     record,
     position:
       rawPosition && rawPosition.id === record.id
-        ? { ...rawPosition, userId: uid }
+        ? { ...minimalPosition(rawPosition), userId: uid }
         : undefined,
   }
 }
@@ -239,33 +286,43 @@ function entriesFromDocs(
     .slice(0, 100)
 }
 
-/** One-shot fetch of this account's trade docs (listener backup). */
+/** One-shot fetch: OPEN trades by status first, then newest. */
 export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
+  if (!authMatches(uid, 'trade-fetch')) return []
   const { db } = getFirebase()
-  // NEWEST first, hard: an unordered limit(500) query returns the
-  // OLDEST 500 docs (document-id order, pos_<timestamp> ids), so
-  // once an account passed 500 trade docs the running trade was
-  // silently excluded and showed only on the origin device
-  // (2026-12-28). orderBy createdAt desc + limit 100 always
-  // includes the running trade; unordered fallback only if the
-  // ordered query errors (missing field on ancient docs).
+  // Fetch by status/expiry scope first: where(status == OPEN) can
+  // never be crowded out by thousands of closed docs or a createdAt
+  // type/order problem. Recent closed docs ride the newest-first
+  // query for settlement credit. Either query failing falls back
+  // to the other; both are owner-only paths.
   const perChannel = await Promise.all(
     SYNC_CHANNELS.map(async (channel) => {
+      const found: RemoteTradeEntry[] = []
       try {
-        const snapshot = await getDocs(
-          query(
-            collection(db, 'users', uid, channel),
-            orderBy('createdAt', 'desc'),
-            limit(100),
-          ),
+        const openSnap = await getDocs(
+          query(collection(db, 'users', uid, channel), where('status', '==', 'OPEN'), limit(100)),
         )
-        return entriesFromDocs(uid, snapshot.docs)
-      } catch {
-        const snapshot = await getDocs(
-          query(collection(db, 'users', uid, channel), limit(500)),
-        )
-        return entriesFromDocs(uid, snapshot.docs)
+        found.push(...entriesFromDocs(uid, openSnap.docs))
+      } catch (err) {
+        recordSyncDiagnostic('trade-fetch-open-failed', {
+          uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
+        })
       }
+      try {
+        const recentSnap = await getDocs(
+          query(collection(db, 'users', uid, channel), orderBy('createdAt', 'desc'), limit(50)),
+        )
+        found.push(...entriesFromDocs(uid, recentSnap.docs))
+      } catch (err) {
+        recordSyncDiagnostic('trade-fetch-recent-failed', {
+          uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
+        })
+        if (found.length === 0) {
+          const snap = await getDocs(query(collection(db, 'users', uid, channel), limit(500)))
+          found.push(...entriesFromDocs(uid, snap.docs))
+        }
+      }
+      return found
     }),
   )
   const byId = new Map<string, RemoteTradeEntry>()
@@ -275,10 +332,15 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
       byId.set(entry.record.id, entry)
     }
   }
-  return [...byId.values()].sort((a, b) => b.record.createdAt - a.record.createdAt)
+  const entries = [...byId.values()].sort((a, b) => b.record.createdAt - a.record.createdAt)
+  recordSyncDiagnostic('trade-fetch-landed', {
+    uidTail: uidTail(uid),
+    detail: `entries=${entries.length} open=${entries.filter((e) => e.record.status === 'OPEN').length}`,
+  })
+  return entries
 }
 
-/** Live-subscribe this account's trade docs (newest 100/channel). */
+/** Live-subscribe OPEN trades by status + newest docs per channel. */
 export function subscribeOwnTrades(
   uid: string,
   onEntries: (entries: RemoteTradeEntry[]) => void,
@@ -287,45 +349,49 @@ export function subscribeOwnTrades(
   const unsubs: Array<() => void> = []
   const timers: Array<ReturnType<typeof setTimeout>> = []
   let stopped = false
-  const startChannel = (channel: string, ordered: boolean): void => {
+  const start = (): void => {
     if (stopped) return
-    try {
-      const { db } = getFirebase()
-      const q = ordered
-        ? query(
-            collection(db, 'users', uid, channel),
-            orderBy('createdAt', 'desc'),
-            limit(100),
+    if (!authMatches(uid, 'trade-subscribe')) {
+      // Auth not landed yet / uid changed: retry until it matches
+      // instead of subscribing to a path rules will deny forever.
+      timers.push(setTimeout(start, 2000))
+      return
+    }
+    for (const channel of SYNC_CHANNELS) {
+      const queries = [
+        query(collection(getFirebase().db, 'users', uid, channel), where('status', '==', 'OPEN'), limit(100)),
+        query(collection(getFirebase().db, 'users', uid, channel), orderBy('createdAt', 'desc'), limit(50)),
+      ]
+      for (const q of queries) {
+        try {
+          const unsub = onSnapshot(
+            q,
+            (snapshot) => {
+              const entries = entriesFromDocs(uid, snapshot.docs)
+              recordSyncDiagnostic('trade-subscribe-landed', {
+                uidTail: uidTail(uid),
+                detail: `${channel} entries=${entries.length} open=${entries.filter((e) => e.record.status === 'OPEN').length} cache=${snapshot.metadata.fromCache}`,
+              })
+              if (entries.length > 0) onEntries(entries)
+            },
+            (err) => {
+              recordSyncDiagnostic('trade-subscribe-failed', {
+                uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
+              })
+              onError?.(syncErrorCode(err))
+            },
           )
-        : query(collection(db, 'users', uid, channel), limit(500))
-      const unsub = onSnapshot(
-        q,
-        (snapshot) => {
-          const entries = entriesFromDocs(uid, snapshot.docs)
-          if (entries.length > 0) onEntries(entries)
-        },
-        (err) => {
-          console.warn(
-            `[cryptonixx] trade sync subscribe failed (${channel}, ${errorCode(err)}), retrying:`,
-            err,
-          )
-          onError?.(errorCode(err))
-          if (stopped) return
-          // Ordered query denied/unavailable: fall back to the
-          // unordered listener for this channel (fetch backup
-          // still newest-first), else resubscribe after 5s.
-          timers.push(
-            setTimeout(() => startChannel(channel, false), ordered ? 0 : 5000),
-          )
-        },
-      )
-      unsubs.push(unsub)
-    } catch (err) {
-      console.warn('[cryptonixx] trade sync unavailable:', err)
-      onError?.(errorCode(err))
+          unsubs.push(unsub)
+        } catch (err) {
+          recordSyncDiagnostic('trade-subscribe-failed', {
+            uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
+          })
+          onError?.(syncErrorCode(err))
+        }
+      }
     }
   }
-  for (const channel of SYNC_CHANNELS) startChannel(channel, true)
+  start()
   return () => {
     stopped = true
     timers.forEach(clearTimeout)

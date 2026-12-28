@@ -580,6 +580,64 @@ export function mergeRemoteTradeRecords(
   }
 }
 
+
+const RECORD_FIELDS = ['id','userId','symbol','side','direction','amountUsd','priceUsd','status','pnlUsd','createdAt','exitPriceUsd','outcome','payoutPercent','durationSeconds','expiresAt','entryAt','pendingEntry','accountMode','localTimeTrade'] as const
+const POSITION_FIELDS = ['id','userId','symbol','direction','entryPriceUsd','amountUsd','status','createdAt','closedAt','exitPriceUsd','pnlUsd','durationSeconds','expiresAt','payoutPercent','outcome','entryAt','pendingEntry','accountMode','localTimeTrade'] as const
+
+function pickFields<T extends object>(value: T, fields: readonly string[]): T {
+  const out: Record<string, unknown> = {}
+  for (const f of fields) {
+    const v = (value as Record<string, unknown>)[f]
+    if (v !== undefined && (typeof v !== 'number' || Number.isFinite(v))) out[f] = v
+  }
+  return out as T
+}
+
+/** Whitelisted minimal trade record for sync docs/state. */
+export function minimalTradeRecord(record: TradeRecord): TradeRecord {
+  return pickFields(record, RECORD_FIELDS)
+}
+
+/** Whitelisted minimal open position for sync docs/state. */
+export function minimalPosition(position: Position): Position {
+  return pickFields(position, POSITION_FIELDS)
+}
+
+/**
+ * Trim an account state before it is written to Firestore
+ * (2026-12-28 root cause): history was UNLIMITED and closed
+ * positions were kept forever, so `demoAccount/state` grew past
+ * Firestore's 1 MiB document limit; every save then failed and
+ * queued behind retries, so balance/trades never reached other
+ * devices. Keep OPEN positions + newest 500 history records
+ * (OPEN records always), whitelisted fields only, and shed oldest
+ * CLOSED history until under the byte budget.
+ */
+export function trimAccountForSync(
+  account: PersistedAccount,
+  byteBudget = 650_000,
+): PersistedAccount {
+  const positions = account.positions
+    .filter((p) => p.status === 'OPEN')
+    .map(minimalPosition)
+  const sorted = [...account.history]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(minimalTradeRecord)
+  const open = sorted.filter((h) => h.status === 'OPEN')
+  let closed = sorted.filter((h) => h.status !== 'OPEN').slice(0, Math.max(0, 500 - open.length))
+  let history = [...open, ...closed].sort((a, b) => b.createdAt - a.createdAt)
+  const size = () => JSON.stringify({ ...account, positions, history }).length
+  while (history.length > open.length && size() > byteBudget) {
+    closed = closed.slice(0, Math.floor(closed.length / 2))
+    history = [...open, ...closed].sort((a, b) => b.createdAt - a.createdAt)
+  }
+  return { ...account, positions, history }
+}
+
+export function accountPayloadBytes(account: PersistedAccount): number {
+  try { return JSON.stringify(account).length } catch { return -1 }
+}
+
 /**
  * Legacy account-state payload (pre-2026-12-28 key set): only the
  * core fields every published rules version has accepted for the
@@ -589,8 +647,9 @@ export function mergeRemoteTradeRecords(
  * stripped, money/positions/history/sync version are kept exact.
  */
 export function legacyAccountStatePayload(
-  account: PersistedAccount,
+  rawAccount: PersistedAccount,
 ): Record<string, unknown> {
+  const account = trimAccountForSync(rawAccount)
   const payload: Record<string, unknown> = {
     version: 1,
     userId: account.userId,
