@@ -114,17 +114,55 @@ export const OPPOSITE_WICK_MAX_RATIO = 0.08
 export const OPPOSITE_WICK_MAX = 0.00006
 /** Height limit from the open: furthest a wick extreme may sit. */
 export const WICK_TOTAL_HEIGHT_CAP = 0.0010
+/**
+ * Wick/body separate limits (owner, 2026-12-28 14:41): "wick alada
+ * body alada, wick height candle size er ordhek hobe height
+ * normally, r admin panel theke candle control korle height candle
+ * limit er soman" — the wick is separate from the body. Normally
+ * the wick is at most HALF the height-candle size (0.05%); the
+ * natural body stays below the 0.10% height limit, and an Admin
+ * press makes the BODY exactly the 0.10% height limit. The wick
+ * never trims the body, so a press candle can total 0.15%
+ * (0.10% body + 0.05% wick). Both wicks together share the 0.05%
+ * allowance (dominant excursion first), so the total can never
+ * exceed body + half-height. Candles before this instant keep
+ * their exact historical shape (closed candles never move).
+ */
+export const WICK_MAX_HEIGHT = 0.0005
+export const SEPARATE_WICK_BODY_FROM_SEC = 1_798_447_260
 
 /** Permanent wicks: extremes anchored to the open, never shrink. */
 export function shapeWicks(candle: DeterministicCandle): DeterministicCandle {
   const bodyTop = Math.max(candle.open, candle.close)
   const bodyBottom = Math.min(candle.open, candle.close)
-  const highCap = candle.open * Math.exp(WICK_TOTAL_HEIGHT_CAP)
-  const lowCap = candle.open * Math.exp(-WICK_TOTAL_HEIGHT_CAP)
+  if (candle.time < SEPARATE_WICK_BODY_FROM_SEC) {
+    const highCap = candle.open * Math.exp(WICK_TOTAL_HEIGHT_CAP)
+    const lowCap = candle.open * Math.exp(-WICK_TOTAL_HEIGHT_CAP)
+    return {
+      ...candle,
+      high: Math.max(bodyTop, Math.min(candle.high, highCap)),
+      low: Math.min(bodyBottom, Math.max(candle.low, lowCap)),
+    }
+  }
+  // Separate wick allowance: upper + lower wick together at most
+  // half the height size. The dominant excursion keeps its wick
+  // (permanent, capped at half-height); the other side gets what
+  // remains. The body (open/close) is never touched.
+  const upperRaw = Math.max(0, Math.log(Math.max(candle.high, bodyTop) / bodyTop))
+  const lowerRaw = Math.max(0, Math.log(bodyBottom / Math.min(candle.low, bodyBottom)))
+  let upper = Math.min(upperRaw, WICK_MAX_HEIGHT)
+  let lower = Math.min(lowerRaw, WICK_MAX_HEIGHT)
+  if (upper + lower > WICK_MAX_HEIGHT) {
+    if (upperRaw >= lowerRaw) {
+      lower = Math.max(0, WICK_MAX_HEIGHT - upper)
+    } else {
+      upper = Math.max(0, WICK_MAX_HEIGHT - lower)
+    }
+  }
   return {
     ...candle,
-    high: Math.max(bodyTop, Math.min(candle.high, highCap)),
-    low: Math.min(bodyBottom, Math.max(candle.low, lowCap)),
+    high: bodyTop * Math.exp(upper),
+    low: bodyBottom * Math.exp(-lower),
   }
 }
 

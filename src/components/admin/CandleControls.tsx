@@ -979,9 +979,11 @@ export default function CandleControls() {
           Press UP or DOWN once and the price moves that way from exactly
           where it is now — {DRIFT_RATE_PCT_PER_10S}% every 10 seconds, a
           little faster than normal movement, not much, and no instant
-          jump. One press keeps moving that way until the candle reaches
-          the full 0.10% height size, then holds there and closes at that
-          size — even if this panel goes to the background or is closed.
+          jump. One press keeps moving that way until the candle body
+          reaches the full 0.10% height limit, then holds there and closes
+          at that size — even if this panel goes to the background or is
+          closed. The wick is separate from the body and at most half the
+          height size (0.05%).
           Same direction stops it, opposite direction reverses it from the
           current position. The next candle runs naturally unless you
           press again.
@@ -1184,8 +1186,9 @@ export default function CandleControls() {
             drift.direction === 'UP' ? 'border-up bg-up/20' : 'border-down bg-down/20'
           }`}
         >
-          Height limit reached — candle is holding at the maximum size and
-          will not grow bigger. It stays here until you press the opposite
+          Height limit reached — the candle body is holding at the 0.10%
+          height limit and will not grow bigger. The wick is separate, at
+          most half the height size. It stays here until you press the opposite
           direction, closes at this size, and the next candle runs naturally
           unless you press again.
         </p>

@@ -31,6 +31,8 @@ import {
   NATURAL_CANDLE_BODY_CAP,
   OPPOSITE_WICK_MAX,
   OPPOSITE_WICK_MAX_RATIO,
+  SEPARATE_WICK_BODY_FROM_SEC,
+  WICK_MAX_HEIGHT,
   type DeterministicCandle,
 } from '../src/services/deterministicPrice.ts'
 
@@ -343,7 +345,38 @@ const BASE_EURUSD = 1.085
   assert(
     Math.abs(Math.log(excursion.high / 100) - 0.0010) < 1e-9 &&
       Math.abs(Math.log(100 / excursion.low) - 0.0010) < 1e-9,
-    'giant excursions capped at open +/- 0.10%',
+    'giant excursions capped at open +/- 0.10% (historical shape)',
+  )
+  // Wick/body separate (owner 2026-12-28): wick at most half the
+  // height size (0.05%, both sides together), body untouched.
+  const sep = SEPARATE_WICK_BODY_FROM_SEC
+  const naturalSep = shapeWicks({ time: sep, open: 100, high: 101, low: 99, close: 100.08 })
+  const naturalWick =
+    Math.log(naturalSep.high / 100.08) + Math.log(100 / naturalSep.low)
+  assert(
+    Math.abs(Math.log(naturalSep.close / naturalSep.open) - Math.log(1.0008)) < 1e-12 &&
+      naturalWick <= WICK_MAX_HEIGHT + 1e-12 &&
+      Math.log(naturalSep.high / naturalSep.low) <= 0.0008 + WICK_MAX_HEIGHT + 1e-9,
+    `separate: natural body below height, wick <= half height (wick=${naturalWick})`,
+  )
+  // Press body exactly height limit + separate half-height wick:
+  // DOWN body 0.10%, upper wick 0.05%, total 0.15%, body untrimmed.
+  const pressSep = shapeWicks({
+    time: sep, open: 100, high: 100.10, low: 99.90, close: 100 * Math.exp(-0.001),
+  })
+  assert(
+    Math.abs(Math.abs(Math.log(pressSep.close / pressSep.open)) - 0.001) < 1e-12 &&
+      Math.abs(Math.log(pressSep.high / pressSep.open) - WICK_MAX_HEIGHT) < 1e-9 &&
+      Math.log(pressSep.high / pressSep.low) <= 0.0015 + 1e-9 &&
+      Math.log(pressSep.high / pressSep.low) >= 0.00149,
+    `separate: press body 0.10% + wick 0.05% = total 0.15% (${JSON.stringify(pressSep)})`,
+  )
+  // Capped wick is permanent: reversal keeps the half-height wick.
+  const rev1 = shapeWicks({ time: sep, open: 100, high: 100.10, low: 99.99, close: 100.09 })
+  const rev2 = shapeWicks({ time: sep, open: 100, high: 100.10, low: 99.91, close: 99.92 })
+  assert(
+    Math.abs(Math.log(rev2.high / 100) - WICK_MAX_HEIGHT) < 1e-9 && rev2.high <= rev1.high,
+    'separate: capped half-height wick stays after reversal',
   )
 }
 

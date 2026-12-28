@@ -23,6 +23,7 @@ import {
   KNOT_SECONDS,
   enforceCandleContinuity,
   shapeWicks,
+  SEPARATE_WICK_BODY_FROM_SEC,
   priceAtSecond,
   type DeterministicCandle,
 } from './deterministicPrice'
@@ -658,6 +659,15 @@ export const PRESS_HEIGHT_HOLD_FROM_MS = 1_798_446_600_000
  * Earlier candles keep their exact historical shape.
  */
 export const PRESS_RANGE_CAP_FROM_MS = 1_798_446_900_000
+/**
+ * Wick/body separate (owner, 2026-12-28 14:41): the wick is NOT
+ * part of the body limit. A press body reaches exactly the 0.10%
+ * height limit; the wick is separate and at most half the height
+ * size (0.05%, both sides together), so a press candle totals at
+ * most 0.15%. This supersedes the total-range cap for presses
+ * from this instant; earlier candles keep their exact shape.
+ */
+export const PRESS_SEPARATE_WICK_FROM_MS = SEPARATE_WICK_BODY_FROM_SEC * 1000
 
 export interface DriftSegment {
   direction: Direction
@@ -673,6 +683,8 @@ export interface DriftSegment {
   heightHold: boolean
   /** Whole candle (body + wick) capped at 0.10% total range. */
   rangeCap: boolean
+  /** Body = 0.10% height limit, wick separate (max 0.05%). */
+  separateWickBody: boolean
   /** Minute close this press belongs to (height-target segments). */
   closeMs: number | null
 }
@@ -741,6 +753,7 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
         heightTarget,
         heightHold: event.executeAtMs >= PRESS_HEIGHT_HOLD_FROM_MS,
         rangeCap: event.executeAtMs >= PRESS_RANGE_CAP_FROM_MS,
+        separateWickBody: event.executeAtMs >= PRESS_SEPARATE_WICK_FROM_MS,
         closeMs: heightTarget ? minuteCloseMs : null,
       }
     }
@@ -2502,9 +2515,10 @@ function shapeRangeWicks(
   open: number,
   close: number,
   range: { high: number; low: number },
+  bucketStartSec = 0,
 ): void {
   if (activeUploadedChart(symbol) !== null) return
-  const shaped = shapeWicks({ time: 0, open, high: range.high, low: range.low, close })
+  const shaped = shapeWicks({ time: bucketStartSec, open, high: range.high, low: range.low, close })
   range.high = shaped.high
   range.low = shaped.low
 }
@@ -2529,7 +2543,29 @@ export function capPressCandleRange<
 ): T {
   if (bucketSeconds > 60) return candle
   const bucketEndMs = bucketStartMs + bucketSeconds * 1000
-  const hasRangeCapPress = driftSegments(events).some(
+  const segments = driftSegments(events)
+  // Wick/body separate (owner, 2026-12-28 14:41): the body keeps
+  // the full 0.10% height limit and the wick is separate, at most
+  // half the height size (0.05% both sides together) — total at
+  // most 0.15%. The wick never trims the body.
+  const hasSeparatePress = segments.some(
+    (seg) =>
+      seg.separateWickBody &&
+      seg.closeMs !== null &&
+      seg.startMs < bucketEndMs &&
+      seg.closeMs > bucketStartMs,
+  )
+  if (hasSeparatePress) {
+    const shaped = shapeWicks({
+      time: Math.floor(bucketStartMs / 1000),
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+    })
+    return { ...candle, high: shaped.high, low: shaped.low }
+  }
+  const hasRangeCapPress = segments.some(
     (seg) =>
       seg.rangeCap &&
       seg.closeMs !== null &&
@@ -2715,7 +2751,7 @@ export function adjustedFiveSecondCandle(
     low: Math.min(path.low, open, close),
   }
   includeEventExtremes(symbol, basePrice, events, startSec * 1000, (endSec + 1) * 1000 - 1, range)
-  shapeRangeWicks(symbol, open, close, range)
+  shapeRangeWicks(symbol, open, close, range, startSec)
   return capPressCandleRange(
     { time: startSec, open, high: range.high, low: range.low, close },
     events,
@@ -2792,7 +2828,7 @@ export function adjustedClosedCandle(
     }
     const range = { high, low }
     includeEventExtremes(symbol, basePrice, events, bucketStartSec * 1000, endSec * 1000 - 1, range)
-    shapeRangeWicks(symbol, open, close, range)
+    shapeRangeWicks(symbol, open, close, range, bucketStartSec)
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   } else {
     const bucketStartMs = bucketStartSec * 1000
@@ -2815,7 +2851,7 @@ export function adjustedClosedCandle(
       low: Math.min(path.low, open, close),
     }
     includeEventExtremes(symbol, basePrice, events, bucketStartMs, bucketEndMs - 1, range)
-    shapeRangeWicks(symbol, open, close, range)
+    shapeRangeWicks(symbol, open, close, range, bucketStartSec)
       candle = { time: bucketStartSec, open, high: range.high, low: range.low, close }
   }
   candle = capPressCandleRange(candle, events, bucketStartSec * 1000, bucketSeconds)
@@ -2853,7 +2889,7 @@ export function adjustedLiveCandle(
     low: Math.min(path.low, open, close),
   }
   includeEventExtremes(symbol, basePrice, events, bucketStartMs, nowMs, range)
-  shapeRangeWicks(symbol, open, close, range)
+  shapeRangeWicks(symbol, open, close, range, bucketStartSec)
   return capPressCandleRange(
     { time: bucketStartSec, open, high: range.high, low: range.low, close },
     events,

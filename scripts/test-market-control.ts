@@ -1332,7 +1332,7 @@ console.log('scheduled section removed; gap chips; auto gap crosses majority ent
   check('gap % chips drive manual gap size',
     candleSrc2.includes('Gap size (%)') && candleSrc2.includes('handleSelectGap') &&
     candleSrc2.includes('magnitudePct: effectiveGapPct') && candleSrc2.includes('GAP UP {gapPct}%'))
-  check('height limit hold animation + per-candle press', candleSrc2.includes('Height limit reached — candle is holding'))
+  check('height limit hold animation + per-candle press', candleSrc2.includes('Height limit reached — the candle body is holding') && candleSrc2.includes('wick is separate'))
   check('confirm prompt removed, press UP/DOWN kept', !candleSrc2.includes('Confirm UP') && candleSrc2.includes('Press UP') && candleSrc2.includes('Press DOWN'))
   check('no big-candle remove option; height limit crossed text shown instead',
     !candleSrc2.includes('Remove big candle') &&
@@ -2586,6 +2586,39 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('natural candle below height size (no press)',
     Math.abs(natural.close / natural.open - 1) * 100 < 0.099,
     JSON.stringify(natural))
+  // Wick/body separate (owner 2026-12-28 14:41): UP excursion then
+  // DOWN press — body closes at the full 0.10% height limit, the
+  // upper wick is separate at half height (0.05%), total 0.15%.
+  const W = 1_798_447_800_000 // minute-aligned, after separate-wick cutoff
+  const separateReverse = [
+    ev({ id: buildDriftEventId('start', W + 5_000, 380), direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: W + 5_000,
+      createdAtMs: W + 5_000, marketId: 'nkb' }),
+    ev({ id: buildDriftEventId('start', W + 40_000, 381), direction: 'DOWN',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: W + 40_000,
+      createdAtMs: W + 40_000, marketId: 'nkb' }),
+  ]
+  const separateClosed = buildAdjustedChartCandles(
+    'USD/BDT (OTC)', 122.5, separateReverse, 60, W / 1000 + 60, W + 61_000, 10,
+  )[8]
+  const sepBody = Math.abs(Math.log(separateClosed.close / separateClosed.open)) * 100
+  const sepWick = (Math.log(separateClosed.high / Math.max(separateClosed.open, separateClosed.close)) +
+    Math.log(Math.min(separateClosed.open, separateClosed.close) / separateClosed.low)) * 100
+  check('separate wick/body: press body = height limit, wick = half height, total 0.15%',
+    separateClosed.close < separateClosed.open && sepBody >= 0.099 && sepBody <= 0.101 &&
+      sepWick <= 0.051 && sepWick >= 0.04 &&
+      Math.log(separateClosed.high / separateClosed.low) * 100 <= 0.151,
+    `body=${sepBody} wick=${sepWick} ${JSON.stringify(separateClosed)}`)
+  // Natural candle after cutoff: body below height, wick <= half.
+  const naturalSepChart = buildAdjustedChartCandles(
+    'USD/BDT (OTC)', 122.5, [], 60, W / 1000 + 60, W + 61_000, 10,
+  )
+  const naturalSep = naturalSepChart[naturalSepChart.length - 2]
+  const natWick = (Math.log(naturalSep.high / Math.max(naturalSep.open, naturalSep.close)) +
+    Math.log(Math.min(naturalSep.open, naturalSep.close) / naturalSep.low)) * 100
+  check('separate wick/body: natural body below height, wick <= half height',
+    Math.abs(Math.log(naturalSep.close / naturalSep.open)) * 100 < 0.099 && natWick <= 0.051,
+    `wick=${natWick} ${JSON.stringify(naturalSep)}`)
   const controlsSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   check('panel: press never height-limit blocked (GAP keeps block)',
     controlsSrc2.includes('A press is NEVER height-limit blocked') &&
