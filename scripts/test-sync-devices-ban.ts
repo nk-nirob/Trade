@@ -577,6 +577,54 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(ownSrc.includes("'users', uid, 'trades'"), 'trade docs are owner-only per account')
   assert(ownSrc.includes("existingStatus === 'CLOSED'"), 'stale OPEN publish cannot downgrade settled trade')
   assert(tradeSrc2.includes('publishOwnTrade') && tradeSrc2.includes('subscribeOwnTrades'), 'trade page publishes + subscribes per-trade sync')
+  assert(tradeSrc2.includes('fetchOwnTrades'), 'trade page backs up listener with periodic fetch')
+  assert(ownSrc.includes('console.warn'), 'trade sync failures are logged, never silent')
+  assert(ownSrc.includes('userId: uid'), 'trade docs normalize owner to signed-in uid')
+}
+
+// Regression (2026-12-28 evening): trade doc merged on the phone,
+// then the first whole-account snapshot (older, no trade) force-
+// adopted and wiped the running trade + restored the balance; the
+// trade listener never re-fired, so it stayed hidden. Cached
+// per-trade docs must survive every account adopt/load.
+{
+  class MemoryPersistence4 implements AccountPersistence {
+    saved: PersistedAccount | null = null
+    loadAccount(): PersistedAccount | null { return this.saved }
+    saveAccount(a: PersistedAccount): void { this.saved = a }
+    clearAccount(): void { this.saved = null }
+  }
+  const persistence4 = new MemoryPersistence4()
+  persistence4.saved = account({ realBalanceUsd: 1027.71, profileRealBalanceUsd: 1027.71, syncVersion: 5, baseSyncVersion: 5 })
+  const phoneEngine = new TradeEngine('u1', persistence4)
+  const deskPos = {
+    ...pos('desk-2', 1, 'real'),
+    symbol: 'USD/BDT (OTC)', entryPriceUsd: 122.07,
+    expiresAt: Date.now() + 23_000, durationSeconds: 60,
+    payoutPercent: 91, localTimeTrade: true,
+  }
+  const deskRecord = {
+    id: 'desk-2', userId: 'u1', symbol: 'USD/BDT (OTC)', side: 'BUY' as const,
+    direction: 'UP' as const, amountUsd: 1, priceUsd: 122.07,
+    status: 'OPEN' as const, createdAt: deskPos.createdAt,
+    expiresAt: deskPos.expiresAt, payoutPercent: 91,
+    accountMode: 'real' as const, localTimeTrade: true,
+  }
+  assert(phoneEngine.applyRemoteTradeRecords([{ record: deskRecord, position: deskPos }]), 'running trade merges on phone')
+  assert(approx(phoneEngine.getRealBalance(), 1026.71), 'stake deducted once on phone')
+  // Older whole-account snapshot without the trade force-adopts.
+  const olderRemote = account({ realBalanceUsd: 1027.71, profileRealBalanceUsd: 1027.71, syncVersion: 6, baseSyncVersion: 6 })
+  phoneEngine.applyRemoteAccount(olderRemote, true)
+  const afterAdopt = await phoneEngine.getSnapshot()
+  assert(afterAdopt.openPositions.some((p) => p.id === 'desk-2'), 'running trade survives whole-account adopt')
+  assert(afterAdopt.history.some((h) => h.id === 'desk-2' && h.status === 'OPEN'), 'OPEN history survives whole-account adopt')
+  assert(approx(phoneEngine.getRealBalance(), 1026.71), 'balance stays deducted once after adopt')
+  // Resync reload from a mirror without the trade also keeps it.
+  persistence4.saved = account({ realBalanceUsd: 1027.71, profileRealBalanceUsd: 1027.71, syncVersion: 7, baseSyncVersion: 7 })
+  phoneEngine.load()
+  const afterLoad = await phoneEngine.getSnapshot()
+  assert(afterLoad.openPositions.some((p) => p.id === 'desk-2'), 'running trade survives resync reload')
+  assert(approx(phoneEngine.getRealBalance(), 1026.71), 'balance same after resync reload')
 }
 
 // ------------------------------------------------------ device registry

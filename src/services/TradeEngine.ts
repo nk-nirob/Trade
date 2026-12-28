@@ -200,6 +200,16 @@ export class TradeEngine {
   private placeQueue: Promise<unknown> = Promise.resolve()
   /** Serializes settlement so concurrent loops credit once. */
   private settleQueue: Promise<unknown> = Promise.resolve()
+  /**
+   * Per-trade sync docs seen this session, kept so a whole-account
+   * snapshot that does not yet contain a running trade (first login
+   * snapshot, 15s resync, another device's older save) can never
+   * wipe it off this device — the regression where a desktop trade
+   * stopped showing on the phone (2026-12-28). Re-merged after
+   * every account adopt/load; merge is idempotent, stake/credit
+   * move exactly once.
+   */
+  private remoteTradeEntries = new Map<string, RemoteTradeEntry>()
 
   constructor(
     userId: string,
@@ -286,6 +296,26 @@ export class TradeEngine {
       this.startingBalanceUsd = REGISTERED_STARTING_BALANCE_USD
       this.persist()
     }
+    // A hydrate/resync reload must not drop a running trade that
+    // arrived via its per-trade doc but is not in this mirror yet.
+    this.reapplyRemoteTrades()
+  }
+
+  /** Re-merge cached per-trade docs into current state (idempotent). */
+  private reapplyRemoteTrades(): boolean {
+    if (this.remoteTradeEntries.size === 0) return false
+    const { account: next, changed } = mergeRemoteTradeRecords(
+      this.buildAccount(this.syncVersion),
+      [...this.remoteTradeEntries.values()],
+    )
+    if (!changed) return false
+    this.demoBalanceUsd = next.demoBalanceUsd ?? next.balanceUsd
+    this.realBalanceUsd = next.realBalanceUsd ?? 0
+    this.hasPersistedAccount = true
+    this.trading.restore({ positions: next.positions, history: next.history })
+    this.persist()
+    this.emit()
+    return true
   }
 
   private buildAccount(syncVersion: number): PersistedAccount {
@@ -384,12 +414,20 @@ export class TradeEngine {
     // balances). Server state is the single source of truth.
     const hasUnsyncedEdits = this.sessionEdits && this.syncVersion > this.baseSyncVersion
     const reconciledRemote = reconcileAccountState(remote)
-    const next = hasUnsyncedEdits
+    const adopted = hasUnsyncedEdits
       ? reconcileAccountState(
           mergeConcurrentAccounts(remote, this.buildAccount(this.syncVersion), serverNowMs()),
         ).account
       : reconciledRemote.account
-    const structuralRepair = !hasUnsyncedEdits && reconciledRemote.changed
+    // Per-trade docs win over a whole-account snapshot that has not
+    // caught up: a running trade seen via its own doc stays visible
+    // with its stake deducted once, whatever order snapshots land.
+    const tradeMerge = mergeRemoteTradeRecords(adopted, [
+      ...this.remoteTradeEntries.values(),
+    ])
+    const next = tradeMerge.account
+    const structuralRepair =
+      (!hasUnsyncedEdits && reconciledRemote.changed) || tradeMerge.changed
     this.demoBalanceUsd = Number.isFinite(next.demoBalanceUsd)
       ? (next.demoBalanceUsd as number)
       : next.balanceUsd
@@ -452,6 +490,12 @@ export class TradeEngine {
    * every other device was offline.
    */
   applyRemoteTradeRecords(entries: readonly RemoteTradeEntry[]): boolean {
+    for (const entry of entries) {
+      const existing = this.remoteTradeEntries.get(entry.record.id)
+      // A CLOSED doc always wins over a stale OPEN doc.
+      if (existing?.record.status === 'CLOSED' && entry.record.status !== 'CLOSED') continue
+      this.remoteTradeEntries.set(entry.record.id, entry)
+    }
     const { account: next, changed } = mergeRemoteTradeRecords(
       this.buildAccount(this.syncVersion),
       entries,

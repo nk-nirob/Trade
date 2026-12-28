@@ -5,18 +5,25 @@
  * state save; when that save queued/retried, the same account on
  * another device showed no running trade and a different balance.
  * Every trade now ALSO travels as its own owner-only document at
- * `users/{uid}/trades/{tradeId}` (existing rules: owner read/write
- * only), published independently of the account save:
+ * `users/{uid}/trades/{tradeId}` (rules: owner read/write only,
+ * present in every published rules version), published
+ * independently of the account save:
  * - OPEN on placement -> every device shows the running trade
  *   (pill + OPEN history) with the stake deducted exactly once;
  * - CLOSED on settlement -> every device credits exactly once;
  * - all devices offline at expiry -> the OPEN doc is waiting on
  *   next login and settles deterministically there.
  * A stale OPEN publish can never downgrade a CLOSED doc.
+ *
+ * Failures are never silent: publish/subscribe errors are logged
+ * with their Firestore code and reported to the caller so the UI
+ * can show a retrying notice, and a periodic one-shot fetch backs
+ * up the live listener so a dead listener cannot hide a trade.
  */
 import {
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -35,62 +42,121 @@ function tradeDoc(uid: string, tradeId: string) {
   return doc(db, 'users', uid, 'trades', tradeId)
 }
 
-/** Publish one trade doc. Best-effort; false = caller retries. */
+function errorCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : 'unknown'
+}
+
+/** Publish one trade doc. False = caller retries + shows a notice. */
 export async function publishOwnTrade(
   uid: string,
   record: TradeRecord,
   position?: Position,
 ): Promise<boolean> {
+  // Normalize ownership to the signed-in uid: a trade placed in the
+  // brief window before auth landed carries a local-guest userId in
+  // its record, which the receiving device used to reject outright.
+  const ownRecord: TradeRecord = { ...record, userId: uid }
+  const ownPosition: Position | undefined = position
+    ? { ...position, userId: uid }
+    : undefined
   try {
     const { db } = getFirebase()
-    const ref = tradeDoc(uid, record.id)
+    const ref = tradeDoc(uid, ownRecord.id)
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref)
       const existing = snap.exists() ? (snap.data() as DocumentData) : null
-      const existingStatus = (existing?.record as TradeRecord | undefined)?.status
+      const existingRecord = existing?.record as TradeRecord | undefined
+      const existingStatus = existingRecord?.status
       // Never downgrade a settled trade back to OPEN from a stale
       // device that has not seen the settlement yet.
-      if (existingStatus === 'CLOSED' && record.status !== 'CLOSED') return
-      if (existingStatus === record.status && existing) return
+      if (existingStatus === 'CLOSED' && ownRecord.status !== 'CLOSED') return
+      // Same status already stored: only rewrite to repair a missing
+      // open position (pill/entry data) or a wrong owner id.
+      if (
+        existingStatus === ownRecord.status &&
+        existing &&
+        existingRecord?.userId === uid &&
+        (ownRecord.status !== 'OPEN' || !ownPosition || existing.position)
+      ) {
+        return
+      }
       tx.set(
         ref,
         cleanFirestoreValue({
           uid,
-          tradeId: record.id,
-          status: record.status,
-          createdAt: record.createdAt,
+          tradeId: ownRecord.id,
+          status: ownRecord.status,
+          createdAt: ownRecord.createdAt,
           updatedAt: serverNowMs(),
-          record,
-          position: record.status === 'OPEN' ? position : undefined,
+          record: ownRecord,
+          position: ownRecord.status === 'OPEN' ? ownPosition : undefined,
         }) as Record<string, unknown>,
       )
     })
     return true
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[cryptonixx] trade sync publish failed (${errorCode(err)}), retrying:`,
+      err,
+    )
     return false
   }
 }
 
 function parseEntry(uid: string, data: DocumentData): RemoteTradeEntry | null {
-  const record = data.record as TradeRecord | undefined
-  if (!record || typeof record !== 'object') return null
-  if (record.userId !== uid || typeof record.id !== 'string' || !record.id) return null
-  if (!(record.amountUsd > 0) || !Number.isFinite(record.createdAt)) return null
-  if (record.status !== 'OPEN' && record.status !== 'CLOSED') return null
-  const position = data.position as Position | undefined
+  const rawRecord = data.record as TradeRecord | undefined
+  if (!rawRecord || typeof rawRecord !== 'object') return null
+  // The doc lives under users/{uid}/trades, so ownership is the path
+  // uid; a stale local-guest userId inside the record must not make
+  // the receiving device drop the trade.
+  if (data.uid !== undefined && data.uid !== uid) return null
+  if (typeof rawRecord.id !== 'string' || !rawRecord.id) return null
+  if (!(rawRecord.amountUsd > 0) || !Number.isFinite(rawRecord.createdAt)) return null
+  if (rawRecord.status !== 'OPEN' && rawRecord.status !== 'CLOSED') return null
+  const record: TradeRecord = { ...rawRecord, userId: uid }
+  const rawPosition = data.position as Position | undefined
   return {
     record,
     position:
-      position && position.id === record.id && position.userId === uid
-        ? position
+      rawPosition && rawPosition.id === record.id
+        ? { ...rawPosition, userId: uid }
         : undefined,
   }
+}
+
+function entriesFromDocs(
+  uid: string,
+  docs: readonly { data: () => DocumentData }[],
+): RemoteTradeEntry[] {
+  const entries: RemoteTradeEntry[] = []
+  for (const d of docs) {
+    const entry = parseEntry(uid, d.data())
+    if (entry) entries.push(entry)
+  }
+  return entries
+    .sort((a, b) => b.record.createdAt - a.record.createdAt)
+    .slice(0, 500)
+}
+
+/** One-shot fetch of this account's trade docs (listener backup). */
+export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
+  const { db } = getFirebase()
+  const snapshot = await getDocs(
+    query(
+      collection(db, 'users', uid, 'trades'),
+      orderBy('createdAt', 'desc'),
+      limit(500),
+    ),
+  )
+  return entriesFromDocs(uid, snapshot.docs)
 }
 
 /** Live-subscribe this account's trade docs (newest 500). */
 export function subscribeOwnTrades(
   uid: string,
   onEntries: (entries: RemoteTradeEntry[]) => void,
+  onError?: (code: string) => void,
 ): () => void {
   let unsub: (() => void) | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -106,14 +172,15 @@ export function subscribeOwnTrades(
           limit(500),
         ),
         (snapshot) => {
-          const entries: RemoteTradeEntry[] = []
-          snapshot.forEach((d) => {
-            const entry = parseEntry(uid, d.data())
-            if (entry) entries.push(entry)
-          })
+          const entries = entriesFromDocs(uid, snapshot.docs)
           if (entries.length > 0) onEntries(entries)
         },
-        () => {
+        (err) => {
+          console.warn(
+            `[cryptonixx] trade sync subscribe failed (${errorCode(err)}), retrying:`,
+            err,
+          )
+          onError?.(errorCode(err))
           unsub = null
           if (!stopped && retryTimer === null) {
             retryTimer = setTimeout(() => {
@@ -123,8 +190,9 @@ export function subscribeOwnTrades(
           }
         },
       )
-    } catch {
-      // Firebase unavailable: account-state sync still applies.
+    } catch (err) {
+      console.warn('[cryptonixx] trade sync unavailable:', err)
+      onError?.(errorCode(err))
     }
   }
   start()

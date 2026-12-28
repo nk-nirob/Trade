@@ -170,7 +170,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
-import { publishOwnTrade, subscribeOwnTrades } from '../services/ownTradeSync'
+import { fetchOwnTrades, publishOwnTrade, subscribeOwnTrades } from '../services/ownTradeSync'
 import { setOwnAutoTrades } from '../services/autoTotals'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
@@ -1051,6 +1051,8 @@ export default function Trade({
     }
   }, [percentInput])
   const [error, setError] = useState<string | null>(null)
+  /** Visible notice while per-trade cross-device sync retries. */
+  const [tradeSyncError, setTradeSyncError] = useState<string | null>(null)
   /** Stepper limit notice shown under the amount box (e.g. "Minimum trade $0.40"). */
   const [stepNotice, setStepNotice] = useState<string | null>(null)
   /** Most recently settled trade — shown as a result pill on the chart. */
@@ -1929,10 +1931,35 @@ export default function Trade({
   useEffect(() => {
     if (!user || isLocalGuest || !snapshot) return
     const openById = new Map(snapshot.openPositions.map((p) => [p.id, p]))
+    const historyIds = new Set(snapshot.history.map((record) => record.id))
     const entries = snapshot.history
       .filter((record) => record.status === 'OPEN' || openById.has(record.id))
       .concat(
         snapshot.history.filter((record) => record.status === 'CLOSED').slice(0, 30),
+      )
+      // An open position whose history record was lost still travels:
+      // synthesize its OPEN record so every device shows the trade.
+      .concat(
+        snapshot.openPositions
+          .filter((pos) => !historyIds.has(pos.id))
+          .map((pos) => ({
+            id: pos.id,
+            userId: user.uid,
+            symbol: pos.symbol,
+            side: pos.direction === 'UP' ? ('BUY' as const) : ('SELL' as const),
+            direction: pos.direction,
+            amountUsd: pos.amountUsd,
+            priceUsd: pos.entryPriceUsd,
+            status: 'OPEN' as const,
+            createdAt: pos.createdAt,
+            payoutPercent: pos.payoutPercent,
+            durationSeconds: pos.durationSeconds,
+            expiresAt: pos.expiresAt,
+            entryAt: pos.entryAt,
+            pendingEntry: pos.pendingEntry,
+            accountMode: pos.accountMode,
+            localTimeTrade: pos.localTimeTrade,
+          })),
       )
     const publishAll = () => {
       for (const record of entries) {
@@ -1941,7 +1968,14 @@ export default function Trade({
         publishedOwnTradeKeysRef.current.add(key)
         void publishOwnTrade(user.uid, record, openById.get(record.id)).then(
           (landed) => {
-            if (!landed) publishedOwnTradeKeysRef.current.delete(key)
+            if (!landed) {
+              publishedOwnTradeKeysRef.current.delete(key)
+              if (record.status === 'OPEN') {
+                setTradeSyncError('Trade sync retrying — keep this tab open.')
+              }
+            } else if (record.status === 'OPEN') {
+              setTradeSyncError(null)
+            }
           },
         )
       }
@@ -1953,9 +1987,30 @@ export default function Trade({
 
   useEffect(() => {
     if (!user || isLocalGuest) return
-    return subscribeOwnTrades(user.uid, (entries) => {
+    const apply = (entries: Parameters<typeof engine.applyRemoteTradeRecords>[0]) => {
       if (engine.applyRemoteTradeRecords(entries)) void refresh()
+      setTradeSyncError(null)
+    }
+    const unsubscribe = subscribeOwnTrades(user.uid, apply, () => {
+      setTradeSyncError('Trade sync retrying — keep this tab open.')
     })
+    // Listener backup: a one-shot fetch now and every 5s, so a dead
+    // listener can never hide another device's running trade or
+    // leave this device on a different balance.
+    const fetchNow = () => {
+      void fetchOwnTrades(user.uid)
+        .then(apply)
+        .catch((err: unknown) => {
+          console.warn('[cryptonixx] trade sync fetch failed, retrying:', err)
+          setTradeSyncError('Trade sync retrying — keep this tab open.')
+        })
+    }
+    fetchNow()
+    const fetchTimer = setInterval(fetchNow, 5000)
+    return () => {
+      unsubscribe()
+      clearInterval(fetchTimer)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, user, isLocalGuest])
 
@@ -5506,9 +5561,9 @@ export default function Trade({
               (limit 4).
             </p>
           )}
-          {(realBlockedMessageText ?? error) && (
+          {(realBlockedMessageText ?? error ?? tradeSyncError) && (
             <p role="alert" className="mt-2 rounded-lg border border-down/40 bg-down/10 px-3 py-2 text-xs font-medium text-down">
-              {realBlockedMessageText ?? error}
+              {realBlockedMessageText ?? error ?? tradeSyncError}
             </p>
           )}
 
@@ -6063,9 +6118,9 @@ export default function Trade({
                 (limit 4).
               </p>
             )}
-            {(realBlockedMessageText ?? error) && (
+            {(realBlockedMessageText ?? error ?? tradeSyncError) && (
               <p role="alert" className="mt-4 rounded-lg border border-down/40 bg-down/10 px-3 py-2.5 text-sm font-medium text-down">
-                {realBlockedMessageText ?? error}
+                {realBlockedMessageText ?? error ?? tradeSyncError}
               </p>
             )}
 
