@@ -33,6 +33,7 @@ import {
   runTransaction,
   setDoc,
   where,
+  writeBatch,
   type DocumentData,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
@@ -41,6 +42,13 @@ import { isPermissionDenied, minimalPosition, minimalTradeRecord, type RemoteTra
 import { recordSyncDiagnostic, syncErrorCode, uidTail } from './syncDiagnostics'
 import { cleanFirestoreValue } from './firestoreAccount'
 import { serverNowMs } from './serverClock'
+import {
+  cleanupDeleteBudget,
+  nextCleanupDelayMs,
+  selectTradeDocsToDelete,
+  TRADE_RETENTION_QUERY_LIMIT,
+  type TradeRetentionCandidate,
+} from '../lib/tradeRetention'
 
 // ONE primary owner channel (write/read quota: dual-publish +
 // dual-subscribe doubled every operation and helped exhaust the
@@ -240,6 +248,9 @@ export async function publishOwnTrade(
       channel = FALLBACK_CHANNEL
     }
     if (landed) landedPublishKeys.add(key)
+    // A newly settled trade pushes the oldest closed doc past the
+    // last-20 window: opportunistically trim it (throttled).
+    if (landed && record.status === 'CLOSED') scheduleTradeRetentionCleanup(uid)
     recordSyncDiagnostic(landed ? 'trade-publish-landed' : 'trade-publish-failed', {
       uidTail: uidTail(uid),
       detail: `${record.id} ${record.status} channel=${channel}`,
@@ -252,6 +263,153 @@ export async function publishOwnTrade(
   } finally {
     inFlightPublishKeys.delete(key)
   }
+}
+
+/**
+ * Retention cleanup (owner, 2026-12-28): delete CLOSED trade docs
+ * beyond the newest 20 so per-user storage stays flat forever.
+ * OPEN/unknown docs are never touched; balance (account state +
+ * profile ledger) and leaderboard are separate docs, untouched.
+ * Quota-aware: throttled per device, small query, capped deletes,
+ * long backoff on quota errors (see lib/tradeRetention).
+ */
+const cleanupRunningFor = new Set<string>()
+
+function docRetentionCandidate(id: string, data: DocumentData): TradeRetentionCandidate {
+  const rawRecord = (
+    data.record && typeof data.record === 'object' ? data.record : data
+  ) as Record<string, unknown>
+  const rawCreated = rawRecord.createdAt ?? data.createdAt
+  const createdAt =
+    typeof rawCreated === 'number' ? rawCreated
+    : typeof rawCreated === 'string' ? (Number(rawCreated) || Date.parse(rawCreated))
+    : rawCreated && typeof (rawCreated as { toMillis?: unknown }).toMillis === 'function'
+      ? (rawCreated as { toMillis: () => number }).toMillis()
+      : NaN
+  return {
+    id,
+    status: typeof rawRecord.status === 'string' ? rawRecord.status : '',
+    createdAt,
+  }
+}
+
+async function cleanupChannel(uid: string, channel: string, budget: number): Promise<number> {
+  const { db } = getFirebase()
+  const snap = await getDocs(
+    query(
+      collection(db, 'users', uid, channel),
+      orderBy('createdAt', 'desc'),
+      limit(TRADE_RETENTION_QUERY_LIMIT),
+    ),
+  )
+  const ids = selectTradeDocsToDelete(
+    snap.docs.map((d) => docRetentionCandidate(d.id, d.data())),
+    undefined,
+    budget,
+  )
+  if (ids.length === 0) return 0
+  const batch = writeBatch(db)
+  for (const id of ids) batch.delete(tradeDoc(uid, id, channel))
+  await batch.commit()
+  return ids.length
+}
+
+/** One cleanup run. Returns deletes landed; throws on failure. */
+export async function cleanupOldOwnTrades(uid: string, budget: number): Promise<number> {
+  if (!authMatches(uid, 'trade-cleanup')) return 0
+  try {
+    return await cleanupChannel(uid, PRIMARY_CHANNEL, budget)
+  } catch (err) {
+    // Primary channel rules-denied: clean the fallback channel the
+    // trades actually landed on. Quota errors never double up.
+    if (isPermissionDenied(err)) return cleanupChannel(uid, FALLBACK_CHANNEL, budget)
+    throw err
+  }
+}
+
+interface CleanupState {
+  nextAt: number
+  dayKey: string
+  deletedToday: number
+}
+
+function cleanupStateKey(uid: string): string {
+  return `cryptonixx:trade-cleanup:${uid}`
+}
+
+function readCleanupState(uid: string): CleanupState {
+  const dayKey = new Date(serverNowMs()).toISOString().slice(0, 10)
+  try {
+    const raw = localStorage.getItem(cleanupStateKey(uid))
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CleanupState>
+      if (parsed.dayKey === dayKey) {
+        return {
+          nextAt: typeof parsed.nextAt === 'number' ? parsed.nextAt : 0,
+          dayKey,
+          deletedToday: typeof parsed.deletedToday === 'number' ? parsed.deletedToday : 0,
+        }
+      }
+      // New day: keep the schedule, reset the delete budget.
+      return {
+        nextAt: typeof parsed.nextAt === 'number' ? parsed.nextAt : 0,
+        dayKey,
+        deletedToday: 0,
+      }
+    }
+  } catch {
+    // Storage unavailable: in-memory guard still prevents storms.
+  }
+  return { nextAt: 0, dayKey, deletedToday: 0 }
+}
+
+function writeCleanupState(uid: string, state: CleanupState): void {
+  try {
+    localStorage.setItem(cleanupStateKey(uid), JSON.stringify(state))
+  } catch {
+    // Best effort only.
+  }
+}
+
+/**
+ * Opportunistic, throttled cleanup trigger: called after a settled
+ * trade publishes and after trade fetches land. Never blocks or
+ * fails sync — failures just push the next run further out.
+ */
+export function scheduleTradeRetentionCleanup(uid: string): void {
+  if (!uid || uid.startsWith('local-guest-') || cleanupRunningFor.has(uid)) return
+  const now = serverNowMs()
+  const state = readCleanupState(uid)
+  const budget = cleanupDeleteBudget(state.deletedToday)
+  if (now < state.nextAt || budget <= 0) return
+  // Claim the slot before running so other tabs do not storm.
+  writeCleanupState(uid, { ...state, nextAt: now + nextCleanupDelayMs({ deleted: 0 }) })
+  cleanupRunningFor.add(uid)
+  void cleanupOldOwnTrades(uid, budget)
+    .then((deleted) => {
+      const fresh = readCleanupState(uid)
+      writeCleanupState(uid, {
+        ...fresh,
+        deletedToday: fresh.deletedToday + deleted,
+        nextAt: serverNowMs() + nextCleanupDelayMs({ deleted }),
+      })
+      recordSyncDiagnostic('trade-cleanup-landed', {
+        uidTail: uidTail(uid),
+        detail: `deleted=${deleted}`,
+      })
+    })
+    .catch((err: unknown) => {
+      const fresh = readCleanupState(uid)
+      writeCleanupState(uid, {
+        ...fresh,
+        nextAt: serverNowMs() + nextCleanupDelayMs({ deleted: 0, errorCode: errorCode(err) }),
+      })
+      recordSyncDiagnostic('trade-cleanup-failed', {
+        uidTail: uidTail(uid),
+        code: syncErrorCode(err),
+      })
+    })
+    .finally(() => cleanupRunningFor.delete(uid))
 }
 
 function parseEntry(uid: string, data: DocumentData): RemoteTradeEntry | null {
@@ -360,6 +518,9 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
     uidTail: uidTail(uid),
     detail: `entries=${entries.length} open=${entries.filter((e) => e.record.status === 'OPEN').length}`,
   })
+  // Backlog trim for accounts with old docs beyond last 20
+  // (throttled/quota-aware; never blocks the fetch result).
+  scheduleTradeRetentionCleanup(uid)
   return entries
 }
 
