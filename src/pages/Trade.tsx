@@ -1609,8 +1609,12 @@ export default function Trade({
   }
 
 
+  const refreshSeqRef = useRef(0)
   const refresh = async () => {
-    setSnapshot(await engine.getSnapshot())
+    const seq = ++refreshSeqRef.current
+    const next = await engine.getSnapshot()
+    // A slower older snapshot must never overwrite a newer balance.
+    if (seq === refreshSeqRef.current) setSnapshot(next)
   }
 
   /**
@@ -1708,7 +1712,7 @@ export default function Trade({
       }
     })
     const unsubscribe = persistence.subscribeAccount(user.uid, (remote, fromCache) => {
-        if (cancelled) return
+        if (cancelled || fromCache) return
         // First SERVER snapshot after login wins over any stale
         // device mirror/cache — exact balance + running trades.
         // A later server snapshot behind our local counter also
@@ -1718,9 +1722,9 @@ export default function Trade({
           !fromCache &&
           (remote.syncVersion ?? 0) < engine.getBaseSyncVersion() &&
           !engine.hasUnsyncedEdits()
-        const force = (!fromCache && firstRemote) || serverBehindLocal
+        const force = firstRemote || serverBehindLocal
         if (engine.applyRemoteAccount(remote, force)) void refresh()
-        if (!fromCache) firstRemote = false
+        firstRemote = false
         syncLanded = true
         window.clearTimeout(readyTimer)
         window.clearTimeout(retryTimer)
@@ -1736,12 +1740,33 @@ export default function Trade({
     const unsubscribeSaved = persistence.onAccountSaved(user.uid, (written) => {
       if (!cancelled && engine.applyRemoteAccount(written)) void refresh()
     })
+    // Self-heal: if a snapshot was missed, re-read the exact server
+    // balance periodically and on return to the tab — every device
+    // converges on the same balance without a manual refresh.
+    const resync = () => {
+      if (cancelled || engine.hasUnsyncedEdits()) return
+      void persistence.hydrate(user.uid).then((replaced) => {
+        if (!cancelled && replaced && !engine.hasUnsyncedEdits()) {
+          engine.load()
+          void refresh()
+        }
+      })
+    }
+    const resyncTimer = window.setInterval(resync, 15000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') resync()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', resync)
     return () => {
       cancelled = true
       window.clearTimeout(readyTimer)
       window.clearTimeout(retryTimer)
       unsubscribe()
       unsubscribeSaved()
+      window.clearInterval(resyncTimer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', resync)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, persistence, user, isLocalGuest, accountSyncRetry])
@@ -3914,8 +3939,10 @@ export default function Trade({
    * them follow the active mode automatically. The other mode's
    * balance is untouched by trading in this mode.
    */
-  const demoBalance = snapshot?.demoBalanceUsd ?? snapshot?.balanceUsd ?? engine.getDemoBalance()
-  const realBalance = snapshot?.realBalanceUsd ?? engine.getRealBalance()
+  // Single source of truth: the engine balance (server state),
+  // identical in header, account modal and dropdown on every device.
+  const demoBalance = engine.getDemoBalance()
+  const realBalance = engine.getRealBalance()
   const balance = accountMode === 'real' ? realBalance : demoBalance
   /**
    * Effective Investment amount in dollars: the typed dollar amount in

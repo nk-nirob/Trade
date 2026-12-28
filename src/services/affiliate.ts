@@ -48,6 +48,8 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import { requireAdmin } from './admin'
+import { realLedgerStateWrite, validPersistedAccount } from './accountSync'
+import { serverNowMs } from './serverClock'
 import {
   REFERRAL_STORAGE_KEY,
   affiliateRateForDeposits,
@@ -331,9 +333,11 @@ export async function claimAffiliateEarnings(
       const credited = await runTransaction(db, async (tx) => {
         const earningRef = doc(db, 'affiliateEarnings', earning.id)
         const profileRef = doc(db, 'users', uid)
-        const [earningSnap, profileSnap] = await Promise.all([
+        const stateRef = doc(db, 'users', uid, 'demoAccount', 'state')
+        const [earningSnap, profileSnap, stateSnap] = await Promise.all([
           tx.get(earningRef),
           tx.get(profileRef),
+          tx.get(stateRef),
         ])
         if (!earningSnap.exists() || !profileSnap.exists()) return 0
         const data = earningSnap.data()
@@ -352,6 +356,10 @@ export async function claimAffiliateEarnings(
           realBalanceUsd: roundCents(balance + amount),
           affiliateClaimEarningId: earning.id,
         })
+        // Single-source balance: credit the trading state in the
+        // same transaction so every device reads one exact balance.
+        const state = stateSnap.exists() ? validPersistedAccount(stateSnap.data(), uid) : null
+        tx.set(stateRef, realLedgerStateWrite(state, uid, balance, amount, roundCents(balance + amount), uid, serverNowMs()), { merge: true })
         return amount
       })
       if (credited > 0) {
@@ -386,9 +394,11 @@ export async function adminCreditPendingEarnings(
       const credited = await runTransaction(db, async (tx) => {
         const earningRef = doc(db, 'affiliateEarnings', earning.id)
         const profileRef = doc(db, 'users', targetUid)
-        const [earningSnap, profileSnap] = await Promise.all([
+        const stateRef = doc(db, 'users', targetUid, 'demoAccount', 'state')
+        const [earningSnap, profileSnap, stateSnap] = await Promise.all([
           tx.get(earningRef),
           tx.get(profileRef),
+          tx.get(stateRef),
         ])
         if (!earningSnap.exists() || !profileSnap.exists()) return 0
         const data = earningSnap.data()
@@ -398,6 +408,8 @@ export async function adminCreditPendingEarnings(
         const stored = profileSnap.data().realBalanceUsd
         const balance = typeof stored === 'number' && Number.isFinite(stored) ? stored : 0
         const newBalance = roundCents(balance + amount)
+        const state = stateSnap.exists() ? validPersistedAccount(stateSnap.data(), targetUid) : null
+        tx.set(stateRef, realLedgerStateWrite(state, targetUid, balance, amount, newBalance, `admin:${adminUid}`, serverNowMs()), { merge: true })
         tx.update(earningRef, {
           status: 'claimed',
           claimedAt: serverTimestamp(),

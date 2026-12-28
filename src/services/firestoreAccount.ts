@@ -39,7 +39,6 @@ import { serverNowMs } from './serverClock'
 import {
   accountBaseSyncVersion,
   accountSyncVersion,
-  hasUnsyncedAccountEdits,
   mergeConcurrentAccounts,
   validPersistedAccount,
 } from './accountSync'
@@ -144,7 +143,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       // A desktop trade must reach the server for the phone to see
       // it: retry transient transaction failures instead of logging
       // once and losing the running trade/balance sync.
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
       try {
         const { db } = getFirebase()
         const ref = doc(db, 'users', account.userId, 'demoAccount', STATE_DOC_ID)
@@ -188,7 +187,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
         this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
         return
       } catch (err) {
-        if (attempt === 2) {
+        if (attempt === 5) {
           console.warn('[nk-trader] Firestore account sync failed:', err)
         } else {
           await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)))
@@ -271,14 +270,11 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       // genuinely unsynced local edits (dirty vs their server base)
       // are merged into the server state, so an offline trade is
       // not lost but a stale device balance never replaces it.
-      if (local && hasUnsyncedAccountEdits(local)) {
-        const merged = mergeConcurrentAccounts(data, local, serverNowMs())
-        writeMirror(
-          { ...merged, baseSyncVersion: accountSyncVersion(data) },
-          true,
-        )
-        return true
-      }
+      // Exact server state, always: a stale mirror's unsynced
+      // edits from a previous session must not change the balance
+      // away from the server balance on login (2026-12-28).
+      // Genuine in-session edits merge in TradeEngine instead.
+      void local
       const changed =
         !local ||
         accountSyncVersion(local) !== accountSyncVersion(data) ||

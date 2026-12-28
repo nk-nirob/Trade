@@ -180,7 +180,12 @@ export class TradeEngine {
   private syncVersion = 0
   /** Last server sync version this device adopted (edit base). */
   private baseSyncVersion = 0
-  private readonly syncWriterId = getOrCreateDeviceId()
+  // Per-TAB writer id: two tabs on one device are two writers, or
+  // the same-version echo guard would refuse the other tab's state
+  // and the tabs would show different balances (2026-12-28).
+  private readonly syncWriterId = `${getOrCreateDeviceId()}:${Math.random().toString(36).slice(2, 10)}`
+  /** Edits made in THIS session (vs a stale mirror from before). */
+  private sessionEdits = false
   /** Banned accounts cannot place trades (admin ban, 2026-12-26). */
   private banned = false
   /** Persisted account existed at load (real P&L already inside). */
@@ -211,6 +216,7 @@ export class TradeEngine {
       (_userId, mode) => (mode === 'real' ? this.realBalanceUsd : this.demoBalanceUsd),
     )
     this.load()
+    this.sessionEdits = false
     TradeEngine.instances.set(userId, this)
   }
 
@@ -304,6 +310,7 @@ export class TradeEngine {
   }
 
   private persist(): void {
+    this.sessionEdits = true
     this.syncVersion += 1
     this.persistence.saveAccount(this.buildAccount(this.syncVersion))
   }
@@ -368,7 +375,12 @@ export class TradeEngine {
       }
       return false
     }
-    const hasUnsyncedEdits = this.syncVersion > this.baseSyncVersion
+    // Only edits made in THIS session merge into the server state.
+    // A stale mirror's unsynced counter from a previous session is
+    // NOT money: merging it changed the balance away from the exact
+    // server balance on login (2026-12-28, same account, two
+    // balances). Server state is the single source of truth.
+    const hasUnsyncedEdits = this.sessionEdits && this.syncVersion > this.baseSyncVersion
     const reconciledRemote = reconcileAccountState(remote)
     const next = hasUnsyncedEdits
       ? reconcileAccountState(
@@ -388,6 +400,7 @@ export class TradeEngine {
     // snapshot re-add an already-credited deposit delta, changing
     // the user-panel Real balance wrongly (2026-12-27).
     this.lastAdoptedProfileRealBalanceUsd =
+      hasUnsyncedEdits &&
       typeof this.lastAdoptedProfileRealBalanceUsd === 'number' &&
       (typeof next.profileRealBalanceUsd !== 'number' ||
         next.profileRealBalanceUsd < this.lastAdoptedProfileRealBalanceUsd)

@@ -52,6 +52,8 @@ import {
   validateWithdrawAmountUsd,
   type WithdrawStatus,
 } from './withdrawalRules'
+import { realLedgerStateWrite, validPersistedAccount } from './accountSync'
+import { serverNowMs } from './serverClock'
 
 export type { WithdrawStatus }
 
@@ -290,6 +292,15 @@ export async function reviewWithdrawRequest(
       deductedUsd,
     })
     batch.update(targetRef, { realBalanceUsd: newBalance })
+    // Single-source balance: deduct from the trading state in the
+    // same batch so every device reads one exact balance.
+    const stateSnap = await getDoc(doc(db, 'users', request.uid, 'demoAccount', 'state'))
+    const state = stateSnap.exists() ? validPersistedAccount(stateSnap.data(), request.uid) : null
+    batch.set(
+      doc(db, 'users', request.uid, 'demoAccount', 'state'),
+      realLedgerStateWrite(state, request.uid, oldBalance, -deductedUsd, newBalance, `admin:${adminUid}`, serverNowMs()),
+      { merge: true },
+    )
   } else {
     batch.update(requestRef, {
       status: 'rejected',

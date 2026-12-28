@@ -17,6 +17,7 @@ import {
   hasUnsyncedAccountEdits,
   mergeConcurrentAccounts,
   reconcileAccountState,
+  realLedgerStateWrite,
   shouldAdoptRemoteAccount,
   validPersistedAccount,
 } from '../src/services/accountSync.ts'
@@ -393,6 +394,32 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   const dirtySnap = await dirtyPhone.getSnapshot()
   assert(dirtySnap.openPositions.length === 2, 'both concurrent running trades survive merge')
 
+  // Stale mirror with UNSYNCED edits from a previous session +
+  // unseen local trade: login must show the EXACT server balance,
+  // never a merged device balance (2026-12-28 same-account report).
+  const staleDirtyPersistence = new MemoryPersistence2()
+  staleDirtyPersistence.saved = account({
+    demoBalanceUsd: 10128.4, balanceUsd: 10128.4, realBalanceUsd: 1026.76,
+    positions: [pos('stale-local-trade', 82, 'demo')],
+    syncVersion: 99, baseSyncVersion: 10, syncWriterId: 'phone',
+  })
+  const staleDirtyPhone = new TradeEngine('u1', staleDirtyPersistence)
+  assert(staleDirtyPhone.applyRemoteAccount(serverState, true), 'stale dirty phone force-adopts server on login')
+  assert(
+    approx(staleDirtyPhone.getDemoBalance(), 9876.54) && approx(staleDirtyPhone.getRealBalance(), 75),
+    `login on another device = exact same balance (${staleDirtyPhone.getDemoBalance()}/${staleDirtyPhone.getRealBalance()})`,
+  )
+  const staleDirtySnap = await staleDirtyPhone.getSnapshot()
+  assert(staleDirtySnap.openPositions.length === 1 && staleDirtySnap.openPositions[0].id === 'running-1', 'stale local trade does not leak into the account')
+
+  // Ledger single source: deposit credit writes state real+baseline.
+  const ledgerWrite = realLedgerStateWrite(
+    account({ realBalanceUsd: 90, profileRealBalanceUsd: 100, syncVersion: 11 }),
+    'u1', 100, 50, 150, 'admin:x', 5000,
+  )
+  assert(approx(ledgerWrite.realBalanceUsd as number, 140), 'deposit state balance = trading real + credit exactly once')
+  assert(ledgerWrite.profileRealBalanceUsd === 150 && ledgerWrite.syncVersion === 12, 'ledger write bumps version + baseline together')
+
   // Seed mirror + first deposit adoption.
   const seedPersistence = new MemoryPersistence2()
   seedPersistence.saved = account({
@@ -420,7 +447,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(tradeSrc.includes('serverBehindLocal'), 'server snapshot behind stale local counter still force-adopts when clean')
   assert(firestoreSrc.includes('getDocFromServer'), 'login hydrate reads server, not cache')
   assert(firestoreSrc.includes('snap.metadata.fromCache'), 'cache snapshot never poses as server truth')
-  assert(firestoreSrc.includes('attempt < 3'), 'account save retries so desktop trade reaches server')
+  assert(firestoreSrc.includes('attempt < 6'), 'account save retries so desktop trade reaches server')
   assert(firestoreSrc.includes('onAccountSaved'), 'landed save/merge notifies engine, base advances')
 }
 

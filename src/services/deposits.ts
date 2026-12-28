@@ -46,6 +46,8 @@ import { balanceAfterDepositAccept } from './withdrawalRules'
 import { isValidPublicUid } from './affiliateRules'
 import { fetchPromoSettings, hashPromoCode } from './promoCode'
 import { evaluatePromo, type PromoEvaluationStatus } from './promoCodeRules'
+import { realLedgerStateWrite, validPersistedAccount } from './accountSync'
+import { serverNowMs } from './serverClock'
 
 export type DepositCurrency = 'BDT' | 'USD'
 export type DepositStatus = 'pending' | 'approved' | 'rejected'
@@ -769,6 +771,14 @@ export async function reviewDepositRequest(
     }
   }
 
+  // Single-source balance: the trading state gets the same credit
+  // in the same batch, so every device reads one exact balance.
+  let stateWrite: Record<string, unknown> | null = null
+  if (decision === 'approved' && oldBalance !== undefined && newBalance !== undefined) {
+    const stateSnap = await getDoc(doc(db, 'users', request.uid, 'demoAccount', 'state'))
+    const state = stateSnap.exists() ? validPersistedAccount(stateSnap.data(), request.uid) : null
+    stateWrite = realLedgerStateWrite(state, request.uid, oldBalance, creditedUsd, newBalance, `admin:${adminUid}`, serverNowMs())
+  }
   const buildBatch = (includeAffiliate: boolean) => {
     const batch = writeBatch(db)
     if (decision === 'approved') {
@@ -784,6 +794,9 @@ export async function reviewDepositRequest(
       })
       if (includeAffiliate && referralUpdate) {
         batch.update(doc(db, 'referrals', request.uid), referralUpdate)
+      }
+      if (includeAffiliate && stateWrite) {
+        batch.set(doc(db, 'users', request.uid, 'demoAccount', 'state'), stateWrite, { merge: true })
       }
     } else {
       batch.update(requestRef, {

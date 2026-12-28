@@ -385,3 +385,55 @@ export function reconcileAccountState(
     history.some((h, i) => h.id !== account.history[i]?.id || h.status !== account.history[i]?.status)
   return { account: next, changed }
 }
+
+/**
+ * Single-source Real balance (2026-12-28): deposit / withdraw /
+ * affiliate / admin ledger changes write the trading state in the
+ * SAME transaction as the profile ledger, so `demoAccount/state`
+ * is the one balance every device reads. Returns the state fields
+ * to merge-write, or a full state when none exists yet.
+ */
+export function realLedgerStateWrite(
+  state: PersistedAccount | null,
+  userId: string,
+  profileRealBeforeUsd: number,
+  deltaUsd: number,
+  profileRealAfterUsd: number,
+  writerId: string,
+  nowMs: number,
+  demoFallbackUsd = 10_000,
+): Record<string, unknown> {
+  const reconciled = state
+    ? reconcileAccountState(state, profileRealBeforeUsd).account
+    : null
+  const realBalanceUsd = Math.max(
+    0,
+    roundCents((reconciled?.realBalanceUsd ?? profileRealBeforeUsd) + deltaUsd),
+  )
+  const version = accountSyncVersion(state) + 1
+  if (state) {
+    return {
+      realBalanceUsd,
+      profileRealBalanceUsd: profileRealAfterUsd,
+      updatedAt: nowMs,
+      syncVersion: version,
+      baseSyncVersion: version,
+      syncWriterId: writerId,
+    }
+  }
+  return {
+    version: 1,
+    userId,
+    balanceUsd: demoFallbackUsd,
+    demoBalanceUsd: demoFallbackUsd,
+    realBalanceUsd,
+    profileRealBalanceUsd: profileRealAfterUsd,
+    positions: [],
+    history: [],
+    startingBalanceUsd: demoFallbackUsd,
+    updatedAt: nowMs,
+    syncVersion: version,
+    baseSyncVersion: version,
+    syncWriterId: writerId,
+  }
+}
