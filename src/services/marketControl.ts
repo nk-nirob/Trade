@@ -3266,20 +3266,27 @@ export const CONFIRM_MARGIN_PCT = CANDLE_HEIGHT_LIMIT_PCT
  * direction or stopping never waits. A deliberate repeat of the
  * same command after the window still works.
  */
-export const CANDLE_COMMAND_DEDUPE_WINDOW_MS = 200
+// Short window only: pointerdown+click double-fire is already
+// deduped in the UI (click = keyboard only), so this window just
+// absorbs same-instant duplicate invocations. It must never eat a
+// deliberate press — the owner reported needing 2/3 presses and
+// presses that did not move at all (2026-12-28): the old gate also
+// blocked a command while an identical write was still in flight,
+// silently dropping the press while the UI showed it applied.
+export const CANDLE_COMMAND_DEDUPE_WINDOW_MS = 60
 
 export class CandleCommandGate {
-  private readonly inFlight = new Set<string>()
   private readonly lastStartedAtMs = new Map<string, number>()
 
-  /** True when this command may execute; false = duplicate, skip. */
+  /** True when this command may execute; false = duplicate, skip.
+   *  A write still in flight never blocks a new press: event ids
+   *  carry a per-client sequence and segments sort by executeAtMs,
+   *  so overlapping writes stay correctly ordered. */
   tryAcquire(key: string, nowMs: number): boolean {
-    if (this.inFlight.has(key)) return false
     const last = this.lastStartedAtMs.get(key)
     if (last !== undefined && nowMs - last < CANDLE_COMMAND_DEDUPE_WINDOW_MS) {
       return false
     }
-    this.inFlight.add(key)
     this.lastStartedAtMs.set(key, nowMs)
     // Bound memory: keys are per market/candle, prune old ones.
     if (this.lastStartedAtMs.size > 200) {
@@ -3290,10 +3297,8 @@ export class CandleCommandGate {
     return true
   }
 
-  /** Mark the write finished; the dedupe window runs from start. */
-  complete(key: string): void {
-    this.inFlight.delete(key)
-  }
+  /** Write finished (kept for callers; nothing to release). */
+  complete(_key: string): void {}
 }
 
 /** Unique id of one candle: market + timeframe + bucket start. */

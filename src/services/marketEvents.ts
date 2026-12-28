@@ -154,6 +154,34 @@ const channels = new Map<string, MarketEventChannel>()
  */
 const commandGate = new CandleCommandGate()
 
+/**
+ * Write one candle-control event, retrying transient failures with
+ * the SAME document id (idempotent setDoc — a retry can never stack
+ * a second move). One press must reliably move the candle: before,
+ * a single failed write silently ate the press and the admin had to
+ * press 2/3 times (owner, 2026-12-28). Permission errors are not
+ * retried — they will not heal and the panel must show them fast.
+ */
+async function writeEventWithRetry(
+  ref: ReturnType<typeof doc>,
+  data: Record<string, unknown>,
+): Promise<void> {
+  const delaysMs = [0, 300, 800]
+  let lastError: unknown = null
+  for (const delayMs of delaysMs) {
+    if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
+    try {
+      await setDoc(ref, data)
+      return
+    } catch (err) {
+      lastError = err
+      const code = (err as { code?: string } | null)?.code ?? ''
+      if (code.includes('permission') || code.includes('unauthenticated')) throw err
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Event write failed.')
+}
+
 function eventsFingerprint(events: readonly MarketEvent[]): string {
   return events
     .map((e) => `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}|${e.createdAtMs}`)
@@ -560,7 +588,7 @@ export async function gapMarketEvent(input: {
   startChannelListener(input.marketId, channel)
   publishChannelEvents(channel)
   try {
-    await setDoc(doc(db, marketEventsCollection(input.marketId), eventId), {
+    await writeEventWithRetry(doc(db, marketEventsCollection(input.marketId), eventId), {
       direction: input.direction,
       magnitudePct,
       executeAtMs: now,
@@ -780,7 +808,7 @@ export async function driftEvent(input: {
   startChannelListener(input.marketId, channel)
   publishChannelEvents(channel)
   try {
-    await setDoc(doc(db, marketEventsCollection(input.marketId), eventId), {
+    await writeEventWithRetry(doc(db, marketEventsCollection(input.marketId), eventId), {
       direction: input.direction,
       magnitudePct,
       executeAtMs: now,

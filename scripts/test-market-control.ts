@@ -2306,12 +2306,12 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('UP once accepted', gate.tryAcquire('confirm:nkb:60:123:UP', t0))
   check('UP duplicate in-flight rejected', !gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 10))
   gate.complete('confirm:nkb:60:123:UP')
-  check('UP duplicate inside window rejected', !gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 150))
+  check('UP press while first write in flight accepted (never eaten)', gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 150))
   check('DOWN change-of-mind accepted immediately', gate.tryAcquire('confirm:nkb:60:123:DOWN', t0 + 300))
   gate.complete('confirm:nkb:60:123:DOWN')
   check('STOP accepted immediately', gate.tryAcquire('drift:nkb:stop:UP', t0 + 300))
   gate.complete('drift:nkb:stop:UP')
-  check('UP deliberate repeat after window accepted', gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 201))
+  check('UP deliberate repeat after window accepted', gate.tryAcquire('confirm:nkb:60:123:UP', t0 + 400))
 
   // Unique candle id + one candle per bucket after refresh/rebuild.
   check('candle id unique per bucket', candleId('NKB', 60, 100) !== candleId('NKB', 60, 160))
@@ -2653,6 +2653,10 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('candle control defaults to first enabled market, not hardcoded nkb',
     !controlsSrcPress.includes("useState<string>('nkb')") &&
     controlsSrcPress.includes('cryptonixx:admin-candle-market'))
+  check('press write retries with same id, moving animation on button',
+    readFileSync('src/services/marketEvents.ts', 'utf8').includes('writeEventWithRetry') &&
+    controlsSrcPress.includes('MovingDots') &&
+    controlsSrcPress.includes('animate-bounce'))
   check('candle control fixed to local-time 1m candle',
     controlsSrcPress.includes('const candleTimeframe = LOCAL_TIME_CANDLE_SECONDS') &&
     !controlsSrcPress.includes('CHART_TIMEFRAMES.map'))

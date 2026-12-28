@@ -348,6 +348,27 @@ const ChipButton = memo(function ChipButton(props: {
   )
 })
 
+/**
+ * Moving animation on the active Press button (owner, 2026-12-28:
+ * "move hoitache aitar animation dio button e"): while the candle
+ * is moving by his press, the button shows a bouncing direction
+ * arrow plus three pulsing dots, so it is obvious at a glance that
+ * movement is running — not just a static label.
+ */
+function MovingDots() {
+  return (
+    <span className="inline-flex items-center gap-1" aria-hidden="true">
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="h-1.5 w-1.5 animate-bounce rounded-full bg-current"
+          style={{ animationDelay: `${i * 160}ms` }}
+        />
+      ))}
+    </span>
+  )
+}
+
 export default function CandleControls() {
   const { user } = useAuth()
   const [markets, setMarkets] = useState<OtcPair[]>([])
@@ -384,7 +405,7 @@ export default function CandleControls() {
   const candleTapRef = useRef(0)
   // One physical press = one command (2026-12-27): a press can reach
   // a handler twice (touch + synthesized click, double-tap). The
-  // same button re-firing inside 200ms is ignored BEFORE any toggle
+  // same button re-firing inside 60ms is ignored BEFORE any toggle
   // logic runs — without this, a double-fired Drift UP read its own
   // optimistic start and toggled itself off, writing extra segments
   // from one press. A different button (opposite direction) is
@@ -394,7 +415,7 @@ export default function CandleControls() {
   const isDuplicatePress = (key: string): boolean => {
     const now = performance.now()
     const last = lastPressRef.current.get(key)
-    if (last !== undefined && now - last < 200) return true
+    if (last !== undefined && now - last < 60) return true
     lastPressRef.current.set(key, now)
     return false
   }
@@ -1017,7 +1038,7 @@ export default function CandleControls() {
           >
             {drift?.direction === 'UP' ? (
               <>
-                <Square className="h-4 w-4" /> Moving UP — press to stop
+                <ArrowUp className="h-5 w-5 animate-bounce" /> Moving UP <MovingDots /> — press to stop
               </>
             ) : (
               <>
@@ -1039,7 +1060,7 @@ export default function CandleControls() {
           >
             {drift?.direction === 'DOWN' ? (
               <>
-                <Square className="h-4 w-4" /> Moving DOWN — press to stop
+                <ArrowDown className="h-5 w-5 animate-bounce" /> Moving DOWN <MovingDots /> — press to stop
               </>
             ) : (
               <>
