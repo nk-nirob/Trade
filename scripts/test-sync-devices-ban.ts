@@ -15,6 +15,8 @@ import {
 } from '../src/services/botSignalFeed.ts'
 import {
   hasUnsyncedAccountEdits,
+  isPermissionDenied,
+  legacyAccountStatePayload,
   mergeConcurrentAccounts,
   mergeRemoteTradeRecords,
   reconcileAccountState,
@@ -695,6 +697,33 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'activity resets the 3-day clock')
   assert(shouldAutoLogout(reset, reset + SESSION_INACTIVITY_MS),
     '3 days after last activity: auto logout')
+}
+
+// --------------------------------- legacy rules shapes (old publish)
+{
+  // Simulate previously published (guest-cleanup era) rules:
+  // leaderboard exact keys without dayKey; owner account/trades
+  // unrestricted but new fields stripped in legacy payload.
+  const acct = account({ accountMode: 'real', demoBalanceAdjustmentId: 'x', demoBalanceAdjustmentUsd: 5, profileRealBalanceUsd: 100, seeded: true, syncVersion: 7, baseSyncVersion: 7 })
+  const legacy = legacyAccountStatePayload(acct)
+  assert(!('accountMode' in legacy) && !('demoBalanceAdjustmentId' in legacy) && !('profileRealBalanceUsd' in legacy) && !('seeded' in legacy),
+    'legacy account payload strips post-publish fields')
+  assert(legacy.balanceUsd === acct.balanceUsd && legacy.realBalanceUsd === 100 && legacy.syncVersion === 7 && Array.isArray(legacy.positions) && Array.isArray(legacy.history),
+    'legacy account payload keeps exact balance/positions/history/version')
+  assert(isPermissionDenied({ code: 'permission-denied' }) && isPermissionDenied({ code: 'firestore/permission-denied' }) && !isPermissionDenied({ code: 'unavailable' }),
+    'permission-denied detection for legacy retry')
+  const lb = readFileSync('src/services/leaderboard.ts', 'utf8')
+  assert(lb.includes('legacyLeaderboardPayload') && lb.includes('isPermissionDenied'),
+    'leaderboard retries legacy no-dayKey shape on denied')
+  const own = readFileSync('src/services/ownTradeSync.ts', 'utf8')
+  assert(own.includes('legacyTradePayload') && own.includes('setDoc(tradeDoc'),
+    'per-trade publish retries legacy flat direct write on denied')
+  const fa = readFileSync('src/services/firestoreAccount.ts', 'utf8')
+  assert(fa.includes('saveLegacyAccount') && fa.includes('legacyAccountStatePayload'),
+    'account save retries legacy payload on denied')
+  for (const f of ['src/services/withdrawals.ts', 'src/services/admin.ts', 'src/services/affiliate.ts']) {
+    assert(readFileSync(f, 'utf8').includes('isPermissionDenied'), `${f} legacy ledger fallback on denied`)
+  }
 }
 
 // ------------------------------------------------------------ wiring

@@ -32,13 +32,15 @@
  * their balance. The seed's `updatedAt` is 0 on purpose: a real server
  * state is always newer and wins on the next hydrate.
  */
-import { doc, getDoc, getDocFromServer, onSnapshot, runTransaction } from 'firebase/firestore'
+import { doc, getDoc, getDocFromServer, onSnapshot, runTransaction, setDoc } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { AccountPersistence, PersistedAccount } from './persistence'
 import { serverNowMs } from './serverClock'
 import {
   accountBaseSyncVersion,
   accountSyncVersion,
+  isPermissionDenied,
+  legacyAccountStatePayload,
   mergeConcurrentAccounts,
   validPersistedAccount,
 } from './accountSync'
@@ -187,6 +189,15 @@ export class FirestoreAccountPersistence implements AccountPersistence {
         this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
         return
       } catch (err) {
+        // Rules-shape lag (latest rules not published yet): retry
+        // ONCE with the legacy core payload every published rules
+        // version accepts, merged against the server state, so a
+        // desktop trade + balance reach the phone before publish.
+        if (isPermissionDenied(err)) {
+          if (await this.saveLegacyAccount(account)) return
+          console.warn('[cryptonixx] account sync denied even with legacy payload:', err)
+          return
+        }
         if (attempt === 5) {
           console.warn('[nk-trader] Firestore account sync failed:', err)
         } else {
@@ -195,6 +206,44 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       }
       }
     })
+  }
+
+  /** Legacy-shape account write for previously published rules. */
+  private async saveLegacyAccount(account: PersistedAccount): Promise<boolean> {
+    try {
+      const { db } = getFirebase()
+      const ref = doc(db, 'users', account.userId, 'demoAccount', STATE_DOC_ID)
+      const snap = await getDocFromServer(ref).catch(() => getDoc(ref))
+      const server = snap.exists()
+        ? validPersistedAccount(snap.data(), account.userId)
+        : null
+      const baseVersion = accountBaseSyncVersion(account)
+      const serverVersion = accountSyncVersion(server)
+      const ownSequential =
+        !!server &&
+        typeof account.syncWriterId === 'string' &&
+        server.syncWriterId === account.syncWriterId &&
+        accountSyncVersion(account) > serverVersion &&
+        baseVersion <= serverVersion
+      const merged =
+        server && serverVersion !== baseVersion && !ownSequential
+          ? mergeConcurrentAccounts(server, account, serverNowMs())
+          : account
+      const version = Math.max(accountSyncVersion(merged), serverVersion + 1)
+      const written: PersistedAccount = {
+        ...merged,
+        seeded: undefined,
+        syncVersion: version,
+        baseSyncVersion: version,
+      }
+      await setDoc(ref, cleanFirestoreValue(legacyAccountStatePayload(written)) as Record<string, unknown>)
+      writeMirror(written, true)
+      this.savedListeners.get(account.userId)?.forEach((fn) => fn(written))
+      return true
+    } catch (err) {
+      console.warn('[cryptonixx] legacy account sync failed:', err)
+      return false
+    }
   }
 
   /**

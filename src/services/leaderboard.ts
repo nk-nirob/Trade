@@ -48,8 +48,11 @@ import { getFirebase } from '../config/firebase'
 import type { TradeRecord } from '../types'
 import {
   leaderboardDayKey,
+  leaderboardEntryDayKey,
   leaderboardWindowStartMs,
+  legacyLeaderboardPayload,
 } from './leaderboardDaily'
+import { isPermissionDenied } from './accountSync'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -140,9 +143,10 @@ export async function syncOwnLeaderboardEntry(
   stats: RealTradeStats,
 ): Promise<void> {
   if (!uid) return
+  const { db } = getFirebase()
+  const ref = doc(db, 'leaderboard', uid)
   try {
-    const { db } = getFirebase()
-    await setDoc(doc(db, 'leaderboard', uid), {
+    await setDoc(ref, {
       uid,
       displayName: displayName.slice(0, 60),
       realProfitUsd: stats.realProfitUsd,
@@ -150,9 +154,20 @@ export async function syncOwnLeaderboardEntry(
       dayKey: stats.dayKey,
       updatedAt: serverTimestamp(),
     })
-  } catch {
-    // Best-effort only: a failed leaderboard sync must never break
-    // trading or spam the console.
+  } catch (err) {
+    // Previously published rules reject the dayKey field (exact key
+    // set): retry the legacy shape so the board syncs on every
+    // device BEFORE the latest rules are published. Readers infer
+    // the daily window from updatedAt for legacy entries.
+    if (!isPermissionDenied(err)) return
+    try {
+      await setDoc(ref, {
+        ...legacyLeaderboardPayload(uid, displayName, stats.realProfitUsd, stats.realTradeCount),
+        updatedAt: serverTimestamp(),
+      })
+    } catch (legacyErr) {
+      console.warn('[cryptonixx] leaderboard sync failed:', legacyErr)
+    }
   }
 }
 
@@ -167,7 +182,12 @@ function toLeaderboardEntry(uid: string, data: unknown): LeaderboardEntry | null
     displayName: name ? name.slice(0, 60) : LEADERBOARD_FALLBACK_NAME,
     realProfitUsd: d.realProfitUsd,
     realTradeCount: d.realTradeCount,
-    dayKey: typeof d.dayKey === 'string' ? d.dayKey : undefined,
+    dayKey: leaderboardEntryDayKey(
+      d.dayKey,
+      typeof (d.updatedAt as { toMillis?: unknown } | undefined)?.toMillis === 'function'
+        ? (d.updatedAt as { toMillis: () => number }).toMillis()
+        : d.updatedAt,
+    ),
   }
 }
 

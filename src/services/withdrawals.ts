@@ -52,7 +52,7 @@ import {
   validateWithdrawAmountUsd,
   type WithdrawStatus,
 } from './withdrawalRules'
-import { realLedgerStateWrite, validPersistedAccount } from './accountSync'
+import { isPermissionDenied, realLedgerStateWrite, validPersistedAccount } from './accountSync'
 import { serverNowMs } from './serverClock'
 
 export type { WithdrawStatus }
@@ -272,7 +272,6 @@ export async function reviewWithdrawRequest(
     throw new Error('This withdraw request has already been reviewed.')
   }
 
-  const batch = writeBatch(db)
   let deductedUsd = 0
   let oldBalance: number | undefined
   let newBalance: number | undefined
@@ -285,31 +284,40 @@ export async function reviewWithdrawRequest(
     oldBalance = typeof stored === 'number' && Number.isFinite(stored) ? stored : 0
     deductedUsd = roundCents(request.amountUsd)
     newBalance = balanceAfterWithdrawAccept(oldBalance, deductedUsd)
-    batch.update(requestRef, {
-      status: 'approved',
-      reviewedAt: serverTimestamp(),
-      reviewedBy: adminUid,
-      deductedUsd,
-    })
-    batch.update(targetRef, { realBalanceUsd: newBalance })
-    // Single-source balance: deduct from the trading state in the
-    // same batch so every device reads one exact balance.
+    void targetRef
+  }
+  // Single-source balance: deduct from the trading state in the
+  // same batch so every device reads one exact balance. Legacy
+  // fallback (previously published rules reject the admin state
+  // shape): profile ledger only — every device adopts the exact
+  // delta from the profile baseline, balance stays same.
+  let stateWrite: Record<string, unknown> | null = null
+  if (decision === 'approved' && oldBalance !== undefined && newBalance !== undefined) {
     const stateSnap = await getDoc(doc(db, 'users', request.uid, 'demoAccount', 'state'))
     const state = stateSnap.exists() ? validPersistedAccount(stateSnap.data(), request.uid) : null
-    batch.set(
-      doc(db, 'users', request.uid, 'demoAccount', 'state'),
-      realLedgerStateWrite(state, request.uid, oldBalance, -deductedUsd, newBalance, `admin:${adminUid}`, serverNowMs()),
-      { merge: true },
-    )
-  } else {
-    batch.update(requestRef, {
-      status: 'rejected',
-      reviewedAt: serverTimestamp(),
-      reviewedBy: adminUid,
-    })
+    stateWrite = realLedgerStateWrite(state, request.uid, oldBalance, -deductedUsd, newBalance, `admin:${adminUid}`, serverNowMs())
   }
-
-  batch.set(doc(collection(db, 'adminAudit')), {
+  const buildBatch = (includeState: boolean) => {
+    const batch = writeBatch(db)
+    if (decision === 'approved') {
+      batch.update(requestRef, {
+        status: 'approved',
+        reviewedAt: serverTimestamp(),
+        reviewedBy: adminUid,
+        deductedUsd,
+      })
+      batch.update(doc(db, 'users', request.uid), { realBalanceUsd: newBalance })
+      if (includeState && stateWrite) {
+        batch.set(doc(db, 'users', request.uid, 'demoAccount', 'state'), stateWrite, { merge: true })
+      }
+    } else {
+      batch.update(requestRef, {
+        status: 'rejected',
+        reviewedAt: serverTimestamp(),
+        reviewedBy: adminUid,
+      })
+    }
+    batch.set(doc(collection(db, 'adminAudit')), {
     type: decision === 'approved' ? 'withdraw_approve' : 'withdraw_reject',
     targetUid: request.uid,
     adminUid,
@@ -324,8 +332,15 @@ export async function reviewWithdrawRequest(
       decision === 'approved'
         ? `Withdrawal accepted (${request.methodName})`
         : `Withdrawal rejected (${request.methodName})`,
-    createdAt: serverTimestamp(),
-  })
-  await batch.commit()
+      createdAt: serverTimestamp(),
+    })
+    return batch
+  }
+  try {
+    await buildBatch(true).commit()
+  } catch (err) {
+    if (!isPermissionDenied(err)) throw err
+    await buildBatch(false).commit()
+  }
   return { deductedUsd }
 }

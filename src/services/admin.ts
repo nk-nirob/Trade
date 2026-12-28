@@ -64,7 +64,7 @@ import {
 export const MAX_ADMIN_BALANCE_USD = 1_000_000
 
 export { isGuestProfileData, isRegisteredProfileData } from './adminProfileRules'
-import { reconcileAccountState, validPersistedAccount } from './accountSync'
+import { isPermissionDenied, reconcileAccountState, validPersistedAccount } from './accountSync'
 import {
   isGuestProfileData,
   isRegisteredProfileData,
@@ -605,7 +605,7 @@ export async function adjustRealBalance(
   // balance + baseline move together with a sync-version bump, so
   // the user sees exactly this Real balance on every device and no
   // stale device can resurrect the old one (2026-12-28).
-  const oldBalance = await runTransaction(db, async (tx) => {
+  const attempt = (includeState: boolean) => runTransaction(db, async (tx) => {
     const targetSnap = await tx.get(targetRef)
     if (!targetSnap.exists()) throw new Error('User not found.')
     const profile = targetSnap.data()
@@ -622,7 +622,9 @@ export async function adjustRealBalance(
     const version =
       (typeof state?.syncVersion === 'number' ? state.syncVersion : 0) + 1
     tx.update(targetRef, { realBalanceUsd: newBalance })
-    if (state) {
+    if (!includeState) {
+      // Legacy rules: profile ledger only; devices adopt delta.
+    } else if (state) {
       tx.set(
         stateRef,
         {
@@ -668,6 +670,13 @@ export async function adjustRealBalance(
     })
     return old
   })
+  let oldBalance: number
+  try {
+    oldBalance = await attempt(true)
+  } catch (err) {
+    if (!isPermissionDenied(err)) throw err
+    oldBalance = await attempt(false)
+  }
   return { oldBalance, newBalance }
 }
 

@@ -548,3 +548,38 @@ export function mergeRemoteTradeRecords(
     },
   }
 }
+
+/**
+ * Legacy account-state payload (pre-2026-12-28 key set): only the
+ * core fields every published rules version has accepted for the
+ * owner. Used as a permission-denied retry so trade/balance sync
+ * works BEFORE the latest rules are published — new fields
+ * (accountMode, demo adjustment, profile baseline, seeded) are
+ * stripped, money/positions/history/sync version are kept exact.
+ */
+export function legacyAccountStatePayload(
+  account: PersistedAccount,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    version: 1,
+    userId: account.userId,
+    balanceUsd: account.balanceUsd,
+    positions: account.positions,
+    history: account.history,
+    updatedAt: account.updatedAt,
+    syncVersion: accountSyncVersion(account),
+    baseSyncVersion: accountBaseSyncVersion(account),
+  }
+  if (account.demoBalanceUsd !== undefined) payload.demoBalanceUsd = account.demoBalanceUsd
+  if (account.realBalanceUsd !== undefined) payload.realBalanceUsd = account.realBalanceUsd
+  if (account.activePairSymbols !== undefined) payload.activePairSymbols = account.activePairSymbols
+  if (account.startingBalanceUsd !== undefined) payload.startingBalanceUsd = account.startingBalanceUsd
+  if (account.syncWriterId !== undefined) payload.syncWriterId = account.syncWriterId
+  return payload
+}
+
+/** True for Firestore permission-denied errors (rules shape lag). */
+export function isPermissionDenied(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code
+  return code === 'permission-denied' || code === 'firestore/permission-denied'
+}

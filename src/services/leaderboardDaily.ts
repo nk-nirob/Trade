@@ -34,3 +34,28 @@ export function leaderboardNextResetMs(nowMs: number): number {
   return leaderboardWindowStartMs(nowMs) + DAY_MS
 }
 
+
+/** Legacy (pre-dayKey) leaderboard payload: exact key set the
+ * previously published rules accept, so sync works BEFORE the
+ * latest rules are published. */
+export function legacyLeaderboardPayload(
+  uid: string,
+  displayName: string,
+  realProfitUsd: number,
+  realTradeCount: number,
+): Record<string, unknown> {
+  return { uid, displayName: displayName.slice(0, 60), realProfitUsd, realTradeCount }
+}
+
+/** Day key for an entry, inferring legacy entries (no dayKey) from
+ * their server updatedAt timestamp inside the daily window. */
+export function leaderboardEntryDayKey(
+  dayKey: unknown,
+  updatedAtMs: unknown,
+): string | undefined {
+  if (typeof dayKey === 'string' && dayKey.length === 10) return dayKey
+  if (typeof updatedAtMs === 'number' && Number.isFinite(updatedAtMs)) {
+    return leaderboardDayKey(updatedAtMs)
+  }
+  return undefined
+}

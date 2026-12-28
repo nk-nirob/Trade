@@ -31,11 +31,12 @@ import {
   orderBy,
   query,
   runTransaction,
+  setDoc,
   type DocumentData,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { Position, TradeRecord } from '../types'
-import type { RemoteTradeEntry } from './accountSync'
+import { isPermissionDenied, type RemoteTradeEntry } from './accountSync'
 import { cleanFirestoreValue } from './firestoreAccount'
 import { serverNowMs } from './serverClock'
 
@@ -71,6 +72,26 @@ function finiteOnly(value: unknown): unknown {
     return out
   }
   return value
+}
+
+
+/** Legacy flat trade-doc shape (record fields at top level): the
+ * shape owner-only trades rules have always accepted. */
+export function legacyTradePayload(
+  uid: string,
+  record: TradeRecord,
+  position?: Position,
+): Record<string, unknown> {
+  return cleanFirestoreValue(finiteOnly({
+    ...record,
+    userId: uid,
+    uid,
+    tradeId: record.id,
+    status: record.status,
+    createdAt: record.createdAt,
+    updatedAt: serverNowMs(),
+    position: record.status === 'OPEN' ? position : undefined,
+  })) as Record<string, unknown>
 }
 
 /** Publish one trade doc. False = caller retries + shows a notice. */
@@ -132,6 +153,22 @@ export async function publishOwnTrade(
       await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)))
       continue
     }
+    // Rules-shape lag / transaction denial: direct legacy flat
+    // write (no transaction) so the running trade reaches every
+    // device BEFORE the latest rules are published. A stale OPEN
+    // flat doc can never downgrade money: receivers merge CLOSED
+    // wins and republish the closed doc.
+    if (isPermissionDenied(err) || RETRYABLE_CODES.has(errorCode(err))) {
+      try {
+        await setDoc(tradeDoc(uid, ownRecord.id), legacyTradePayload(uid, ownRecord, ownPosition))
+        return true
+      } catch (legacyErr) {
+        console.warn(
+          `[cryptonixx] legacy trade sync failed (${errorCode(legacyErr)}):`,
+          legacyErr,
+        )
+      }
+    }
     console.warn(
       `[cryptonixx] trade sync publish failed (${errorCode(err)}), whole-account fallback carries it:`,
       err,
@@ -143,7 +180,10 @@ export async function publishOwnTrade(
 }
 
 function parseEntry(uid: string, data: DocumentData): RemoteTradeEntry | null {
-  const rawRecord = data.record as TradeRecord | undefined
+  // Nested (current) or flat legacy record shape.
+  const rawRecord = (
+    data.record && typeof data.record === 'object' ? data.record : data
+  ) as TradeRecord
   if (!rawRecord || typeof rawRecord !== 'object') return null
   // The doc lives under users/{uid}/trades, so ownership is the path
   // uid; a stale local-guest userId inside the record must not make

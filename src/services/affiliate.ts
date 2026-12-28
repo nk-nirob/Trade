@@ -48,7 +48,7 @@ import {
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import { requireAdmin } from './admin'
-import { realLedgerStateWrite, validPersistedAccount } from './accountSync'
+import { isPermissionDenied, realLedgerStateWrite, validPersistedAccount } from './accountSync'
 import { serverNowMs } from './serverClock'
 import {
   REFERRAL_STORAGE_KEY,
@@ -391,7 +391,7 @@ export async function adminCreditPendingEarnings(
   const { db } = getFirebase()
   for (const earning of due) {
     try {
-      const credited = await runTransaction(db, async (tx) => {
+      const attempt = (includeState: boolean) => runTransaction(db, async (tx) => {
         const earningRef = doc(db, 'affiliateEarnings', earning.id)
         const profileRef = doc(db, 'users', targetUid)
         const stateRef = doc(db, 'users', targetUid, 'demoAccount', 'state')
@@ -409,7 +409,7 @@ export async function adminCreditPendingEarnings(
         const balance = typeof stored === 'number' && Number.isFinite(stored) ? stored : 0
         const newBalance = roundCents(balance + amount)
         const state = stateSnap.exists() ? validPersistedAccount(stateSnap.data(), targetUid) : null
-        tx.set(stateRef, realLedgerStateWrite(state, targetUid, balance, amount, newBalance, `admin:${adminUid}`, serverNowMs()), { merge: true })
+        if (includeState) tx.set(stateRef, realLedgerStateWrite(state, targetUid, balance, amount, newBalance, `admin:${adminUid}`, serverNowMs()), { merge: true })
         tx.update(earningRef, {
           status: 'claimed',
           claimedAt: serverTimestamp(),
@@ -429,6 +429,13 @@ export async function adminCreditPendingEarnings(
         })
         return amount
       })
+      let credited: number
+      try {
+        credited = await attempt(true)
+      } catch (err) {
+        if (!isPermissionDenied(err)) throw err
+        credited = await attempt(false)
+      }
       if (credited > 0) {
         result.claimedUsd = roundCents(result.claimedUsd + credited)
         result.claimedCount += 1

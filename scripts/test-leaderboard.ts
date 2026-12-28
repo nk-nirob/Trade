@@ -3,6 +3,8 @@ import {
   leaderboardDayKey,
   leaderboardNextResetMs,
   leaderboardWindowStartMs,
+  leaderboardEntryDayKey,
+  legacyLeaderboardPayload,
 } from '../src/services/leaderboardDaily.ts'
 
 let failures = 0
@@ -20,5 +22,10 @@ assert(leaderboardDayKey(afternoon) === '2026-12-27', 'afternoon same window')
 assert(leaderboardWindowStartMs(at1am) === at1am, 'window start exactly 01:00 Dhaka')
 assert(leaderboardNextResetMs(afternoon) === Date.UTC(2026, 11, 27, 19, 0, 0), 'next reset next 01:00 Dhaka')
 assert(leaderboardNextResetMs(before1am) === at1am, 'reset in 1 minute before 1AM')
+
+const legacy = legacyLeaderboardPayload('u1', 'Trader', 12.5, 3)
+assert(!('dayKey' in legacy) && Object.keys(legacy).length === 4, 'legacy leaderboard payload exact old-rules keys (no dayKey)')
+assert(leaderboardEntryDayKey(undefined, afternoon) === '2026-12-27', 'legacy entry day inferred from updatedAt window')
+assert(leaderboardEntryDayKey('2026-12-27', before1am) === '2026-12-27', 'explicit dayKey wins')
 if (failures) { console.error(`${failures} failure(s)`); process.exit(1) }
 console.log('All leaderboard daily-window tests passed.')
