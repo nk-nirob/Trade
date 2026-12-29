@@ -72,6 +72,8 @@ import {
   shouldAutoLogout,
 } from '../services/sessionActivity'
 import type { UserProfile } from '../types'
+import { clearStoredSessionId, watchSingleSession } from '../services/singleSession'
+import { FirestoreAccountPersistence } from '../services/firestoreAccount'
 
 /** localStorage key for the local-only guest fallback identity. */
 const LOCAL_GUEST_KEY = 'nk-trader:local-guest'
@@ -200,6 +202,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * asks Cancel / Log out first. Auto-logout bypasses this. */
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [logoutBusy, setLogoutBusy] = useState(false)
+  /** Single-session kick notice (2026-12-29). */
+  const [kickedNotice, setKickedNotice] = useState(false)
   /** Leftover anonymous user awaiting deletion, for pagehide cleanup. */
   const anonymousUserRef = useRef<User | null>(null)
   /** Set once the Firebase identity is definitive (markResolved is idempotent). */
@@ -445,6 +449,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [registeredUid])
 
+  // Single-session (the owner, 2026-12-29): one account signed in at
+  // ONE place. A new login elsewhere claims the account; this place
+  // flushes its last balance/trades, then signs out with a notice.
+  useEffect(() => {
+    if (!registeredUid) return
+    const uid = registeredUid
+    const stop = watchSingleSession(uid, () => {
+      void (async () => {
+        await FirestoreAccountPersistence.flushAllPendingSaves().catch(() => {})
+        clearStoredSessionId(uid)
+        clearActivity(uid)
+        setKickedNotice(true)
+        await authSignOut().catch(() => {})
+      })()
+    })
+    return stop
+  }, [registeredUid])
+
   return (
     <AuthContext.Provider
       value={{
@@ -466,6 +488,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      {kickedNotice && (
+        <div className="fixed inset-x-0 top-0 z-[110] flex justify-center p-3" role="alert">
+          <div className="flex max-w-md items-center gap-3 rounded-2xl border border-amber-400/30 bg-ink-900 px-4 py-3 shadow-2xl">
+            <p className="text-sm font-semibold text-amber-200">
+              You were signed out because this account was signed in on another device.
+            </p>
+            <button
+              type="button"
+              onClick={() => setKickedNotice(false)}
+              className="shrink-0 rounded-lg border border-white/15 px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-ink-800"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
       {logoutConfirmOpen && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"

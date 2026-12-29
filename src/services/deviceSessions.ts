@@ -40,6 +40,8 @@ import {
 } from './deviceSessionRules'
 
 function parseSession(deviceId: string, data: Record<string, unknown>): DeviceSession | null {
+  // The single-session claim doc shares this collection; it is not a device.
+  if (deviceId === 'active-session') return null
   const type = data.deviceType
   if (type !== 'phone' && type !== 'tablet' && type !== 'desktop') return null
   const firstSeenMs = typeof data.firstSeenMs === 'number' ? data.firstSeenMs : 0
@@ -88,8 +90,12 @@ async function writeDevice(uid: string, active: boolean): Promise<void> {
   }
 }
 
+let lastVisibilityWriteMs = 0
 function onVisibility(): void {
   if (!registeredUid) return
+  const now = Date.now()
+  if (now - lastVisibilityWriteMs < 60_000) return
+  lastVisibilityWriteMs = now
   if (document.hidden) {
     void writeDevice(registeredUid, false)
   } else {

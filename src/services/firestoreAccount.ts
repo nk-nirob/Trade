@@ -162,6 +162,13 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     })
   }
 
+  /** Flush every pending debounced save now (single-session kick:
+   * the old place pushes its last balance/trades before sign-out). */
+  static async flushAllPendingSaves(boundMs = 2500): Promise<void> {
+    for (const instance of this.flushInstances) instance.flushPendingSaves()
+    await new Promise((resolve) => setTimeout(resolve, boundMs))
+  }
+
   private flushPendingSaves(): void {
     for (const userId of [...this.pendingSaves.keys()]) {
       const timer = this.saveTimers.get(userId)

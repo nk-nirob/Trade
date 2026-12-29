@@ -672,7 +672,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(countActiveDevices(sessions, now) === 5, 'active devices counted')
   assert(MAX_ACTIVE_DEVICES === 4 && isMultipleLogin(5) && !isMultipleLogin(4),
     'multiple login trips above 4 active devices (5th device)')
-  sessions[4].lastSeenMs = now - 10 * 60_000
+  sessions[4].lastSeenMs = now - 11 * 60_000
   assert(countActiveDevices(sessions, now) === 4, 'stale heartbeat device is not active')
 }
 

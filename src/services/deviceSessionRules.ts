@@ -5,8 +5,8 @@
  */
 export const MAX_ACTIVE_DEVICES = 4
 /** A device counts as active while its heartbeat is this fresh. */
-export const DEVICE_ACTIVE_WINDOW_MS = 90_000
-export const DEVICE_HEARTBEAT_MS = 30_000
+export const DEVICE_ACTIVE_WINDOW_MS = 600_000
+export const DEVICE_HEARTBEAT_MS = 300_000
 
 export type DeviceType = 'phone' | 'tablet' | 'desktop'
 

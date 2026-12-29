@@ -7,9 +7,9 @@
  * so the Admin Panel can show who is online right now.
  *
  * Semantics:
- * - Heartbeat interval: 30 seconds (`HEARTBEAT_INTERVAL_MS`).
+ * - Heartbeat interval: 120 seconds (quota-aware, 2026-12-29) (`HEARTBEAT_INTERVAL_MS`).
  * - Online window: a user counts as online while their `lastSeen` is
- *   within 90 seconds (`ONLINE_WINDOW_MS`) — see
+ *   within 300 seconds (`ONLINE_WINDOW_MS`) — see
  *   `isOnlineFromLastSeen`. The 90s window is 3x the heartbeat, so a
  *   single missed beat (slow network, background tab throttle) does
  *   not flap a user offline.
@@ -33,10 +33,10 @@ import { getFirebase } from '../config/firebase'
 import { serverNowMs } from './serverClock'
 
 /** How often the heartbeat writes `lastSeen` while the user is active. */
-export const HEARTBEAT_INTERVAL_MS = 30_000
+export const HEARTBEAT_INTERVAL_MS = 120_000
 
 /** A user counts as online while `lastSeen` is within this window. */
-export const ONLINE_WINDOW_MS = 90_000
+export const ONLINE_WINDOW_MS = 300_000
 
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null
 let activeUid: string | null = null

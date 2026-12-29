@@ -55,6 +55,7 @@ import {
   type DocumentData,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
+import { claimSessionOnLogin } from './singleSession'
 import {
   ANONYMOUS_DEMO_BALANCE_USD,
   REGISTERED_STARTING_BALANCE_USD,
@@ -708,6 +709,9 @@ function fallbackProfile(user: User): UserProfile {
 export async function signIn(email: string, password: string): Promise<UserProfile> {
   const { auth } = getFirebase()
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password)
+  // Single-session (2026-12-29): this login becomes the ONE signed-in
+  // place; any previous website/app/phone session is signed out.
+  await claimSessionOnLogin(cred.user.uid)
   try {
     const profile = await ensureUserProfile(cred.user)
     if (!profile.email && cred.user.email) {
