@@ -233,10 +233,10 @@ import type {
 import { formatClock, formatCountdown, formatUsd } from '../lib/format'
 import { visibleTradeHistory } from '../lib/tradeHistoryView'
 import {
+  historyRowsForDisplay,
   isOriginTrade,
   markOriginTrade,
   readOriginTradeIds,
-  visibleHistoryForOrigin,
   visibleOpenPositions,
 } from '../lib/tradeOriginVisibility'
 import { TradePublishTracker } from '../lib/tradePublish'
@@ -4319,11 +4319,13 @@ export default function Trade({
     : realBlocked
       ? realBlockedMessage(realBalance)
       : null
-  // Origin-only running-trade display (2026-12-29): internal
-  // snapshot keeps every OPEN trade for settlement/balance; the
-  // pill, entry lines, badge and OPEN rows show only trades taken
-  // at this place. Guests (null) see all of theirs. Settled rows
-  // always show. Balance is never filtered.
+  // Origin-only chart display (2026-12-29, history split refined
+  // same day): internal snapshot keeps every OPEN trade for
+  // settlement/balance; the chart pill + entry lines show only
+  // trades taken at this place, but history OPEN rows (desktop
+  // Trades, phone briefcase modal) and the briefcase badge show
+  // running trades at every place. Guests (null) see all of
+  // theirs on the chart too. Balance is never filtered.
   const originTradeIds =
     user && !isLocalGuest && !isAnonymous
       ? readOriginTradeIds(user.uid)
@@ -4333,7 +4335,11 @@ export default function Trade({
     originTradeIds,
   )
   const history = snapshot?.history ?? []
-  const displayHistory = visibleHistoryForOrigin(history, originTradeIds)
+  const displayHistory = historyRowsForDisplay(history)
+  // Briefcase badge matches the OPEN rows shown in history.
+  const historyOpenCount = displayHistory.filter(
+    (t) => t.status === 'OPEN',
+  ).length
   // Last 20 trades only in history lists; full history stays in
   // state for balance/leaderboard/sync.
   const visibleHistory = visibleTradeHistory(displayHistory)
@@ -5418,7 +5424,7 @@ export default function Trade({
             >
               <Briefcase className="h-4 w-4" />
               <span className="absolute -top-1.5 -right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#2f80ed] px-1 text-[10px] font-bold text-white">
-                {openPositions.length}
+                {historyOpenCount}
               </span>
             </button>
             <button

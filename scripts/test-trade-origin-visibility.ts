@@ -13,7 +13,7 @@ const {
   markOriginTrade,
   readOriginTradeIds,
   visibleOpenPositions,
-  visibleHistoryForOrigin,
+  historyRowsForDisplay,
 } = await import('../src/lib/tradeOriginVisibility.ts')
 const { enqueueTradeOutbox } = await import('../src/lib/tradeOutbox.ts')
 const { mergeRemoteTradeRecords } = await import('../src/services/accountSync.ts')
@@ -61,17 +61,14 @@ const merged = mergeRemoteTradeRecords(server, [t1, t2])
 assert.equal(merged.account.realBalanceUsd, 1047, 'exact deducted balance 1047, never 1049')
 assert.equal(merged.account.positions.length, 2, 'internal state keeps both OPEN for settlement')
 
-// Origin shows pill positions + OPEN rows; other place shows neither,
-// but its balance is the same exact $1,047.
-assert.equal(visibleOpenPositions(merged.account.positions, originIds).length, 2, 'origin shows running')
-assert.equal(visibleOpenPositions(merged.account.positions, otherIds).length, 0, 'other place hides running')
+// Origin shows chart pill positions + OPEN rows; other place hides
+// the chart pill but DOES show OPEN history rows (owner refinement
+// 2026-12-29), with the same exact $1,047 balance.
+assert.equal(visibleOpenPositions(merged.account.positions, originIds).length, 2, 'origin chart shows running')
+assert.equal(visibleOpenPositions(merged.account.positions, otherIds).length, 0, 'other place chart hides running')
 assert.equal(
-  visibleHistoryForOrigin(merged.account.history, originIds).filter((h) => h.status === 'OPEN').length,
-  2, 'origin OPEN history rows',
-)
-assert.equal(
-  visibleHistoryForOrigin(merged.account.history, otherIds).filter((h) => h.status === 'OPEN').length,
-  0, 'other place no OPEN history rows',
+  historyRowsForDisplay(merged.account.history).filter((h) => h.status === 'OPEN').length,
+  2, 'history OPEN rows show at every place (origin and other)',
 )
 // Guest/local (null) unaffected: everything shows.
 assert.equal(visibleOpenPositions(merged.account.positions, null).length, 2, 'guest shows all')
@@ -86,9 +83,13 @@ const loss = mergeRemoteTradeRecords(merged.account, [
   { record: { ...t1.record, status: 'CLOSED' as const, pnlUsd: -1, outcome: 'LOSS' as const } },
 ])
 assert.equal(loss.account.realBalanceUsd, 1047, 'loss leaves deducted balance unchanged')
-assert.equal(visibleOpenPositions(loss.account.positions, otherIds).length, 0, 'pos_2 still hidden elsewhere')
+assert.equal(visibleOpenPositions(loss.account.positions, otherIds).length, 0, 'pos_2 chart still hidden elsewhere')
 assert.equal(
-  visibleHistoryForOrigin(loss.account.history, otherIds).filter((h) => h.status === 'CLOSED').length,
+  historyRowsForDisplay(loss.account.history).filter((h) => h.status === 'OPEN').length,
+  1, 'pos_2 OPEN history row shows elsewhere',
+)
+assert.equal(
+  historyRowsForDisplay(loss.account.history).filter((h) => h.status === 'CLOSED').length,
   1, 'settled loss row shows elsewhere',
 )
 
@@ -103,8 +104,8 @@ const profitAgain = mergeRemoteTradeRecords(profit.account, [
 assert.equal(profitAgain.account.realBalanceUsd, 1048.94, 'duplicate settlement no double-credit')
 assert.equal(profitAgain.changed, false, 'duplicate settlement unchanged')
 // Settled history visible both places within last-20.
-for (const ids of [originIds, otherIds]) {
-  const shown = visibleTradeHistory(visibleHistoryForOrigin(profit.account.history, ids))
+for (const _ids of [originIds, otherIds]) {
+  const shown = visibleTradeHistory(historyRowsForDisplay(profit.account.history))
   assert.equal(shown.filter((h) => h.status === 'CLOSED').length, 2, 'settled history both places')
 }
 
@@ -117,9 +118,10 @@ assert.equal(tie.account.realBalanceUsd, 1048, 'tie refunds $1 stake')
 // Wiring: display-only filtering, origin marking, diagnostic v7.
 const trade = readFileSync('src/pages/Trade.tsx', 'utf8')
 assert.ok(trade.includes('markOriginTrade(user.uid, placed.id)'), 'placement marks origin')
-assert.ok(trade.includes('visibleOpenPositions('), 'pill/badge display filtered')
-assert.ok(trade.includes('visibleHistoryForOrigin(history, originTradeIds)'), 'OPEN rows filtered')
-assert.ok(trade.includes('history={displayHistory}'), 'history modal filtered')
+assert.ok(trade.includes('visibleOpenPositions('), 'chart pill/lines origin-filtered')
+assert.ok(trade.includes('historyRowsForDisplay(history)'), 'history OPEN rows unfiltered')
+assert.ok(trade.includes('history={displayHistory}'), 'history modal shows OPEN rows')
+assert.ok(trade.includes('{historyOpenCount}'), 'briefcase badge matches history OPEN rows')
 assert.ok(trade.includes('openSymbolsKey'), 'hidden trades still tracked for settlement prices')
 const diag = readFileSync('src/services/syncDiagnostics.ts', 'utf8')
 assert.ok(diag.includes('sync-v7-2026-12-29'), 'diagnostic bundle v7')

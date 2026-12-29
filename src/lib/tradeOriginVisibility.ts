@@ -1,14 +1,16 @@
 /**
- * Running-trade origin visibility (owner, 2026-12-29, confirmed):
- * a running (OPEN) trade shows ONLY at the place (device/browser)
- * where it was taken. Logging in elsewhere while it runs shows no
- * pill and no OPEN history row there — only the exact
- * stake-deducted balance. Logging back in at the origin place
- * while still running shows it again. Settlement is unaffected:
- * the other place keeps the OPEN trade in internal state, settles
- * it at expiry (loss = deducted balance unchanged, profit =
- * credited exactly once), and the settled trade then appears in
- * last-20 history everywhere.
+ * Running-trade origin visibility (owner, 2026-12-29, confirmed;
+ * history split refined same day): a running (OPEN) trade shows
+ * on the CHART (pill + entry lines) ONLY at the place
+ * (device/browser) where it was taken. Logging in elsewhere
+ * while it runs shows no chart pill there, but the OPEN row DOES
+ * show in history there, with the exact stake-deducted balance.
+ * Logging back in at the origin place while still running shows
+ * the chart pill again. Settlement is unaffected: the other
+ * place keeps the OPEN trade in internal state, settles it at
+ * expiry (loss = deducted balance unchanged, profit = credited
+ * exactly once), and the settled trade appears in last-20
+ * history everywhere.
  *
  * Origin identification needs NO Firestore field and NO rules
  * change: locally placed trade IDs are remembered per account in
@@ -82,14 +84,10 @@ export function visibleOpenPositions<T extends { id: string }>(
 }
 
 /**
- * History rows to DISPLAY here: settled trades always show;
- * OPEN rows only for trades taken at this place.
+ * History rows to DISPLAY: OPEN rows show at every place (owner
+ * refinement 2026-12-29 — chart pill is origin-only, history is
+ * not), settled rows always show. No origin filtering here.
  */
-export function visibleHistoryForOrigin<
-  T extends { id: string; status: string },
->(history: readonly T[], originIds: ReadonlySet<string> | null): T[] {
-  if (originIds === null) return [...history]
-  return history.filter(
-    (t) => t.status !== 'OPEN' || originIds.has(t.id),
-  )
+export function historyRowsForDisplay<T>(history: readonly T[]): T[] {
+  return [...history]
 }
