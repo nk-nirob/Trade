@@ -166,6 +166,14 @@ export default function UserDetailPanel({
   }
 
 
+  // Clear a stale ban/unban message when the account or its banned
+  // state changes — an old "Ban could not be saved" error must never
+  // sit above the Confirm unban button.
+  useEffect(() => {
+    setBanMsg(null)
+    setConfirmBan(false)
+  }, [user.uid, user.banned])
+
   const submitBan = async () => {
     if (banBusy) return
     if (!user.banned && banReason.trim() === '') {

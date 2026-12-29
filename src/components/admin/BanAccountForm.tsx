@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Ban } from 'lucide-react'
 import { setAccountBanned, type AdminUserRow } from '../../services/admin'
 
@@ -22,6 +22,14 @@ export default function BanAccountForm({
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const hasRealUid = !user.uid.startsWith('active:')
+
+  // Clear a stale ban/unban message when the account or its banned
+  // state changes — an old "Ban could not be saved" error must never
+  // sit above the Confirm unban button.
+  useEffect(() => {
+    setMsg(null)
+    setConfirm(false)
+  }, [user.uid, user.banned])
 
   const submit = async () => {
     if (busy) return

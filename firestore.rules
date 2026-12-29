@@ -113,8 +113,10 @@ service cloud.firestore {
     // errors, which denies the request — a caller with no profile is
     // never an admin.
     function isAdmin() {
+      // Single get(): a missing profile errors and denies (never an
+      // admin). exists()+get() doubled the access calls on every
+      // admin check and could poison compound update evaluation.
       return isSignedIn()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data
             .get('role', 'user') == 'admin';
     }
@@ -249,8 +251,12 @@ service cloud.firestore {
     // can NEVER be banned (owner, 2026-12-27) and banning a user
     // requires a written reason; unbanning is always allowed.
     function validAdminBanUpdate() {
+      // Minimal dedicated check (FINAL-ban-fix-4): affectedKeys (not
+      // changedKeys, which misses added/removed ban fields), no
+      // secondary bannedAtMs/banReason shape checks that could error
+      // on legacy profiles and deny an otherwise-valid unban.
       let d = request.resource.data;
-      let changed = d.diff(resource.data).changedKeys();
+      let changed = d.diff(resource.data).affectedKeys();
       return changed.hasOnly(['banned', 'bannedAtMs', 'banReason'])
         && changed.size() > 0
         && d.get('banned', false) is bool
@@ -258,12 +264,6 @@ service cloud.firestore {
           || (resource.data.get('role', 'user') != 'admin'
             && d.get('banReason', '') is string
             && d.get('banReason', '').size() >= 1
-            && d.get('banReason', '').size() <= 200))
-        && (!changed.hasAny(['bannedAtMs'])
-          || d.get('bannedAtMs', null) == null
-          || d.get('bannedAtMs', null) is number)
-        && (!changed.hasAny(['banReason'])
-          || (d.get('banReason', '') is string
             && d.get('banReason', '').size() <= 200));
     }
 
@@ -281,12 +281,6 @@ service cloud.firestore {
         && (d.get('banned', false) == false
           || (d.get('banReason', '') is string
             && d.get('banReason', '').size() >= 1
-            && d.get('banReason', '').size() <= 200))
-        && (!d.keys().hasAny(['bannedAtMs'])
-          || d.get('bannedAtMs', null) == null
-          || d.get('bannedAtMs', null) is number)
-        && (!d.keys().hasAny(['banReason'])
-          || (d.get('banReason', '') is string
             && d.get('banReason', '').size() <= 200));
       return banOk && (
         (d.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt',
