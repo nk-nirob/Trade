@@ -790,8 +790,11 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'ban uses signed-in Auth uid and server target profile')
   assert(adminSvc.includes('profile-merge') && adminSvc.includes('Account banned') && adminSvc.includes('FINAL-ban-fix-3'),
     'ban retries legacy profile/audit shapes with friendly rules error')
-  assert(detail.includes('friendlyAdminError') && !detail.includes("err.message : 'Ban update failed'"),
-    'ban UI never shows raw permission error')
+  assert(!detail.includes('friendlyAdminError') && detail.includes("err.message : 'Ban update failed.'"),
+    'ban UI shows exact service diagnostic code, never generic rules-load mask')
+  assert(adminSvc.includes('profile-update-legacy') && adminSvc.includes('profile-merge-legacy')
+    && adminSvc.includes('Already unbanned on the server'),
+    'unban retries legacy single-flag shape and is idempotent')
   assert(adminSvc.includes('validAdminBanCreate') === false && rules.includes('validAdminBanCreate(uid)')
     && rules.includes('isAdmin() && validAdminBanCreate(uid)'),
     'rules: admin can create minimal banned profile for creator-only account')

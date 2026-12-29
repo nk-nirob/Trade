@@ -800,19 +800,19 @@ export async function setAccountBanned(
     type: banned ? ('account_ban' as const) : ('account_unban' as const),
     targetUid: uid,
     adminUid: actorUid,
-    reason: cleanReason,
+    reason: cleanReason || (banned ? cleanReason : 'Account unbanned'),
     createdAt: serverTimestamp(),
   }
   const failure = (err: unknown, stage: string) => {
     const code = firestoreErrorCode(err)
     if (code === 'resource-exhausted') {
       return new Error(
-        'Ban could not be saved: Firebase free quota is exhausted for today. ' +
+        `${banned ? 'Ban' : 'Unban'} could not be saved: Firebase free quota is exhausted for today. ` +
           `Retry after the quota reset. (${code})`,
       )
     }
     return new Error(
-      'Ban could not be saved. Publish the latest Firestore rules ' +
+      `${banned ? 'Ban' : 'Unban'} could not be saved. Publish the latest Firestore rules ` +
         '(FINAL-ban-fix-3), hard-refresh the Admin Panel, sign in again, then retry. ' +
         `(${code} at ${stage})`,
     )
@@ -860,20 +860,43 @@ export async function setAccountBanned(
     }
   }
 
+  if (!profileSaved && targetData && targetData.banned === banned && !banned) {
+    // Already unbanned on the server (stale Admin list): a no-op
+    // update has zero changed keys and rules deny it. Treat as done.
+    profileSaved = true
+  }
+
   if (!profileSaved) {
     // Minimal single-document ban first. A batch hides whether the
     // profile or audit half was denied, and older published rules may
     // reject the audit type while accepting the ban fields. Audit is
     // best-effort after the ban state lands. The final setDoc-merge
     // also lands when the server doc vanished behind a cached copy.
-    const attempts: Array<{ stage: string; run: () => Promise<void> }> = [
-      {
-        stage: 'profile-update',
-        run: () => updateDoc(targetRef, { banned, banReason: profilePayload.banReason }),
-      },
-      { stage: 'profile-update-full', run: () => updateDoc(targetRef, profilePayload) },
-      { stage: 'profile-merge', run: () => setDoc(targetRef, profilePayload, { merge: true }) },
-    ]
+    const attempts: Array<{ stage: string; run: () => Promise<void> }> = banned
+      ? [
+          {
+            stage: 'profile-update',
+            run: () => updateDoc(targetRef, { banned, banReason: profilePayload.banReason }),
+          },
+          { stage: 'profile-update-full', run: () => updateDoc(targetRef, profilePayload) },
+          { stage: 'profile-merge', run: () => setDoc(targetRef, profilePayload, { merge: true }) },
+        ]
+      : [
+          // Legacy unban first: oldest published rules accept the
+          // single banned flag even when banReason/bannedAtMs shapes
+          // differ. Then progressively fuller FINAL-ban-fix-3 shapes.
+          { stage: 'profile-update-legacy', run: () => updateDoc(targetRef, { banned: false }) },
+          {
+            stage: 'profile-update',
+            run: () => updateDoc(targetRef, { banned: false, banReason: '' }),
+          },
+          { stage: 'profile-update-full', run: () => updateDoc(targetRef, profilePayload) },
+          {
+            stage: 'profile-merge-legacy',
+            run: () => setDoc(targetRef, { banned: false }, { merge: true }),
+          },
+          { stage: 'profile-merge', run: () => setDoc(targetRef, profilePayload, { merge: true }) },
+        ]
     for (const attempt of attempts) {
       try {
         await attempt.run()
@@ -886,6 +909,11 @@ export async function setAccountBanned(
         if (code !== 'permission-denied' && code !== 'not-found') break
       }
     }
+  }
+  if (profileSaved && !banned) {
+    // Legacy single-flag unban may leave the old reason behind;
+    // clear it best-effort without failing the unban itself.
+    await updateDoc(targetRef, { banReason: '', bannedAtMs: null }).catch(() => undefined)
   }
   if (!profileSaved) {
     console.warn('[cryptonixx:admin] ban profile write denied', lastError)
