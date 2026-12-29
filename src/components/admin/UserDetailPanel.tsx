@@ -7,6 +7,7 @@ import {
   setAccountBanned,
   type AdminUserRow,
 } from '../../services/admin'
+import { friendlyAdminError } from '../../services/firestoreErrors'
 import { isDeviceActive } from '../../services/deviceSessions'
 import { serverNowMs } from '../../services/serverClock'
 import {
@@ -188,7 +189,7 @@ export default function UserDetailPanel({
     } catch (err) {
       setBanMsg({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Ban update failed.',
+        text: friendlyAdminError(err, 'Ban update failed.', 'Ban account'),
       })
     } finally {
       setBanBusy(false)

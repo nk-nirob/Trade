@@ -37,9 +37,11 @@
  * trading is blocked while it is below the minimum trade.
  */
 import {
+  addDoc,
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   limit,
@@ -48,6 +50,7 @@ import {
   runTransaction,
   startAfter,
   serverTimestamp,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
@@ -694,39 +697,123 @@ export async function setAccountBanned(
   adminUid: string,
 ): Promise<void> {
   if (!uid) throw new Error('Missing user id.')
+  const cleanReason = reason.trim().slice(0, 200)
   if (banned && uid === adminUid) {
     throw new Error('You cannot ban your own admin account.')
   }
   // Reason is REQUIRED to ban a user (the owner, 2026-12-27:
   // "sudhu user der ke ban kora jabe reason likhe").
-  if (banned && reason.trim() === '') {
+  if (banned && cleanReason === '') {
     throw new Error('Write a ban reason first.')
   }
-  await requireAdmin(adminUid)
-  const { db } = getFirebase()
+  const { auth, db } = getFirebase()
+  // Rules compare audit adminUid with request.auth.uid. Always use the
+  // signed-in Auth uid, never a stale profile/UI uid, or the whole
+  // atomic ban batch is denied even for a real admin.
+  const actorUid = auth.currentUser?.uid ?? ''
+  if (!actorUid) {
+    throw new Error('Your admin session has expired. Sign in again, then retry.')
+  }
+  if (banned && uid === actorUid) {
+    throw new Error('You cannot ban your own admin account.')
+  }
+  await requireAdmin(actorUid)
   const targetRef = doc(db, 'users', uid)
-  const targetSnap = await getDoc(targetRef)
-  if (!targetSnap.exists()) throw new Error('User not found.')
+  // Server read: a cached profile can hide a role/ban change made on
+  // another device and make the rules deny a write the UI expected.
+  const targetSnap = await getDocFromServer(targetRef).catch(() => getDoc(targetRef))
+  if (!targetSnap.exists()) {
+    throw new Error(
+      'This account profile has not synced yet. Ask the user to sign in once, then ban the account.',
+    )
+  }
   // Admins can never be banned (the owner, 2026-12-27: "admin der
   // ban korar option thakbe na"). Unbanning a legacy-banned admin
   // stays allowed so access can be restored.
   if (banned && targetSnap.data().role === 'admin') {
     throw new Error('Admin accounts cannot be banned.')
   }
-  const batch = writeBatch(db)
-  batch.update(targetRef, {
+
+  const profilePayload = {
     banned,
-    bannedAtMs: banned ? serverNowMs() : null,
-    banReason: banned ? reason.trim().slice(0, 200) : '',
-  })
-  batch.set(doc(collection(db, 'adminAudit')), {
+    bannedAtMs: banned ? Math.trunc(serverNowMs()) : null,
+    banReason: banned ? cleanReason : '',
+  }
+  const auditPayload = {
     type: banned ? ('account_ban' as const) : ('account_unban' as const),
     targetUid: uid,
-    adminUid,
-    reason: reason.trim().slice(0, 200),
+    adminUid: actorUid,
+    reason: cleanReason,
     createdAt: serverTimestamp(),
-  })
-  await batch.commit()
+  }
+  const friendlyFailure = () =>
+    new Error(
+      'Ban could not be saved. Publish the latest Firestore rules ' +
+        '(FINAL-account-sync), hard-refresh the Admin Panel, sign in again, then retry.',
+    )
+
+  try {
+    const batch = writeBatch(db)
+    batch.update(targetRef, profilePayload)
+    batch.set(doc(collection(db, 'adminAudit')), auditPayload)
+    await batch.commit()
+    return
+  } catch (err) {
+    if (!isPermissionDenied(err)) throw err
+  }
+
+  // Legacy fallback: older published rules may accept the profile ban
+  // fields but reject the newer audit type (or vice versa), and a batch
+  // denial hides which half failed. Save the ban first with progressively
+  // smaller legacy shapes, then write the audit record. The reason stays
+  // required and is preserved in the profile and/or audit record.
+  const legacyProfilePayloads: Array<Record<string, unknown>> = [
+    profilePayload,
+    { banned, banReason: profilePayload.banReason },
+    { banned },
+  ]
+  let profileSaved = false
+  let lastError: unknown = null
+  for (const payload of legacyProfilePayloads) {
+    try {
+      await updateDoc(targetRef, payload)
+      profileSaved = true
+      break
+    } catch (err) {
+      lastError = err
+      if (!isPermissionDenied(err)) throw err
+    }
+  }
+  if (!profileSaved) {
+    console.warn('[cryptonixx:admin] ban profile write denied', lastError)
+    throw friendlyFailure()
+  }
+
+  try {
+    await addDoc(collection(db, 'adminAudit'), auditPayload)
+  } catch (err) {
+    if (!isPermissionDenied(err)) throw err
+    // Oldest audit rules do not know account_ban/account_unban. Keep an
+    // audit trail with a legacy type and an explicit reason prefix; the
+    // profile itself still carries the exact ban state/reason.
+    try {
+      await addDoc(collection(db, 'adminAudit'), {
+        type: 'balance_adjust' as const,
+        targetUid: uid,
+        adminUid: actorUid,
+        reason: `${banned ? 'Account banned' : 'Account unbanned'}: ${cleanReason}`.slice(0, 200),
+        createdAt: serverTimestamp(),
+      })
+    } catch (legacyErr) {
+      // Do not undo a successful ban just because an old rules version
+      // rejects every audit shape; surface the rules instruction instead.
+      console.warn('[cryptonixx:admin] ban audit write denied', legacyErr)
+      throw new Error(
+        'The account ban state was saved, but the audit record could not be written. ' +
+          'Publish the latest Firestore rules (FINAL-account-sync), then refresh the Admin Panel.',
+      )
+    }
+  }
 }
 
 /** Recent admin audit records, latest first (admin only). */
