@@ -62,15 +62,6 @@ function PageLoading() {
   )
 }
 
-/** Run background work after first paint (idle), never blocking refresh. */
-function deferIdle(fn: () => void): () => void {
-  if (typeof window.requestIdleCallback === 'function') {
-    const id = window.requestIdleCallback(fn, { timeout: 2000 })
-    return () => window.cancelIdleCallback?.(id)
-  }
-  const t = window.setTimeout(fn, 300)
-  return () => window.clearTimeout(t)
-}
 
 const PAGE_SEO: Partial<Record<Page, { title: string; description: string }>> = {
   home: {
@@ -107,7 +98,7 @@ function AppContent() {
   }, [])
   // No loading gate: AuthContext provides an immediate local-guest
   // user at init, so Home/Trade render on the very first frame.
-  const { user } = useAuth()
+  useAuth()
   const [page, setPage] = useState<Page>(() =>
     typeof window !== 'undefined'
       ? pageFromPathForMode(APP_MODE, window.location.pathname)
@@ -133,67 +124,9 @@ function AppContent() {
     setPage('trade')
   }
 
-  // Presence heartbeat: start when a user is signed in, stop on
-  // sign-out / unmount. (Presence writes are best-effort and logged,
-  // never thrown — see src/services/presence.ts.)
-  useEffect(() => {
-    // Presence/device registry are for registered accounts only:
-    // local guests have no Firebase account (the owner, 2026-12-27),
-    // so writing presence for them would only fail.
-    if (!user || user.isAnonymous) return
-    const uid = user.uid
-    // Loaded lazily so presence/scheduler code stays out of the
-    // entry bundle a low-end phone parses first.
-    let cancelled = false
-    let stop: (() => void) | null = null
-    let stopDevices: (() => void) | null = null
-    void import('./services/presence').then((m) => {
-      if (cancelled) return
-      m.startPresence(uid)
-      stop = m.stopPresence
-    })
-    // Device session registry (multiple-login detection): register
-    // this device + heartbeat for the signed-in account.
-    void import('./services/deviceSessions').then((m) => {
-      if (cancelled) return
-      m.startDeviceSession(uid)
-      stopDevices = m.stopDeviceSession
-    })
-    return () => {
-      cancelled = true
-      stop?.()
-      stopDevices?.()
-    }
-    // Primitive deps: profile snapshots recreate the user object;
-    // depending on it restarted presence/device/scheduler (full
-    // resubscribe) on every flip — the refresh glitch.
-  }, [user?.uid, user?.isAnonymous])
-
-  // NKB scheduler: start once a user is present (the immediate local
-  // guest counts — the scheduler runs on every client), restart if
-  // the session upgrades to a Firebase user. NOTE: this runs in the
-  // browser, not on a server — true server-side execution needs Cloud
-  // Functions + the Blaze plan (not built here). See
-  // src/services/nkbScheduler.ts.
-  useEffect(() => {
-    if (!user) return
-    let cancelled = false
-    let stop: (() => void) | null = null
-    // Start after first paint: scheduler subscriptions (markets,
-    // events, totals) must not compete with the refresh render.
-    const cancelIdle = deferIdle(() => {
-      void import('./services/nkbScheduler').then((m) => {
-        if (cancelled) return
-        m.startNkbScheduler()
-        stop = m.stopNkbScheduler
-      })
-    })
-    return () => {
-      cancelled = true
-      cancelIdle()
-      stop?.()
-    }
-  }, [user?.uid])
+  // Quota diet: no presence/device heartbeat writes and no
+  // background scheduler/signal publisher. Essential listeners
+  // live in AuthContext (profile + single-session) and Trade.
 
   // Prefetch the Trade chunk while Home sits idle, so entering
   // Trade never waits on the download — the candle starts running

@@ -15,11 +15,11 @@
 import {
   collection,
   doc,
-  onSnapshot,
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
+import { subscribeSharedDoc } from './sharedDocSubscription'
 import { requireAdmin } from './admin'
 import {
   DEFAULT_INDICATORS,
@@ -86,24 +86,11 @@ function normaliseIndicatorList(raw: unknown): IndicatorDef[] | null {
 export function subscribeIndicatorSettings(
   onChange: (defs: IndicatorDef[] | null) => void,
 ): () => void {
-  try {
-    const { db } = getFirebase()
-    return onSnapshot(
-      doc(db, SETTINGS_COLLECTION, INDICATORS_DOC_ID),
-      (snap) => {
-        if (!snap.exists()) {
-          onChange(null)
-          return
-        }
-        const defs = normaliseIndicatorList(snap.data().indicators)
-        onChange(defs)
-      },
-      () => onChange(null),
-    )
-  } catch {
-    onChange(null)
-    return () => {}
-  }
+  return subscribeSharedDoc(
+    [SETTINGS_COLLECTION, INDICATORS_DOC_ID],
+    (data) => onChange(data ? normaliseIndicatorList(data.indicators) : null),
+    () => onChange(null),
+  )
 }
 
 /**

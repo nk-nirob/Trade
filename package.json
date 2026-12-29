@@ -41,7 +41,8 @@
     "test:trade-publish-quota": "node scripts/test-trade-publish-quota.ts",
     "test:return-resync": "node scripts/test-return-resync.ts",
     "test:single-session": "node scripts/test-single-session.ts",
-    "test:trade-outbox": "node scripts/test-trade-outbox.ts"
+    "test:trade-outbox": "node scripts/test-trade-outbox.ts",
+    "test:quota-diet": "node scripts/test-quota-diet.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

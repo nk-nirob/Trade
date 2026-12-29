@@ -61,12 +61,11 @@ for (const needle of [
   'shouldReturnResync',
   'returnNeedsChartRebuild',
   'setReturnVersion',
-  'syncQuotaBackoffRemainingMs()',
-  'persistence.hydrate(user.uid)',
-  'fetchOwnTrades(user.uid)',
 ]) {
   assert.ok(trade.includes(needle), `Trade.tsx missing ${needle}`)
 }
+assert.ok(!trade.includes('persistence.hydrate(user.uid)'), 'no return hydrate fetch (quota diet)')
+assert.ok(!trade.includes('fetchOwnTrades(user.uid)'), 'no return trade fetch (quota diet)')
 assert.ok(
   trade.includes('chartUploadVersion, returnVersion'),
   'chart rebuild effect must depend on returnVersion',

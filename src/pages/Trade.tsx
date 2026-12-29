@@ -87,11 +87,6 @@ import PairBadges from '../components/PairBadges'
 import { serverNowMs, subscribeServerClock, syncServerClock } from '../services/serverClock'
 import { deviceCapability } from '../services/deviceCapability'
 import {
-  countActiveDevices,
-  isMultipleLogin,
-  subscribeOwnDevices,
-} from '../services/deviceSessions'
-import {
   AccountModal,
   AccountModeTag,
   AddMarketModal,
@@ -155,7 +150,6 @@ import {
   enabledMarkets,
   findLatestMarket,
   hasAppliedEvents,
-  marketIdForSymbol,
   marketIdOf,
   settlementPriceAtExpiryMs,
 } from '../services/marketControl'
@@ -169,9 +163,7 @@ import {
   isMarketSettingsLoaded,
   subscribeMarketSettings,
 } from '../services/marketSettings'
-import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
-import { fetchOwnTrades, processTradeOutbox, publishOwnTrade, subscribeOwnTrades } from '../services/ownTradeSync'
-import { setOwnAutoTrades } from '../services/autoTotals'
+import { processTradeOutbox, publishOwnTrade, subscribeOwnTrades } from '../services/ownTradeSync'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
 import {
@@ -863,7 +855,6 @@ export default function Trade({
   const [accountSyncRetry, setAccountSyncRetry] = useState(0)
   const accountSyncReady =
     isLocalGuest || (user !== null && accountSyncReadyUid === user.uid)
-  const [activeDeviceCount, setActiveDeviceCount] = useState(0)
   /** Active market tabs — add with +, remove with the X on any tab, any time. */
   const [activePairs, setActivePairs] = useState<OtcPair[]>(() => {
     const saved = engine.getActivePairSymbols()
@@ -1689,135 +1680,61 @@ export default function Trade({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine])
 
-  // Pull the Firestore account state once after sign-in: the server
-  // copy is authoritative on EVERY device — exact balance, open
-  // (running) trades and history adopt at login, whatever this
-  // device's stale mirror says. Live subscription then keeps every
-  // device on the same balance without a refresh.
+  // Essential account listener only (quota diet): Firestore delivers
+  // the cached copy first, then the server copy; ready only on the
+  // server snapshot. No hydrate/fetch polling, no focus re-reads —
+  // the listener itself delivers every balance/trade change.
   useEffect(() => {
     if (!user || isLocalGuest) return
     let cancelled = false
+    let firstRemote = true
     const readyTimer = window.setTimeout(() => {
-      // Offline/slow Firestore: unblock after 3s on the mirror; the
-      // subscription still adopts the server state when it lands
-      // and merges any unsynced edits into it.
       if (!cancelled) setAccountSyncReadyUid(user.uid)
     }, 3000)
-    let firstRemote = true
-    let retryTimer = 0
-    let syncLanded = false
-    const retrySync = () => {
-      if (cancelled || syncLanded) return
-      retryTimer = window.setTimeout(() => {
-        if (cancelled) return
-        void persistence.hydrate(user.uid).then((replaced) => {
-          if (!cancelled && replaced) {
-            syncLanded = true
-            engine.load()
-            void refresh()
-            setAccountSyncReadyUid(user.uid)
-          }
-        })
-        retrySync()
-      }, 30000)
-    }
-    void persistence.hydrateStatus(user.uid).then((status) => {
-      if (cancelled || status === 'failed') return
-      // Server read landed (changed or already exact): ready now,
-      // never wait out the 3s fallback timer on refresh.
-      syncLanded = true
-      engine.load()
-      void refresh()
-      window.clearTimeout(readyTimer)
-      setAccountSyncReadyUid(user.uid)
-    })
-    const unsubscribe = persistence.subscribeAccount(user.uid, (remote, fromCache) => {
+    const unsubscribe = persistence.subscribeAccount(
+      user.uid,
+      (remote, fromCache) => {
         if (cancelled || fromCache) return
-        // First SERVER snapshot after login wins over any stale
-        // device mirror/cache — exact balance + running trades.
-        // A later server snapshot behind our local counter also
-        // wins when we have no unsynced edits: the server balance
-        // is the account balance, a stale counter must not block it.
         const serverBehindLocal =
-          !fromCache &&
           (remote.syncVersion ?? 0) < engine.getBaseSyncVersion() &&
           !engine.hasUnsyncedEdits()
         const force = firstRemote || serverBehindLocal
         if (engine.applyRemoteAccount(remote, force)) void refresh()
         firstRemote = false
-        syncLanded = true
         window.clearTimeout(readyTimer)
-        window.clearTimeout(retryTimer)
         setAccountSyncReadyUid(user.uid)
       },
       () => {
-        retrySync()
         window.setTimeout(() => {
           if (!cancelled) setAccountSyncRetry((n) => n + 1)
-        }, 5000)
+        }, 15000)
+      },
+      () => {
+        if (cancelled) return
+        firstRemote = false
+        window.clearTimeout(readyTimer)
+        setAccountSyncReadyUid(user.uid)
       },
     )
     const unsubscribeSaved = persistence.onAccountSaved(user.uid, (written) => {
-      // Own-save confirmation only: adopting + re-saving the echo
-      // looped writes forever (quota storm). Server snapshot
-      // subscription still adopts other devices' states.
       if (!cancelled) engine.confirmAccountSaved(written)
     })
-    // Self-heal: if a snapshot was missed, re-read the exact server
-    // balance periodically and on return to the tab — every device
-    // converges on the same balance without a manual refresh.
-    const resync = () => {
-      if (cancelled || engine.hasUnsyncedEdits()) return
-      void persistence.hydrate(user.uid).then((replaced) => {
-        if (!cancelled && replaced && !engine.hasUnsyncedEdits()) {
-          engine.load()
-          void refresh()
-        }
-      })
-    }
-    const resyncTimer = window.setInterval(resync, 60000)
-    // Single-session transfer catch-up: the previous place flushes
-    // its running trade/exact balance when this login claims the
-    // account, which can land just after the first hydrate. Re-read
-    // at 2.5s/6s so the transfer shows without waiting a minute
-    // (subscriptions normally deliver it even sooner).
-    const catchUpTimers = [2500, 6000].map((delay) =>
-      window.setTimeout(resync, delay),
-    )
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') resync()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', resync)
     return () => {
       cancelled = true
       window.clearTimeout(readyTimer)
-      window.clearTimeout(retryTimer)
       unsubscribe()
       unsubscribeSaved()
-      window.clearInterval(resyncTimer)
-      catchUpTimers.forEach((timer) => window.clearTimeout(timer))
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', resync)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, persistence, user, isLocalGuest, accountSyncRetry])
+  }, [engine, persistence, user?.uid, isLocalGuest, accountSyncRetry])
 
   // Banned accounts cannot trade; profile subscription keeps this live.
   useEffect(() => {
     engine.setBanned(profile?.banned === true)
   }, [engine, profile])
 
-  // Multiple-login warning: count this account's active devices.
-  useEffect(() => {
-    if (!user || isLocalGuest) {
-      setActiveDeviceCount(0)
-      return
-    }
-    return subscribeOwnDevices(user.uid, (sessions) =>
-      setActiveDeviceCount(countActiveDevices(sessions, serverNowMs())),
-    )
-  }, [user, isLocalGuest])
+  // Quota diet: no device-registry listener/write. Single-session
+  // claim (AuthContext) is the only session sync.
 
   // Adopt the admin's real-balance grant into the engine: when the
   // profile's `realBalanceUsd` changes (admin granted dollars from
@@ -1898,61 +1815,8 @@ export default function Trade({
     })
   }, [user, isLocalGuest, isAnonymous, snapshot, profile])
 
-  // Publish open LIVE (Real-mode) trades to liveTrades/{tradeId} for
-  // the Admin panel's UP/DOWN totals + Auto Mode, and delete each doc
-  // when its trade settles. DEMO trades are never published. Local
-  // guests have no Firebase session, so they never write. Best-effort:
-  // until the updated rules are published the writes are silently
-  // denied and trading is unaffected.
-  const publishedLiveTradeIdsRef = useRef(new Set<string>())
-  useEffect(() => {
-    if (!user || isLocalGuest || !snapshot) return
-    const openReal = snapshot.openPositions.filter(
-      (pos) => (pos.accountMode ?? 'demo') === 'real',
-    )
-    setOwnAutoTrades(openReal.map((pos) => ({
-      id: pos.id, uid: user.uid, marketId: marketIdForSymbol(pos.symbol),
-      symbol: pos.symbol, direction: pos.direction, amountUsd: pos.amountUsd,
-      entryPrice: pos.entryPriceUsd,
-      expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
-      createdAtMs: pos.createdAt, timeframeSeconds: pos.durationSeconds,
-      localTimeTrade: pos.localTimeTrade,
-    })))
-    const openIds = new Set(openReal.map((pos) => pos.id))
-    for (const id of [...publishedLiveTradeIdsRef.current]) {
-      if (!openIds.has(id)) {
-        publishedLiveTradeIdsRef.current.delete(id)
-        void removeLiveTrade(id)
-      }
-    }
-    const publishOpen = () => {
-      for (const pos of openReal) {
-        if (publishedLiveTradeIdsRef.current.has(pos.id)) continue
-        // Mark only when the write lands: a failed publish retries
-        // on the interval below instead of silently never reaching
-        // Auto Mode totals (equal $1 UP + $1 DOWN must both count).
-        publishedLiveTradeIdsRef.current.add(pos.id)
-        void publishLiveTrade({
-          id: pos.id,
-          uid: user.uid,
-          marketId: marketIdForSymbol(pos.symbol),
-          symbol: pos.symbol,
-          direction: pos.direction,
-          amountUsd: pos.amountUsd,
-          entryPrice: pos.entryPriceUsd,
-          expiryMs: pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000,
-          createdAtMs: pos.createdAt,
-          timeframeSeconds: pos.durationSeconds,
-          localTimeTrade: pos.localTimeTrade,
-        }).then((landed) => {
-          if (!landed) publishedLiveTradeIdsRef.current.delete(pos.id)
-        })
-      }
-    }
-    publishOpen()
-    const retryTimer = setInterval(publishOpen, 15000)
-    return () => clearInterval(retryTimer)
-  }, [snapshot, user, isLocalGuest])
+  // Quota diet: live-totals publishing is OFF (it cost 3 extra
+  // writes per Real trade). Essential per-trade sync below stays.
 
   // Per-trade cross-device sync (2026-12-28): every trade also
   // travels as its own owner-only doc, independent of the
@@ -2066,50 +1930,16 @@ export default function Trade({
     if (!user || isLocalGuest || isAnonymous) return
     const apply = (entries: Parameters<typeof engine.applyRemoteTradeRecords>[0]) => {
       if (engine.applyRemoteTradeRecords(entries)) void refresh()
+      setTradeSyncReadyUid(user.uid)
     }
-    // Errors retry quietly (listener resubscribes, fetch repeats);
-    // the whole-account subscription still carries trade + balance,
-    // so no scary notice is shown to the user.
+    // ONE essential OPEN-trade listener. No fetch polling, no
+    // focus/visible re-reads, no duplicate recent-20 listener:
+    // account state carries balance + last-20 history, this carries
+    // running trades. Queued outbox publishes retry once on entry;
+    // failures keep their bounded retry in the publish effect.
     const unsubscribe = subscribeOwnTrades(user.uid, apply)
-    // Listener backup: one-shot fetch now, on focus/visible, and
-    // every 60s (5s polling exhausted Firestore read quota).
-    const fetchNow = () => {
-      void fetchOwnTrades(user.uid)
-        .then((entries) => {
-          apply(entries)
-          setTradeSyncReadyUid(user.uid)
-        })
-        .catch((err: unknown) => {
-          console.warn('[cryptonixx] trade sync fetch failed, retrying:', err)
-        })
-    }
-    fetchNow()
-    // Queued publishes retry while this page is open (bounded by
-    // each entry's retry time + quota backoff inside the queue).
-    const outboxTimer = setInterval(() => {
-      void processTradeOutbox(user.uid).then((landed) => {
-        if (landed) fetchNow()
-      })
-    }, 15_000)
-    // Transfer catch-up (see account resync): previous place's
-    // kick flush can land seconds after this login's first fetch.
-    const catchUpTimers = [2500, 6000].map((delay) =>
-      setTimeout(fetchNow, delay),
-    )
-    const fetchTimer = setInterval(fetchNow, 60000)
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') fetchNow()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', fetchNow)
-    return () => {
-      unsubscribe()
-      clearInterval(fetchTimer)
-      clearInterval(outboxTimer)
-      catchUpTimers.forEach((timer) => clearTimeout(timer))
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', fetchNow)
-    }
+    void processTradeOutbox(user.uid).catch(() => false)
+    return unsubscribe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, user?.uid, isLocalGuest, isAnonymous])
 
@@ -2126,30 +1956,6 @@ export default function Trade({
     let hiddenSinceMs: number | null =
       document.visibilityState === 'hidden' ? Date.now() : null
     let lastResyncAtMs = 0
-    let retryTimer = 0
-    const firestoreResync = () => {
-      if (!user || isLocalGuest || isAnonymous) return
-      const backoffMs = syncQuotaBackoffRemainingMs()
-      if (backoffMs > 0) {
-        window.clearTimeout(retryTimer)
-        retryTimer = window.setTimeout(firestoreResync, backoffMs + 250)
-        return
-      }
-      // Exact server balance + running trades, same as login.
-      void persistence.hydrate(user.uid).then((replaced) => {
-        if (replaced && !engine.hasUnsyncedEdits()) {
-          engine.load()
-          void refresh()
-        }
-      })
-      void fetchOwnTrades(user.uid)
-        .then((entries) => {
-          if (engine.applyRemoteTradeRecords(entries)) void refresh()
-        })
-        .catch(() => {
-          // Quiet: listeners + periodic resync still converge.
-        })
-    }
     const onReturn = (persisted = false) => {
       const nowMs = Date.now()
       if (
@@ -2178,7 +1984,8 @@ export default function Trade({
           recordSettled(settled)
           void refresh()
         })
-      firestoreResync()
+      // Quota diet: listeners deliver balance/trade changes on
+      // reconnect; no return fetch/hydrate reads.
     }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -2201,7 +2008,6 @@ export default function Trade({
     window.addEventListener('focus', onFocus)
     window.addEventListener('online', onOnline)
     return () => {
-      window.clearTimeout(retryTimer)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('pageshow', onPageShow)
@@ -2911,15 +2717,13 @@ export default function Trade({
     }
   }, [marketEvents])
 
-  // Live simulated prices for ALL markets — built-ins, admin customs
-  // and disabled ones (so positions keep settling even when the user
-  // is looking at a different pair, or the admin disabled theirs).
-  // Keyed by symbol+basePrice, not the markets array identity, so a
-  // settings snapshot replay never tears down and restarts every
-  // price timer (entry freeze, the owner 2026-12-21).
-  const marketsKey = markets.map((m) => `${m.symbol}|${m.basePrice}`).join(';')
+  // Quota diet: price/event listeners only for the selected market
+  // plus markets with open positions (settlement), not every market.
+  const openSymbolsKey = [...new Set((snapshot?.openPositions ?? []).map((p) => p.symbol))].sort().join(';')
+  const marketsKey = markets.map((m) => `${m.symbol}|${m.basePrice}`).join(';') + '|' + (pair?.symbol ?? '') + '|' + openSymbolsKey
   useEffect(() => {
-    const unsubscribes = markets.map((p) =>
+    const wantedSymbols = new Set([pair?.symbol, ...openSymbolsKey.split(';')].filter(Boolean))
+    const unsubscribes = markets.filter((p) => wantedSymbols.has(p.symbol)).map((p) =>
       demoPriceProvider.subscribe(p.symbol, (tick) => {
         priceMapRef.current.set(tick.symbol, tick.priceUsd)
         if (pairRef.current !== null && tick.symbol === pairRef.current.symbol) {
@@ -4491,7 +4295,6 @@ export default function Trade({
   const realBlocked =
     !isGuestAccount && accountMode === 'real' && pair !== null && realBalance < minTradeUsd
   const accountBanned = profile?.banned === true
-  const multipleLogin = isMultipleLogin(activeDeviceCount)
   const realBlockedMessageText = accountBanned
     ? 'Your account is banned. Trading, deposit and withdraw are disabled. Contact support.'
     : realBlocked
@@ -5800,12 +5603,6 @@ export default function Trade({
               slot as other trade errors, so it appears in both the
               phone and the desktop panel); Buy/Sell stay disabled
               below while it is shown. */}
-          {multipleLogin && (
-            <p role="alert" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs font-medium text-amber-300">
-              Multiple login detected: this account is active on {activeDeviceCount} devices
-              (limit 4).
-            </p>
-          )}
           {(realBlockedMessageText ?? error) && (
             <p role="alert" className="mt-2 rounded-lg border border-down/40 bg-down/10 px-3 py-2 text-xs font-medium text-down">
               {realBlockedMessageText ?? error}
@@ -6357,12 +6154,6 @@ export default function Trade({
                 slot as other trade errors, so it appears in both the
                 desktop and the phone panel); Buy/Sell stay disabled
                 below while it is shown. */}
-            {multipleLogin && (
-              <p role="alert" className="mt-4 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2.5 text-sm font-medium text-amber-300">
-                Multiple login detected: this account is active on {activeDeviceCount} devices
-                (limit 4).
-              </p>
-            )}
             {(realBlockedMessageText ?? error) && (
               <p role="alert" className="mt-4 rounded-lg border border-down/40 bg-down/10 px-3 py-2.5 text-sm font-medium text-down">
                 {realBlockedMessageText ?? error}

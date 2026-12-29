@@ -45,9 +45,9 @@ assert.ok(ctx.includes('signed in on another device'), 'english kick notice')
 const devices = readFileSync('src/services/deviceSessions.ts', 'utf8')
 assert.ok(devices.includes("deviceId === 'active-session'"), 'claim doc not a device')
 const presence = readFileSync('src/services/presence.ts', 'utf8')
-assert.ok(presence.includes('HEARTBEAT_INTERVAL_MS = 120_000'), 'presence heartbeat quota-aware')
+assert.ok(!readFileSync('src/App.tsx','utf8').includes('startPresence'), 'presence heartbeat off (quota diet)')
 const rules = readFileSync('src/services/deviceSessionRules.ts', 'utf8')
-assert.ok(rules.includes('DEVICE_HEARTBEAT_MS = 300_000'), 'device heartbeat quota-aware')
+assert.ok(!readFileSync('src/App.tsx','utf8').includes('startDeviceSession'), 'device heartbeat off (quota diet)')
 // State transfer: server-authoritative hydrate + last-20 trim already carry
 // balance/running trade/history to the new place.
 const account = readFileSync('src/services/firestoreAccount.ts', 'utf8')
@@ -58,9 +58,9 @@ assert.ok(account.includes('Server-authoritative login'), 'exact server state ad
 // settles it at expiry exactly once.
 const trade = readFileSync('src/pages/Trade.tsx', 'utf8')
 assert.ok(trade.includes('subscribeOwnTrades(user.uid, apply)'), 'login subscribes own trades')
-assert.ok(trade.includes('fetchNow()'), 'login fetches running trades immediately')
+assert.ok(!trade.includes('fetchOwnTrades'), 'no trade fetch polling (quota diet)')
 assert.ok(trade.includes('applyRemoteTradeRecords'), 'running trade merged into engine')
-assert.ok(trade.includes('catchUpTimers'), 'login catch-up re-reads transfer flush')
+assert.ok(!trade.includes('catchUpTimers'), 'no catch-up fetch polling (quota diet)')
 assert.ok(trade.includes('tradeSyncReadyUid'), 'profile reconcile waits for running-trade fetch')
 
 console.log('single-session: all checks passed')

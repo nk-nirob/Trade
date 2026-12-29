@@ -32,7 +32,7 @@
  * their balance. The seed's `updatedAt` is 0 on purpose: a real server
  * state is always newer and wins on the next hydrate.
  */
-import { doc, getDoc, getDocFromServer, onSnapshot, runTransaction, setDoc } from 'firebase/firestore'
+import { doc, getDoc, onSnapshot, runTransaction, setDoc } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { AccountPersistence, PersistedAccount } from './persistence'
 import { serverNowMs } from './serverClock'
@@ -432,7 +432,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     try {
       const { db } = getFirebase()
       const ref = doc(db, 'users', account.userId, 'demoAccount', STATE_DOC_ID)
-      const snap = await getDocFromServer(ref).catch(() => getDoc(ref))
+      const snap = await getDoc(ref)
       const server = snap.exists()
         ? validPersistedAccount(snap.data(), account.userId)
         : null
@@ -491,6 +491,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     userId: string,
     onRemote: (account: PersistedAccount, fromCache: boolean) => void,
     onError?: () => void,
+    onServerReady?: () => void,
   ): () => void {
     if (isLocalGuestId(userId)) return () => {}
     try {
@@ -498,6 +499,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       return onSnapshot(
         doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID),
         (snap) => {
+          if (!snap.metadata.fromCache) onServerReady?.()
           if (!snap.exists()) return
           const account = validPersistedAccount(snap.data(), userId)
           if (!account) return
@@ -544,9 +546,10 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     try {
       const { db } = getFirebase()
       const ref = doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID)
-      // Server first: a cached copy must never pose as the account
-      // balance on login. Offline falls back to cache/mirror.
-      const snap = await getDocFromServer(ref).catch(() => getDoc(ref))
+      // Quota diet: cached read (Firestore cache first, server only
+      // on cache miss). The account listener's server snapshot is
+      // the exact-balance authority on login.
+      const snap = await getDoc(ref)
       if (!snap.metadata.fromCache) clearSyncQuotaBackoff()
       if (!snap.exists()) return 'missing'
       const serverData = validPersistedAccount(snap.data(), userId)

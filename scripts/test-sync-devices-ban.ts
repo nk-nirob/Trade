@@ -452,7 +452,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   )
   assert(tradeSrc.includes('accountSyncReady'), 'trade/profile/tab saves gated until server state lands')
   assert(tradeSrc.includes('serverBehindLocal'), 'server snapshot behind stale local counter still force-adopts when clean')
-  assert(firestoreSrc.includes('getDocFromServer'), 'login hydrate reads server, not cache')
+  assert(!firestoreSrc.includes('getDocFromServer'), 'cached reads, listener server snapshot is authority (quota diet)')
   assert(firestoreSrc.includes('snap.metadata.fromCache'), 'cache snapshot never poses as server truth')
   assert(firestoreSrc.includes('pendingSaves') && firestoreSrc.includes('saveBackoffMs'), 'account save retries latest state with backoff so desktop trade reaches server')
   assert(firestoreSrc.includes('onAccountSaved'), 'landed save/merge notifies engine, base advances')
@@ -583,7 +583,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(ownSrc.includes("'users', uid, channel"), 'trade docs are owner-only per account')
   assert(ownSrc.includes("existingStatus === 'CLOSED'"), 'stale OPEN publish cannot downgrade settled trade')
   assert(tradeSrc2.includes('publishOwnTrade') && tradeSrc2.includes('subscribeOwnTrades'), 'trade page publishes + subscribes per-trade sync')
-  assert(tradeSrc2.includes('fetchOwnTrades'), 'trade page backs up listener with periodic fetch')
+  assert(!tradeSrc2.includes('fetchOwnTrades'), 'no periodic trade fetch (quota diet)')
   assert(ownSrc.includes('console.warn'), 'trade sync failures are logged, never silent')
   assert(ownSrc.includes('userId: uid'), 'trade docs normalize owner to signed-in uid')
   assert(!tradeSrc2.includes('Trade sync retrying'), 'no scary trade-sync notice in UI')
@@ -835,9 +835,8 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'creator record real uid preserved for ban before first login')
   assert(rules.includes("resource.data.get('role', 'user') != 'admin'") && rules.includes("d.get('banReason', '').size() >= 1"),
     'rules reject banning an admin and require ban reason')
-  assert(trade.includes('Multiple login detected') && trade.includes('Your account is banned'),
-    'user panel warns on multiple login and banned account')
-  assert(trade.includes('subscribeAccount(user.uid'), 'trade page live-subscribes account state')
+  assert(trade.includes('Your account is banned'), 'user panel warns on banned account')
+  assert(trade.includes('persistence.subscribeAccount('), 'trade page live-subscribes account state')
   assert(!trade.includes('Candle closes at ${') && trade.includes('const candleCloseChipLabel = formatCountdown(candleCloseRemainingMs)'), 'user chart chip is small countdown only')
 }
 
@@ -891,8 +890,8 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(engineSrc.includes('confirmAccountSaved') && engineSrc.includes('Own-save echo'),
     'engine own-save echo advances base only, never re-saves')
   const tradeSrc3 = readFileSync('src/pages/Trade.tsx', 'utf8')
-  assert(tradeSrc3.includes('setInterval(fetchNow, 60000)') && tradeSrc3.includes('setInterval(resync, 60000)'),
-    'fetch/resync backup polling 60s, not 5s/15s quota storm')
+  assert(!tradeSrc3.includes('setInterval(fetchNow') && !tradeSrc3.includes('setInterval(resync'),
+    'no fetch/resync polling (quota diet)')
   assert(ownSrc2Quota(own), 'per-trade quota failure never dual-writes fallback')
   function ownSrc2Quota(src: string): boolean {
     return src.includes("primary === 'denied'") && src.includes('landedPublishKeys')
@@ -942,8 +941,8 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   assert(tradeSrc4.includes("const realBalance = isGuestAccount ? 0") &&
     tradeSrc4.includes("accountMode: isGuestAccount ? 'demo' : accountMode"),
     'guest Live balance $0 and guest trades Demo only')
-  assert(tradeSrc4.includes('persistence.hydrateStatus(user.uid)'),
-    'refresh ready as soon as server hydrate lands, no 3s wait')
+  assert(tradeSrc4.includes('onServerReady') || tradeSrc4.includes('setAccountSyncReadyUid(user.uid)'),
+    'ready on account listener server snapshot (quota diet)')
   const dropdownSrc = readFileSync('src/components/AccountDropdown.tsx', 'utf8')
   assert(dropdownSrc.includes('{!isGuest && ('), 'guest dropdown hides Live row')
 }

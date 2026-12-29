@@ -107,7 +107,13 @@ export class DemoPriceProvider implements PriceProvider {
    * for the next 1-second tick.
    */
   private ensureMarketEvents(symbol: string): void {
-    if (this.eventUnsubs.has(symbol)) return
+    // Quota diet: home-ticker assets (BTC/ETH/...) have no admin
+    // events — never open a Firestore listener for them.
+    const isMarket =
+      findLatestMarket(symbol) !== undefined ||
+      OTC_PAIRS.some((p) => p.symbol === symbol) ||
+      this.baseOverrides.has(symbol)
+    if (!isMarket || this.eventUnsubs.has(symbol)) return
     const unsub = subscribeMarketEvents(marketIdForSymbol(symbol), () => {
       this.emitTick(symbol)
     })

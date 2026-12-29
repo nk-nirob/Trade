@@ -66,7 +66,6 @@ import {
   initialAdminGateView,
 } from '../services/adminGate'
 import {
-  getUserStats,
   listAuditLog,
   listUsers,
   type AdminAuditRecord,
@@ -99,12 +98,9 @@ import SupportMessagesControls from '../components/admin/SupportMessagesControls
 import ChangePasswordControls from '../components/admin/ChangePasswordControls'
 import SignIn from './SignIn'
 import DuplicateEmailAlerts from '../components/admin/DuplicateEmailAlerts'
-import RepeatedTradeAlerts from '../components/admin/RepeatedTradeAlerts'
 import GuestCleanupCard from '../components/admin/GuestCleanupCard'
 import DownloadSettingsControls from '../components/admin/DownloadSettingsControls'
 import PromoCodeControls from '../components/admin/PromoCodeControls'
-import { subscribeAllLiveTrades } from '../services/liveTrades'
-import { detectRepeatedCandleAlerts } from '../services/repeatedCandleAlerts'
 import {
   hasUnseen,
   loadAdminSeen,
@@ -125,7 +121,6 @@ import {
   notificationPermission,
   registerAdminPushToken,
   registerAdminServiceWorker,
-  repeatedTradesAlert,
   saveNotifiedIds,
   shouldShowPermissionPrompt,
   showAdminNotification,
@@ -437,13 +432,21 @@ export default function Admin({
     try {
       // allSettled: one failing read (e.g. audit log) must never
       // freeze the Registered Users list and hide new accounts.
-      const [statsRes, usersRes, auditRes] = await Promise.allSettled([
-        getUserStats(user.uid),
+      // Quota diet: one user scan; stats derived from it (the old
+      // refresh scanned all users twice, every 30 seconds).
+      const [usersRes, auditRes] = await Promise.allSettled([
         listUsers(user.uid),
         listAuditLog(user.uid, 50),
       ])
-      if (statsRes.status === 'fulfilled') setStats(statsRes.value)
-      if (usersRes.status === 'fulfilled') setUsers(usersRes.value)
+      if (usersRes.status === 'fulfilled') {
+        setUsers(usersRes.value)
+        const onlineNow = usersRes.value.filter((u) => u.isOnline).length
+        setStats({
+          totalRegistered: usersRes.value.length,
+          onlineNow,
+          offline: Math.max(0, usersRes.value.length - onlineNow),
+        })
+      }
       if (auditRes.status === 'fulfilled') setAudit(auditRes.value)
       if (usersRes.status === 'rejected') throw usersRes.reason
       setLastRefreshedAt(serverNowMs())
@@ -457,9 +460,7 @@ export default function Admin({
   useEffect(() => {
     if (gate !== 'admin') return
     void refresh()
-    // Keep online/offline status fresh while the panel is open.
-    const timer = setInterval(() => void refresh(), 30_000)
-    return () => clearInterval(timer)
+    // Quota diet: manual Refresh only, no 30s full-scan polling.
   }, [gate, refresh])
 
   const filteredUsers = useMemo(() => {
@@ -628,7 +629,7 @@ export default function Admin({
           query(
             collection(db, collectionName),
             orderBy('createdAt', 'desc'),
-            limit(50),
+            limit(10),
           ),
           (snapshot) => {
             let latest: number | null = null
@@ -666,21 +667,8 @@ export default function Admin({
     }
     return () => unsubs.forEach((u) => u())
   }, [gate, dispatchAlerts])
-  // Repeated same-candle trades (the owner, 2026-12-26): 1-4 users
-  // repeatedly trading one candle puts a red dot on Dashboard and
-  // an alert entry there, updating as it repeats.
-  useEffect(() => {
-    if (gate !== 'admin') return
-    return subscribeAllLiveTrades((trades) => {
-      const alerts = detectRepeatedCandleAlerts(trades, serverNowMs())
-      const latest =
-        alerts.length > 0 ? Math.max(...alerts.map((a) => a.latestTradeMs)) : null
-      setLatestBadgeMs((prev) =>
-        prev.repeatedTrades === latest ? prev : { ...prev, repeatedTrades: latest },
-      )
-      dispatchAlerts('repeatedTrades', alerts.map(repeatedTradesAlert))
-    })
-  }, [gate, dispatchAlerts])
+  // Quota diet: live-totals/repeated-trade listener OFF.
+
   // Multiple-login flags (more than 4 active devices) also fire a
   // browser notification when a user newly trips the flag.
   useEffect(() => {
@@ -1155,7 +1143,6 @@ export default function Admin({
               )}
 
               <DuplicateEmailAlerts profileEmails={users.map((u) => u.email)} />
-              <RepeatedTradeAlerts />
               <GuestCleanupCard adminUid={user.uid} />
 
               <div className="mt-6">
@@ -1253,7 +1240,7 @@ export default function Admin({
 
           {activeSection === 'candle' && (
             <>
-              {sectionHeading('Candle Control', 'Natural candles. Press UP or DOWN to move the price that way, a little faster than normal. Live totals are information only.')}
+              {sectionHeading('Candle Control', 'Natural candles. Press UP or DOWN to move the price that way, a little faster than normal. Live totals are paused to protect sync quota.')}
               <div className="mt-6"><CandleControls /></div>
             </>
           )}

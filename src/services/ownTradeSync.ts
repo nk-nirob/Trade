@@ -295,7 +295,7 @@ export async function publishOwnTrade(
     }
     // A newly settled trade pushes the oldest closed doc past the
     // last-20 window: opportunistically trim it (throttled).
-    if (landed && record.status === 'CLOSED') scheduleTradeRetentionCleanup(uid)
+    // Quota diet: retention cleanup OFF (query + deletes).
     recordSyncDiagnostic(landed ? 'trade-publish-landed' : 'trade-publish-failed', {
       uidTail: uidTail(uid),
       detail: `${record.id} ${record.status} channel=${channel}`,
@@ -618,7 +618,6 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
   // to the other; both are owner-only paths.
   const fetchChannel = async (channel: string): Promise<RemoteTradeEntry[]> => {
     const found: RemoteTradeEntry[] = []
-    let openFailed = false
     try {
       const openSnap = await getDocs(
         query(collection(db, 'users', uid, channel), where('status', '==', 'OPEN'), limit(100)),
@@ -626,23 +625,9 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
       found.push(...entriesFromDocs(uid, openSnap.docs))
     } catch (err) {
       noteSyncQuotaError(errorCode(err))
-      openFailed = true
       recordSyncDiagnostic('trade-fetch-open-failed', {
         uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
       })
-    }
-    try {
-      // Last 20 only: recent closed for settlement credit/history.
-      const recentSnap = await getDocs(
-        query(collection(db, 'users', uid, channel), orderBy('createdAt', 'desc'), limit(20)),
-      )
-      found.push(...entriesFromDocs(uid, recentSnap.docs))
-    } catch (err) {
-      noteSyncQuotaError(errorCode(err))
-      recordSyncDiagnostic('trade-fetch-recent-failed', {
-        uidTail: uidTail(uid), code: syncErrorCode(err), detail: channel,
-      })
-      if (openFailed && found.length === 0) throw err
     }
     return found
   }
@@ -665,9 +650,6 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
     uidTail: uidTail(uid),
     detail: `entries=${entries.length} open=${entries.filter((e) => e.record.status === 'OPEN').length}`,
   })
-  // Backlog trim for accounts with old docs beyond last 20
-  // (throttled/quota-aware; never blocks the fetch result).
-  scheduleTradeRetentionCleanup(uid)
   return entries
 }
 
@@ -690,9 +672,10 @@ export function subscribeOwnTrades(
     }
     const channels = [PRIMARY_CHANNEL]
     for (const channel of channels) {
+      // Quota diet: ONE OPEN listener (account state carries
+      // balance + last-20 history; no duplicate recent listener).
       const queries = [
         query(collection(getFirebase().db, 'users', uid, channel), where('status', '==', 'OPEN'), limit(100)),
-        query(collection(getFirebase().db, 'users', uid, channel), orderBy('createdAt', 'desc'), limit(20)),
       ]
       for (const q of queries) {
         try {
@@ -705,7 +688,7 @@ export function subscribeOwnTrades(
                 uidTail: uidTail(uid),
                 detail: `${channel} entries=${entries.length} open=${entries.filter((e) => e.record.status === 'OPEN').length} cache=${snapshot.metadata.fromCache}`,
               })
-              if (entries.length > 0) onEntries(entries)
+              onEntries(entries)
             },
             (err) => {
               noteSyncQuotaError(errorCode(err))
@@ -720,7 +703,7 @@ export function subscribeOwnTrades(
                     query(collection(getFirebase().db, 'users', uid, FALLBACK_CHANNEL), where('status', '==', 'OPEN'), limit(100)),
                     (snapshot) => {
                       const entries = entriesFromDocs(uid, snapshot.docs)
-                      if (entries.length > 0) onEntries(entries)
+                      onEntries(entries)
                     },
                     () => {},
                   )

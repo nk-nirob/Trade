@@ -25,11 +25,6 @@ import {
 } from '../services/marketControl'
 import { subscribeMarketSettings } from '../services/marketSettings'
 import { subscribeChartUploads } from '../services/chartUploads'
-import {
-  SIGNAL_STALE_MS,
-  subscribeSignals,
-  type PublishedSignals,
-} from '../services/signals'
 import { serverNowMs } from '../services/serverClock'
 import { signalFeedAt, type SignalSlot } from '../services/botSignalFeed'
 import PairBadges from './PairBadges'
@@ -74,7 +69,6 @@ export default function SignalsPanel({
   onClose: () => void
 }) {
   const [markets, setMarkets] = useState<OtcPair[]>([])
-  const [published, setPublished] = useState<PublishedSignals | null>(null)
   const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [, setRegistryTick] = useState(0)
 
@@ -85,7 +79,8 @@ export default function SignalsPanel({
       ),
     [],
   )
-  useEffect(() => subscribeSignals(setPublished), [])
+  // Quota diet: local deterministic trend signals only; no
+  // published-signals listener/write.
   useEffect(
     () => subscribeChartUploads(() => setRegistryTick((v) => v + 1)),
     [],
@@ -103,24 +98,11 @@ export default function SignalsPanel({
       nowSecond * 1000,
       FEED_COUNT,
     )
-    const fresh =
-      published !== null && nowMs - published.publishedAtMs <= SIGNAL_STALE_MS
     const out: FeedSignal[] = []
     for (const slot of slots) {
       const market = markets.find((m) => marketIdOf(m) === slot.marketId)
       if (!market) continue
       let entry: SignalEntry | null = null
-      if (fresh && published) {
-        // Minority/profit direction published by an admin client for
-        // this market + timeframe's running candle.
-        const live = published.entries.find(
-          (e) =>
-            e.marketId === slot.marketId &&
-            e.timeframeSeconds === slot.timeframeSeconds &&
-            e.expiryMs >= slot.startMs,
-        )
-        if (live) entry = { ...live, expiryMs: slot.expiryMs }
-      }
       if (!entry) {
         const trend = trendSignal(
           basePriceAtMs(market.symbol, market.basePrice, slot.startMs),
@@ -142,7 +124,7 @@ export default function SignalsPanel({
     // nowMs only gates published freshness; the feed itself keys on
     // the second so it rebuilds exactly once per second.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [markets, published, nowSecond])
+  }, [markets, nowSecond])
 
   const latest = feed[0] ?? null
   const rest = feed.slice(1)

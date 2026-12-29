@@ -7,7 +7,8 @@
  * opens exactly that link. Stored in `settings/download`
  * (public read so guests see it too, admin-only write).
  */
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore'
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore'
+import { subscribeSharedDoc } from './sharedDocSubscription'
 import { getFirebase } from '../config/firebase'
 import { requireAdmin } from './admin'
 
@@ -19,17 +20,11 @@ import { normalizeDownloadSettings, validDownloadUrl, type DownloadSettings } fr
 export function subscribeDownloadSettings(
   onSettings: (s: DownloadSettings) => void,
 ): () => void {
-  try {
-    const { db } = getFirebase()
-    return onSnapshot(
-      doc(db, 'settings', 'download'),
-      (snap) => onSettings(normalizeDownloadSettings(snap.exists() ? snap.data() : null)),
-      () => onSettings({ enabled: false, url: '' }),
-    )
-  } catch {
-    onSettings({ enabled: false, url: '' })
-    return () => {}
-  }
+  return subscribeSharedDoc(
+    ['settings', 'download'],
+    (data) => onSettings(normalizeDownloadSettings(data)),
+    () => onSettings({ enabled: false, url: '' }),
+  )
 }
 
 /** Admin: save enable/disable + download link. */

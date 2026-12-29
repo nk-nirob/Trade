@@ -101,7 +101,7 @@ assert(TRADE_RETENTION_KEEP_CLOSED === 20, 'keeps last 20 closed docs')
 // only ever deletes per-trade docs (balance/leaderboard untouched).
 {
   const own = read('src/services/ownTradeSync.ts')
-  assert(own.includes('scheduleTradeRetentionCleanup(uid)'), 'cleanup triggered from trade sync')
+  assert(!own.includes('scheduleTradeRetentionCleanup(uid)'), 'cleanup off (quota diet)')
   assert(own.includes('batch.delete(tradeDoc(uid, id, channel))'), 'deletes only per-trade docs')
   assert(!own.includes("'leaderboard'"), 'cleanup never touches leaderboard collection')
   const accountSync = read('src/services/accountSync.ts')

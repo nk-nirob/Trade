@@ -1285,27 +1285,26 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   check('nav has no Live Totals option', !adminSrc.includes("label: 'Live Totals'"))
   check('old #live-totals hash lands on Candle Control', adminSrc.includes("raw === 'live-totals') return 'candle'"))
   const candleSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
-  const totalsAt = candleSrc.indexOf('Live totals — above the market selector')
+  const totalsAt = candleSrc.indexOf('Live totals paused')
   const marketAt = candleSrc.indexOf('{/* Market selector */}')
-  check('live totals block renders above the market selector', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
+  check('live totals paused block renders above the market selector (quota diet)', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
   check(
-    'embedded totals show local-time mot dollar only, duration hidden',
-    candleSrc.includes('Duration trades (5s, 10s, 1m and others) are not counted') &&
-      candleSrc.includes('const liveTotals = openLiveTotalsForMarket('),
+    'live totals paused, no totals listener (quota diet)',
+    candleSrc.includes('Live totals are paused to protect sync quota') &&
+      !candleSrc.includes('subscribeAllLiveTrades'),
   )
   // Same trade set, switching the selected market / timeframe
   // changes the totals exactly as the embedded block recomputes.
   // the owner: real means real live balance only — demo/fake never show.
   const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
   check(
-    'only Real-mode open positions are published to liveTrades',
-    tradeSrc.includes("snapshot.openPositions.filter(\n      (pos) => (pos.accountMode ?? 'demo') === 'real',"),
+    'no liveTrades publishing (quota diet)',
+    !tradeSrc.includes('publishLiveTrade'),
   )
   check('published amount is the real trade amount', tradeSrc.includes('amountUsd: pos.amountUsd'))
   check(
-    'totals UI has no fake/seed amounts (sums live docs only)',
-    candleSrc.includes('UP {formatUsd(liveTotals.upUsd)}') &&
-      candleSrc.includes('DOWN {formatUsd(liveTotals.downUsd)}'),
+    'totals UI shows no fake $0 amounts while paused',
+    !candleSrc.includes('liveTotals.upUsd'),
   )
   const otherMarket = totalsForCandle(trades, 'gbp-usd', T, 60, now)
   check('switching market switches totals', otherMarket.downUsd === 999 && otherMarket.upUsd === 0)

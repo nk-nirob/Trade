@@ -143,6 +143,12 @@ export async function syncOwnLeaderboardEntry(
   stats: RealTradeStats,
 ): Promise<void> {
   if (!uid) return
+  // Quota diet: identical stats never rewrite on reload.
+  const fingerprint = `${displayName.slice(0, 60)}|${stats.dayKey}|${stats.realProfitUsd}|${stats.realTradeCount}`
+  const cacheKey = `cryptonixx:leaderboard-sync:${uid}`
+  try {
+    if (localStorage.getItem(cacheKey) === fingerprint) return
+  } catch { /* storage unavailable */ }
   const { db } = getFirebase()
   const ref = doc(db, 'leaderboard', uid)
   try {
@@ -154,6 +160,7 @@ export async function syncOwnLeaderboardEntry(
       dayKey: stats.dayKey,
       updatedAt: serverTimestamp(),
     })
+    try { localStorage.setItem(cacheKey, fingerprint) } catch { /* ignore */ }
   } catch (err) {
     // Previously published rules reject the dayKey field (exact key
     // set): retry the legacy shape so the board syncs on every
@@ -165,6 +172,7 @@ export async function syncOwnLeaderboardEntry(
         ...legacyLeaderboardPayload(uid, displayName, stats.realProfitUsd, stats.realTradeCount),
         updatedAt: serverTimestamp(),
       })
+      try { localStorage.setItem(cacheKey, fingerprint) } catch { /* ignore */ }
     } catch (legacyErr) {
       console.warn('[cryptonixx] leaderboard sync failed:', legacyErr)
     }

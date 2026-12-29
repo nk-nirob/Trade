@@ -86,6 +86,6 @@ const trade = readFileSync('src/pages/Trade.tsx', 'utf8')
 assert.ok(trade.includes('flushAllPendingSaves(4_000)'), 'placement awaits account save')
 assert.ok(trade.includes('processTradeOutbox(user.uid)'), 'open page retries queue')
 const diag = readFileSync('src/services/syncDiagnostics.ts', 'utf8')
-assert.ok(diag.includes('sync-v5-2026-12-29'), 'diagnostic bundle v5')
+assert.ok(diag.includes('sync-v6-2026-12-29'), 'diagnostic bundle v6')
 
 console.log('trade-outbox: all checks passed')

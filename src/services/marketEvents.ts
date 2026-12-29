@@ -28,6 +28,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -463,9 +464,12 @@ function startChannelListener(marketId: string, channel: MarketEventChannel): vo
   if (channel.unsub !== null) return
   try {
     const { db } = getFirebase()
+    // Quota diet: newest 100 events only — the old unbounded query
+    // re-read every event ever written on each login.
     const eventsQuery = query(
       collection(db, marketEventsCollection(marketId)),
-      orderBy('executeAtMs'),
+      orderBy('executeAtMs', 'desc'),
+      limit(100),
     )
     channel.unsub = onSnapshot(
       eventsQuery,
@@ -475,6 +479,7 @@ function startChannelListener(marketId: string, channel: MarketEventChannel): vo
           const parsed = parseMarketEvent(d.id, marketId, d.data())
           if (parsed !== null && parsed.actorUid !== 'local-auto') next.push(parsed)
         })
+        next.sort((a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs)
         channel.snapshotEvents = next
         for (const event of next) channel.optimisticEvents.delete(event.id)
         // A cache snapshot can be stale (missing recent Admin events

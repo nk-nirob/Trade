@@ -95,12 +95,12 @@ const start = 1_800_000_000_000
   assert(account.includes('noteSyncQuotaError(code)'), 'account save notes quota globally')
   assert(account.includes('syncQuotaBackoffRemainingMs()'), 'account save respects global pause')
   const live = read('src/services/liveTrades.ts')
-  assert(live.includes('syncQuotaBackoffRemainingMs() > 0'), 'live totals gated by global pause')
+  assert(!read('src/pages/Trade.tsx').includes('publishLiveTrade'), 'live totals publishing off (quota diet)')
   const quota = read('src/services/syncQuota.ts')
   assert(quota.includes('cryptonixx:sync-quota-backoff'), 'backoff persists across tabs/reload')
   assert(
-    read('src/services/syncDiagnostics.ts').includes('sync-v5-2026-12-29'),
-    'bundle version bumped to sync-v5',
+    read('src/services/syncDiagnostics.ts').includes('sync-v6-2026-12-29'),
+    'bundle version bumped to sync-v6',
   )
 }
 

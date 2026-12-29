@@ -9,7 +9,8 @@
  * Until the updated rules are deployed, reads fail closed to an empty list
  * so the bell simply shows "No notification available".
  */
-import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore'
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore'
+import { subscribeSharedDoc } from './sharedDocSubscription'
 import { getFirebase } from '../config/firebase'
 import { requireAdmin } from './admin'
 import { serverNowMs } from './serverClock'
@@ -154,21 +155,11 @@ export function validateNotifications(
 export function subscribeNotifications(
   onNotifications: (notifications: SiteNotification[]) => void,
 ): () => void {
-  try {
-    const { db } = getFirebase()
-    return onSnapshot(
-      doc(db, ...NOTIFICATIONS_DOC),
-      (snap) => {
-        onNotifications(
-          snap.exists() ? activeNotifications(normalizeNotifications(snap.data())) : [],
-        )
-      },
-      () => onNotifications([]),
-    )
-  } catch {
-    onNotifications([])
-    return () => {}
-  }
+  return subscribeSharedDoc(
+    NOTIFICATIONS_DOC,
+    (data) => onNotifications(data ? activeNotifications(normalizeNotifications(data)) : []),
+    () => onNotifications([]),
+  )
 }
 
 /** Admin: read all notifications, including disabled ones. */
