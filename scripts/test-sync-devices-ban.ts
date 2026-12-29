@@ -788,10 +788,24 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'ban service rejects admin target and empty reason')
   assert(adminSvc.includes('auth.currentUser?.uid') && adminSvc.includes('getDocFromServer(targetRef)'),
     'ban uses signed-in Auth uid and server target profile')
-  assert(adminSvc.includes('profilePayloads') && adminSvc.includes('Account banned') && adminSvc.includes('FINAL-ban-fix-2'),
+  assert(adminSvc.includes('profile-merge') && adminSvc.includes('Account banned') && adminSvc.includes('FINAL-ban-fix-3'),
     'ban retries legacy profile/audit shapes with friendly rules error')
   assert(detail.includes('friendlyAdminError') && !detail.includes("err.message : 'Ban update failed'"),
     'ban UI never shows raw permission error')
+  assert(adminSvc.includes('validAdminBanCreate') === false && rules.includes('validAdminBanCreate(uid)')
+    && rules.includes('isAdmin() && validAdminBanCreate(uid)'),
+    'rules: admin can create minimal banned profile for creator-only account')
+  assert(adminSvc.includes('targetMissingOnServer') && adminSvc.includes('profile-create')
+    && adminSvc.includes('firestoreErrorCode') && adminSvc.includes('admin-role-missing')
+    && adminSvc.includes('resource-exhausted') && adminSvc.includes('profile-uid-missing'),
+    'ban: missing profile created, exact error code diagnostic, quota not masked')
+  const banForm = readFileSync('src/components/admin/BanAccountForm.tsx', 'utf8')
+  assert(banForm.includes('Confirm ban') && banForm.includes('Ban reason (required)'),
+    'ban form exists for profile-missing accounts')
+  const adminPage = readFileSync('src/pages/Admin.tsx', 'utf8')
+  assert(adminPage.includes('BanAccountForm'), 'admin page shows ban form for creator-only account')
+  assert(adminSvc.includes('c.uid') && readFileSync('src/services/adminProfileRules.ts', 'utf8').includes('uid?: string'),
+    'creator record real uid preserved for ban before first login')
   assert(rules.includes("resource.data.get('role', 'user') != 'admin'") && rules.includes("d.get('banReason', '').size() >= 1"),
     'rules reject banning an admin and require ban reason')
   assert(trade.includes('Multiple login detected') && trade.includes('Your account is banned'),

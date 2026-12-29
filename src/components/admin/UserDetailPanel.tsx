@@ -176,7 +176,10 @@ export default function UserDetailPanel({
     setBanBusy(true)
     setBanMsg(null)
     try {
-      await setAccountBanned(user.uid, !user.banned, banReason, adminUid)
+      await setAccountBanned(user.uid, !user.banned, banReason, adminUid, {
+        email: user.email,
+        displayName: user.displayName,
+      })
       setBanMsg({
         kind: 'ok',
         text: user.banned
@@ -189,7 +192,10 @@ export default function UserDetailPanel({
     } catch (err) {
       setBanMsg({
         kind: 'err',
-        text: friendlyAdminError(err, 'Ban update failed.', 'Ban account'),
+        text:
+          err instanceof Error && /\([a-z][a-z-]+\)/.test(err.message)
+            ? err.message
+            : friendlyAdminError(err, 'Ban update failed.', 'Ban account'),
       })
     } finally {
       setBanBusy(false)

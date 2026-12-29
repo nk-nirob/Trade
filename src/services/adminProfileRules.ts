@@ -52,10 +52,12 @@ export interface ActiveCreator {
   email: string
   attemptedAtMs: number
   deviceLabel: string
+  /** Real Firebase Auth uid from accountCreators, when recorded. */
+  uid?: string
 }
 
 export function activeCreatorsFromAttempts(
-  attempts: Array<{ email: string; attemptedAtMs: number; deviceLabel: string }>,
+  attempts: Array<{ email: string; attemptedAtMs: number; deviceLabel: string; uid?: string }>,
   profileEmails: Iterable<string>,
 ): ActiveCreator[] {
   const known = new Set(
@@ -66,11 +68,16 @@ export function activeCreatorsFromAttempts(
     const email = a.email.trim().toLowerCase()
     if (!email || known.has(email)) continue
     const prev = byEmail.get(email)
-    if (!prev || a.attemptedAtMs > prev.attemptedAtMs) {
+    // Keep the real Auth uid (accountCreators) even when a newer
+    // duplicate-email attempt without one arrives — without it the
+    // admin cannot ban/balance this account before first login.
+    const uid = a.uid || prev?.uid
+    if (!prev || a.attemptedAtMs > prev.attemptedAtMs || (uid && !prev.uid)) {
       byEmail.set(email, {
         email,
-        attemptedAtMs: a.attemptedAtMs,
-        deviceLabel: a.deviceLabel,
+        attemptedAtMs: Math.max(a.attemptedAtMs, prev?.attemptedAtMs ?? 0),
+        deviceLabel: a.attemptedAtMs >= (prev?.attemptedAtMs ?? 0) ? a.deviceLabel : prev!.deviceLabel,
+        ...(uid ? { uid } : {}),
       })
     }
   }

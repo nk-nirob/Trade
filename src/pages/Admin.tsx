@@ -84,6 +84,7 @@ import ChartUploadControls from '../components/admin/ChartUploadControls'
 import NotificationControls from '../components/admin/NotificationControls'
 import StatCards from '../components/admin/StatCards'
 import UserDetailPanel from '../components/admin/UserDetailPanel'
+import BanAccountForm from '../components/admin/BanAccountForm'
 import UserTable from '../components/admin/UserTable'
 import { serverNowMs } from '../services/serverClock'
 import {
@@ -1226,6 +1227,11 @@ export default function Admin({
                           This account became active as soon as it was created. Its UID and
                           balance controls will appear here after the profile record syncs.
                         </p>
+                        <BanAccountForm
+                          user={selectedUser}
+                          adminUid={user.uid}
+                          onChanged={() => void refresh()}
+                        />
                       </div>
                     ) : selectedUser ? (
                       <UserDetailPanel

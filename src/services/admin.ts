@@ -50,7 +50,9 @@ import {
   runTransaction,
   startAfter,
   serverTimestamp,
+  setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import { isOnlineFromLastSeen, ONLINE_WINDOW_MS, timestampToMs } from './presence'
@@ -303,10 +305,10 @@ async function readAllUserDocs() {
 }
 
 async function readDuplicateAttempts(): Promise<
-  Array<{ email: string; attemptedAtMs: number; deviceLabel: string }>
+  Array<{ email: string; attemptedAtMs: number; deviceLabel: string; uid?: string }>
 > {
   const { db } = getFirebase()
-  const out: Array<{ email: string; attemptedAtMs: number; deviceLabel: string }> = []
+  const out: Array<{ email: string; attemptedAtMs: number; deviceLabel: string; uid?: string }> = []
   // Creator-visibility records (profile doc did not land at signup)
   // plus duplicate-email attempts (older creators). Newest first so
   // a new account is never crowded out by old attempts.
@@ -332,6 +334,7 @@ async function readDuplicateAttempts(): Promise<
               typeof data[timeField] === 'number' ? (data[timeField] as number) : 0,
             deviceLabel:
               typeof data.deviceLabel === 'string' ? data.deviceLabel : '',
+            ...(typeof data.uid === 'string' && data.uid ? { uid: data.uid } : {}),
           })
         })
         if (snap.docs.length < 500) break
@@ -345,9 +348,9 @@ async function readDuplicateAttempts(): Promise<
   return out
 }
 
-function activeCreatorRow(email: string, attemptedAtMs: number, deviceLabel: string): AdminUserRow {
+function activeCreatorRow(email: string, attemptedAtMs: number, deviceLabel: string, uid?: string): AdminUserRow {
   return {
-    uid: `active:${email}`,
+    uid: uid || `active:${email}`,
     displayName: activeCreatorDisplayName(email),
     email,
     createdAtMs: attemptedAtMs || null,
@@ -410,7 +413,7 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
   const activeCreators = activeCreatorsFromAttempts(
     await readDuplicateAttempts(),
     rows.map((r) => r.email),
-  ).map((c) => activeCreatorRow(c.email, c.attemptedAtMs, c.deviceLabel))
+  ).map((c) => activeCreatorRow(c.email, c.attemptedAtMs, c.deviceLabel, c.uid))
   return [...rows, ...activeCreators].sort(
     (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0),
   )
@@ -689,13 +692,36 @@ export async function adjustRealBalance(
  * admin unbans it. Recorded in the audit log with the reason.
  * Admin accounts can never be banned; a ban reason is required.
  */
+export interface BanTargetMeta {
+  email?: string
+  displayName?: string
+}
+
+/** Exact Firestore error code for UI diagnostics (never masked). */
+export function firestoreErrorCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && code) return code.replace(/^firestore\//, '')
+  const message = err instanceof Error ? err.message : ''
+  if (/missing or insufficient permissions/i.test(message)) return 'permission-denied'
+  if (/resource[- ]exhausted|quota/i.test(message)) return 'resource-exhausted'
+  if (/no document to update|not[- ]found/i.test(message)) return 'not-found'
+  return 'unknown'
+}
+
 export async function setAccountBanned(
   uid: string,
   banned: boolean,
   reason: string,
   adminUid: string,
+  targetMeta: BanTargetMeta = {},
 ): Promise<void> {
-  if (!uid) throw new Error('Missing user id.')
+  if (!uid) throw new Error('Missing user id. (missing-uid)')
+  if (uid.startsWith('active:')) {
+    throw new Error(
+      'This account has no synced profile or recorded user id yet, so it cannot be banned ' +
+        'until the user signs in once. (profile-uid-missing)',
+    )
+  }
   const cleanReason = reason.trim().slice(0, 200)
   if (banned && uid === adminUid) {
     throw new Error('You cannot ban your own admin account.')
@@ -706,30 +732,62 @@ export async function setAccountBanned(
     throw new Error('Write a ban reason first.')
   }
   const { auth, db } = getFirebase()
-  // Rules compare audit adminUid with request.auth.uid. Always use the
-  // signed-in Auth uid, never a stale profile/UI uid, or the whole
-  // atomic ban batch is denied even for a real admin.
+  // Rules compare audit adminUid with request.auth.uid and isAdmin()
+  // reads users/{auth.uid}.role on the SERVER. Always use the
+  // signed-in Auth uid, never a stale profile/UI uid.
   const actorUid = auth.currentUser?.uid ?? ''
   if (!actorUid) {
-    throw new Error('Your admin session has expired. Sign in again, then retry.')
+    throw new Error('Your admin session has expired. Sign in again, then retry. (unauthenticated)')
   }
   if (banned && uid === actorUid) {
     throw new Error('You cannot ban your own admin account.')
   }
-  await requireAdmin(actorUid)
+  // Server-check the admin role: a cached admin profile can open the
+  // panel while the server role doc is missing/changed, and then
+  // every ban write is permission-denied with no visible cause.
+  try {
+    const actorSnap = await getDocFromServer(doc(db, 'users', actorUid))
+    if (!actorSnap.exists() || actorSnap.data().role !== 'admin') {
+      throw new Error(
+        'Ban could not be saved: this signed-in account is not an admin on the server. ' +
+          'Set role to admin on its users document in the Firebase console, sign in again, then retry. ' +
+          '(admin-role-missing)',
+      )
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('(admin-role-missing)')) throw err
+    const code = firestoreErrorCode(err)
+    if (code === 'resource-exhausted') {
+      throw new Error(
+        'Ban could not be saved: Firebase free quota is exhausted for today. ' +
+          'Retry after the quota reset. (resource-exhausted)',
+      )
+    }
+    // Other read failures: fall back to the cached role check; the
+    // write below still surfaces its exact error code if denied.
+    await requireAdmin(actorUid)
+  }
+
   const targetRef = doc(db, 'users', uid)
-  // Server read: a cached profile can hide a role/ban change made on
-  // another device and make the rules deny a write the UI expected.
-  const targetSnap = await getDocFromServer(targetRef).catch(() => getDoc(targetRef))
-  if (!targetSnap.exists()) {
-    throw new Error(
-      'This account profile has not synced yet. Ask the user to sign in once, then ban the account.',
-    )
+  // Server read, with the read error kept: a cached profile can hide
+  // a missing server doc (creator-record-only account), and then
+  // updateDoc fails not-found/permission-denied forever.
+  let targetData: Record<string, unknown> | null = null
+  let targetMissingOnServer = false
+  let targetReadError: unknown = null
+  try {
+    const targetSnap = await getDocFromServer(targetRef)
+    if (targetSnap.exists()) targetData = targetSnap.data()
+    else targetMissingOnServer = true
+  } catch (err) {
+    targetReadError = err
+    const cached = await getDoc(targetRef).catch(() => null)
+    if (cached?.exists()) targetData = cached.data()
   }
   // Admins can never be banned (the owner, 2026-12-27: "admin der
   // ban korar option thakbe na"). Unbanning a legacy-banned admin
   // stays allowed so access can be restored.
-  if (banned && targetSnap.data().role === 'admin') {
+  if (banned && targetData?.role === 'admin') {
     throw new Error('Admin accounts cannot be banned.')
   }
 
@@ -745,38 +803,93 @@ export async function setAccountBanned(
     reason: cleanReason,
     createdAt: serverTimestamp(),
   }
-  const friendlyFailure = () =>
-    new Error(
+  const failure = (err: unknown, stage: string) => {
+    const code = firestoreErrorCode(err)
+    if (code === 'resource-exhausted') {
+      return new Error(
+        'Ban could not be saved: Firebase free quota is exhausted for today. ' +
+          `Retry after the quota reset. (${code})`,
+      )
+    }
+    return new Error(
       'Ban could not be saved. Publish the latest Firestore rules ' +
-        '(FINAL-ban-fix-2), hard-refresh the Admin Panel, sign in again, then retry.',
+        '(FINAL-ban-fix-3), hard-refresh the Admin Panel, sign in again, then retry. ' +
+        `(${code} at ${stage})`,
     )
+  }
 
-  // Minimal single-document ban first. A batch hides whether the
-  // profile or audit half was denied, and older published rules may
-  // reject the audit type while accepting the ban fields. Audit is
-  // best-effort after the ban state lands.
-  const profilePayloads: Array<Record<string, unknown>> = [
-    // Simplest valid shape first: banned + reason only. bannedAtMs is
-    // optional metadata and must never block the ban itself.
-    { banned, banReason: profilePayload.banReason },
-    profilePayload,
-    { banned },
-  ]
   let profileSaved = false
-  let lastError: unknown = null
-  for (const payload of profilePayloads) {
+  let lastError: unknown = targetReadError
+  let lastStage = 'profile-read'
+
+  if (targetMissingOnServer) {
+    // Creator-record-only account: no users/{uid} doc yet. Create a
+    // minimal registered profile carrying the ban, so the ban lands
+    // now and the user's first login repairs name/email/UID around
+    // it (banned state is never overwritten by profile repair).
+    let email = (targetMeta.email ?? '').trim().slice(0, 254)
+    let displayName = (targetMeta.displayName ?? '').trim().slice(0, 80)
+    if (!email) {
+      try {
+        const creators = await getDocs(
+          query(collection(db, 'accountCreators'), where('uid', '==', uid), limit(1)),
+        )
+        const creator = creators.docs[0]?.data()
+        if (typeof creator?.email === 'string') email = creator.email.slice(0, 254)
+      } catch (err) {
+        console.warn('[cryptonixx:admin] creator lookup for ban failed', err)
+      }
+    }
+    if (!displayName) displayName = (email.split('@')[0] || 'Trader').slice(0, 80)
     try {
-      await updateDoc(targetRef, payload)
+      await setDoc(targetRef, {
+        uid,
+        displayName,
+        email,
+        createdAt: serverTimestamp(),
+        demoBalanceUsd: 10_000,
+        realBalanceUsd: 0,
+        role: 'user',
+        isAnonymous: false,
+        ...profilePayload,
+      })
       profileSaved = true
-      break
     } catch (err) {
       lastError = err
-      if (!isPermissionDenied(err)) throw err
+      lastStage = 'profile-create'
+    }
+  }
+
+  if (!profileSaved) {
+    // Minimal single-document ban first. A batch hides whether the
+    // profile or audit half was denied, and older published rules may
+    // reject the audit type while accepting the ban fields. Audit is
+    // best-effort after the ban state lands. The final setDoc-merge
+    // also lands when the server doc vanished behind a cached copy.
+    const attempts: Array<{ stage: string; run: () => Promise<void> }> = [
+      {
+        stage: 'profile-update',
+        run: () => updateDoc(targetRef, { banned, banReason: profilePayload.banReason }),
+      },
+      { stage: 'profile-update-full', run: () => updateDoc(targetRef, profilePayload) },
+      { stage: 'profile-merge', run: () => setDoc(targetRef, profilePayload, { merge: true }) },
+    ]
+    for (const attempt of attempts) {
+      try {
+        await attempt.run()
+        profileSaved = true
+        break
+      } catch (err) {
+        lastError = err
+        lastStage = attempt.stage
+        const code = firestoreErrorCode(err)
+        if (code !== 'permission-denied' && code !== 'not-found') break
+      }
     }
   }
   if (!profileSaved) {
     console.warn('[cryptonixx:admin] ban profile write denied', lastError)
-    throw friendlyFailure()
+    throw failure(lastError, lastStage)
   }
 
   try {

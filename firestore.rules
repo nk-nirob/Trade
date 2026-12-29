@@ -267,6 +267,44 @@ service cloud.firestore {
             && d.get('banReason', '').size() <= 200));
     }
 
+    // An admin creating the minimal profile for a creator-record-only
+    // account in order to ban/unban it before its first login
+    // (2026-12-29). Exact minimal registered shape + ban fields only:
+    // role pinned 'user', demo grant pinned, real balance $0 — an
+    // admin can never mint an admin or money through this path. The
+    // ban-only shape covers a server doc that vanished behind a
+    // cached copy (setDoc merge); profile repair fills the rest on
+    // the user's first login and never clears the ban.
+    function validAdminBanCreate(uid) {
+      let d = request.resource.data;
+      let banOk = d.get('banned', false) is bool
+        && (d.get('banned', false) == false
+          || (d.get('banReason', '') is string
+            && d.get('banReason', '').size() >= 1
+            && d.get('banReason', '').size() <= 200))
+        && (!d.keys().hasAny(['bannedAtMs'])
+          || d.get('bannedAtMs', null) == null
+          || d.get('bannedAtMs', null) is number)
+        && (!d.keys().hasAny(['banReason'])
+          || (d.get('banReason', '') is string
+            && d.get('banReason', '').size() <= 200));
+      return banOk && (
+        (d.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt',
+            'demoBalanceUsd', 'realBalanceUsd', 'role', 'isAnonymous',
+            'banned', 'bannedAtMs', 'banReason'])
+          && d.uid == uid
+          && d.role == 'user'
+          && d.demoBalanceUsd == 10000
+          && d.realBalanceUsd == 0
+          && d.isAnonymous == false
+          && d.displayName is string
+          && d.displayName.size() <= 80
+          && d.email is string
+          && d.email.size() <= 254
+          && d.createdAt is timestamp)
+        || d.keys().hasOnly(['banned', 'bannedAtMs', 'banReason']));
+    }
+
     // ---- Public UID + affiliate (2026-12-26) ----------------------
     // Every account has an 8-character public UID (Crockford base32,
     // also its referral code), derived deterministically from the
@@ -1029,7 +1067,8 @@ service cloud.firestore {
     match /users/{uid} {
       // Owners read their own profile; admins read all profiles (user list).
       allow read: if isOwner(uid) || isAdmin();
-      allow create: if isOwner(uid) && (validRegisteredProfile(uid) || validAnonymousProfile(uid));
+      allow create: if (isOwner(uid) && (validRegisteredProfile(uid) || validAnonymousProfile(uid)))
+        || (isAdmin() && validAdminBanCreate(uid));
       // Owner edits (incl. presence), the guest -> registered
       // upgrade, or an admin real-balance change. NO client write
       // may change `role` — not the owner, not an admin (2026-12-26);
