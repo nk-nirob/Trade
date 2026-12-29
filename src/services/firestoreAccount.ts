@@ -44,6 +44,7 @@ import {
   isPermissionDenied,
   legacyAccountStatePayload,
   mergeConcurrentAccounts,
+  mergeRemoteTradeRecords,
   trimAccountForSync,
   validPersistedAccount,
 } from './accountSync'
@@ -53,6 +54,7 @@ import {
   noteSyncQuotaError,
   syncQuotaBackoffRemainingMs,
 } from './syncQuota'
+import { readTradeOutbox } from '../lib/tradeOutbox'
 
 const STATE_DOC_ID = 'state'
 
@@ -547,8 +549,20 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       const snap = await getDocFromServer(ref).catch(() => getDoc(ref))
       if (!snap.metadata.fromCache) clearSyncQuotaBackoff()
       if (!snap.exists()) return 'missing'
-      const data = validPersistedAccount(snap.data(), userId)
-      if (!data) return 'failed'
+      const serverData = validPersistedAccount(snap.data(), userId)
+      if (!serverData) return 'failed'
+      // Queued publishes from THIS device (running trades whose
+      // write never landed) merge into the server state instead of
+      // being erased by it: server $1,049 + two queued $1 OPEN
+      // trades = $1,047 with both trades running (2026-12-29).
+      // Already-known trades deduct nothing (merge is idempotent).
+      const queued = readTradeOutbox(userId)
+      const data = queued.length > 0
+        ? mergeRemoteTradeRecords(
+            serverData,
+            queued.map((e) => ({ record: e.record, position: e.position })),
+          ).account
+        : serverData
       const local = readMirror(userId)
       // Server-authoritative login (2026-12-28): the exact server
       // balance/positions/history is adopted on EVERY device, even

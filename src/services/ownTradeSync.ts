@@ -54,6 +54,13 @@ import {
   TRADE_RETENTION_QUERY_LIMIT,
   type TradeRetentionCandidate,
 } from '../lib/tradeRetention'
+import {
+  dueTradeOutboxEntries,
+  enqueueTradeOutbox,
+  markTradeOutboxFailed,
+  readTradeOutbox,
+  removeTradeOutboxEntry,
+} from '../lib/tradeOutbox'
 
 // ONE primary owner channel (write/read quota: dual-publish +
 // dual-subscribe doubled every operation and helped exhaust the
@@ -248,10 +255,23 @@ export async function publishOwnTrade(
   // out, so one last attempt must happen even if a stale local
   // backoff is recorded — otherwise the running trade never reaches
   // the new login place and its balance differs (2026-12-29).
-  if (!options.force && syncQuotaBackoffRemainingMs() > 0) return false
-  if (!authMatches(uid, 'trade-publish')) return false
+  // Durable first: queue in localStorage BEFORE any attempt, remove
+  // only on landing. A login elsewhere / return-login hydrate can
+  // no longer erase a running trade whose write was in flight.
+  enqueueTradeOutbox(uid, record, position, serverNowMs())
+  if (!options.force && syncQuotaBackoffRemainingMs() > 0) {
+    markTradeOutboxFailed(uid, record.id, record.status, serverNowMs(), syncQuotaBackoffRemainingMs())
+    return false
+  }
+  if (!authMatches(uid, 'trade-publish')) {
+    markTradeOutboxFailed(uid, record.id, record.status, serverNowMs())
+    return false
+  }
   const key = `${uid}:${record.id}:${record.status}:${record.pnlUsd ?? ''}:${position?.entryPriceUsd ?? ''}`
-  if (landedPublishKeys.has(key)) return true
+  if (landedPublishKeys.has(key)) {
+    removeTradeOutboxEntry(uid, record.id, record.status)
+    return true
+  }
   const inFlight = inFlightPublishKeys.get(key)
   if (inFlight) return inFlight
   const run = (async (): Promise<boolean> => {
@@ -264,7 +284,15 @@ export async function publishOwnTrade(
       landed = (await publishToChannel(FALLBACK_CHANNEL, uid, record, position)) === 'landed'
       channel = FALLBACK_CHANNEL
     }
-    if (landed) landedPublishKeys.add(key)
+    if (landed) {
+      landedPublishKeys.add(key)
+      removeTradeOutboxEntry(uid, record.id, record.status)
+    } else {
+      markTradeOutboxFailed(
+        uid, record.id, record.status, serverNowMs(),
+        syncQuotaBackoffRemainingMs(),
+      )
+    }
     // A newly settled trade pushes the oldest closed doc past the
     // last-20 window: opportunistically trim it (throttled).
     if (landed && record.status === 'CLOSED') scheduleTradeRetentionCleanup(uid)
@@ -280,6 +308,23 @@ export async function publishOwnTrade(
   } finally {
     inFlightPublishKeys.delete(key)
   }
+}
+
+/**
+ * Retry queued publishes (placement that never landed, return
+ * login, single-session kick). Force ignores retry time/backoff
+ * for one last attempt before sign-out.
+ */
+export async function processTradeOutbox(
+  uid: string,
+  force = false,
+): Promise<boolean> {
+  const entries = dueTradeOutboxEntries(uid, serverNowMs(), force)
+  if (entries.length === 0) return readTradeOutbox(uid).length === 0
+  const results = await Promise.allSettled(
+    entries.map((e) => publishOwnTrade(uid, e.record, e.position, { force })),
+  )
+  return results.every((r) => r.status === 'fulfilled' && r.value)
 }
 
 /** Wait for in-flight per-trade publishes of this uid to land. */
@@ -314,7 +359,10 @@ export async function publishOpenOwnTrades(
   history: readonly TradeRecord[],
 ): Promise<boolean> {
   const openPositions = positions.filter((p) => p.status === 'OPEN')
-  if (openPositions.length === 0) return flushOwnTradePublishes(uid)
+  if (openPositions.length === 0) {
+    const queued = await processTradeOutbox(uid, true)
+    return queued && flushOwnTradePublishes(uid)
+  }
   const historyById = new Map(history.map((h) => [h.id, h]))
   const results = await Promise.allSettled(
     openPositions.map((position) => {
@@ -341,7 +389,8 @@ export async function publishOpenOwnTrades(
       })
     }),
   )
-  return results.every((r) => r.status === 'fulfilled' && r.value)
+  const queued = await processTradeOutbox(uid, true)
+  return queued && results.every((r) => r.status === 'fulfilled' && r.value)
 }
 
 /**
@@ -546,8 +595,21 @@ function entriesFromDocs(
 
 /** One-shot fetch: OPEN trades by status first, then newest. */
 export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
-  if (syncQuotaBackoffRemainingMs() > 0) return []
-  if (!authMatches(uid, 'trade-fetch')) return []
+  // Replay any queued publish from this device first (return
+  // login), so the fetch below can see the running trade.
+  await processTradeOutbox(uid).catch(() => false)
+  // Throw, never return []: caller must not mark trade-sync ready
+  // (and reconcile/persist a stale balance) on a blocked fetch.
+  if (syncQuotaBackoffRemainingMs() > 0) {
+    throw Object.assign(new Error('trade fetch quota backoff'), {
+      code: 'resource-exhausted',
+    })
+  }
+  if (!authMatches(uid, 'trade-fetch')) {
+    throw Object.assign(new Error('trade fetch auth mismatch'), {
+      code: 'permission-denied',
+    })
+  }
   const { db } = getFirebase()
   // Fetch by status/expiry scope first: where(status == OPEN) can
   // never be crowded out by thousands of closed docs or a createdAt

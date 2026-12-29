@@ -170,7 +170,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
-import { fetchOwnTrades, publishOwnTrade, subscribeOwnTrades } from '../services/ownTradeSync'
+import { fetchOwnTrades, processTradeOutbox, publishOwnTrade, subscribeOwnTrades } from '../services/ownTradeSync'
 import { setOwnAutoTrades } from '../services/autoTotals'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
@@ -2084,6 +2084,13 @@ export default function Trade({
         })
     }
     fetchNow()
+    // Queued publishes retry while this page is open (bounded by
+    // each entry's retry time + quota backoff inside the queue).
+    const outboxTimer = setInterval(() => {
+      void processTradeOutbox(user.uid).then((landed) => {
+        if (landed) fetchNow()
+      })
+    }, 15_000)
     // Transfer catch-up (see account resync): previous place's
     // kick flush can land seconds after this login's first fetch.
     const catchUpTimers = [2500, 6000].map((delay) =>
@@ -2098,6 +2105,7 @@ export default function Trade({
     return () => {
       unsubscribe()
       clearInterval(fetchTimer)
+      clearInterval(outboxTimer)
       catchUpTimers.forEach((timer) => clearTimeout(timer))
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', fetchNow)
@@ -4357,7 +4365,14 @@ export default function Trade({
       // placement (not only via the snapshot effect): desktop trade
       // must show on the phone at once, and vice versa.
       if (user && !isLocalGuest && !isAnonymous) {
-        void publishOwnTrade(
+        // Durable before the pill settles: queue persisted first
+        // (inside publishOwnTrade), then await the per-trade doc +
+        // account save landing (bounded). Login elsewhere right
+        // after placement must see the running trade + exact
+        // balance; a failed write stays queued and retries.
+        await Promise.race([
+          Promise.allSettled([
+            publishOwnTrade(
           user.uid,
           {
             id: placed.id,
@@ -4378,7 +4393,11 @@ export default function Trade({
             localTimeTrade: placed.localTimeTrade,
           },
           placed,
-        )
+            ),
+            FirestoreAccountPersistence.flushAllPendingSaves(4_000),
+          ]),
+          new Promise((resolve) => setTimeout(resolve, 5_000)),
+        ])
       }
       // The picked candle close was for this one trade — clear it so
       // the next trade plans from the clock again, and close the
