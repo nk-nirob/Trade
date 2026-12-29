@@ -20,6 +20,7 @@ import { getFirebase } from '../config/firebase'
 import { parseAppMode } from './appMode'
 import { detectDeviceType } from './deviceSessionRules'
 import { serverNowMs } from './serverClock'
+import { clearSyncQuotaBackoff } from './syncQuota'
 import {
   ACTIVE_SESSION_DOC_ID,
   claimDecision,
@@ -91,6 +92,10 @@ async function writeClaim(uid: string, sessionId: string): Promise<boolean> {
       updatedAt: serverTimestamp(),
     })
     explicitClaimPending.delete(uid)
+    // Claim write landed: write quota is available, so a stale
+    // persisted sync backoff must not block the running-trade
+    // fetch/publish at this new login place.
+    clearSyncQuotaBackoff()
     return true
   } catch {
     return false

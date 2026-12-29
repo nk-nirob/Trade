@@ -74,6 +74,10 @@ import {
 import type { UserProfile } from '../types'
 import { clearStoredSessionId, watchSingleSession } from '../services/singleSession'
 import { FirestoreAccountPersistence } from '../services/firestoreAccount'
+import {
+  flushOwnTradePublishes,
+  publishOpenOwnTrades,
+} from '../services/ownTradeSync'
 
 /** localStorage key for the local-only guest fallback identity. */
 const LOCAL_GUEST_KEY = 'nk-trader:local-guest'
@@ -457,7 +461,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const uid = registeredUid
     const stop = watchSingleSession(uid, () => {
       void (async () => {
-        await FirestoreAccountPersistence.flushAllPendingSaves().catch(() => {})
+        // Running trade + exact balance must LAND before sign-out:
+        // force-publish OPEN trades from the mirror and wait for
+        // the account save to actually finish. Signing out first
+        // denied those writes, so the new place showed no running
+        // trade and a changed balance (2026-12-29).
+        const mirror = new FirestoreAccountPersistence().loadAccount(uid)
+        await Promise.allSettled([
+          mirror
+            ? publishOpenOwnTrades(uid, mirror.positions, mirror.history)
+            : flushOwnTradePublishes(uid),
+          FirestoreAccountPersistence.flushAllPendingSaves(10_000),
+        ])
         clearStoredSessionId(uid)
         clearActivity(uid)
         setKickedNotice(true)

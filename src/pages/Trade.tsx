@@ -856,6 +856,10 @@ export default function Trade({
    * balance on login (2026-12-28). Local guests are ready at once.
    */
   const [accountSyncReadyUid, setAccountSyncReadyUid] = useState<string | null>(null)
+  /** Uid whose first per-trade fetch landed after login. Profile
+   * balance reconciliation waits for it, so a stale pre-trade
+   * balance is never persisted before the running trade arrives. */
+  const [tradeSyncReadyUid, setTradeSyncReadyUid] = useState<string | null>(null)
   const [accountSyncRetry, setAccountSyncRetry] = useState(0)
   const accountSyncReady =
     isLocalGuest || (user !== null && accountSyncReadyUid === user.uid)
@@ -1772,6 +1776,14 @@ export default function Trade({
       })
     }
     const resyncTimer = window.setInterval(resync, 60000)
+    // Single-session transfer catch-up: the previous place flushes
+    // its running trade/exact balance when this login claims the
+    // account, which can land just after the first hydrate. Re-read
+    // at 2.5s/6s so the transfer shows without waiting a minute
+    // (subscriptions normally deliver it even sooner).
+    const catchUpTimers = [2500, 6000].map((delay) =>
+      window.setTimeout(resync, delay),
+    )
     const onVisible = () => {
       if (document.visibilityState === 'visible') resync()
     }
@@ -1784,6 +1796,7 @@ export default function Trade({
       unsubscribe()
       unsubscribeSaved()
       window.clearInterval(resyncTimer)
+      catchUpTimers.forEach((timer) => window.clearTimeout(timer))
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', resync)
     }
@@ -1816,8 +1829,12 @@ export default function Trade({
   // real balance.
   useEffect(() => {
     if (!profile || !accountSyncReady) return
+    // Wait for the first running-trade fetch after login: reconciling
+    // (and persisting) a pre-transfer balance first could cement a
+    // changed balance before the running trade lands.
+    if (!isLocalGuest && !isAnonymous && tradeSyncReadyUid !== user?.uid) return
     engine.reconcileWithProfile(profile.realBalanceUsd ?? 0)
-  }, [engine, profile, accountSyncReady])
+  }, [engine, profile, accountSyncReady, tradeSyncReadyUid, user?.uid, isLocalGuest, isAnonymous])
 
   // Live-account leaderboard: keep this user's own `leaderboard/{uid}`
   // doc in sync with their settled LIVE trades (the owner's rule: top 20
@@ -2058,12 +2075,20 @@ export default function Trade({
     // every 60s (5s polling exhausted Firestore read quota).
     const fetchNow = () => {
       void fetchOwnTrades(user.uid)
-        .then(apply)
+        .then((entries) => {
+          apply(entries)
+          setTradeSyncReadyUid(user.uid)
+        })
         .catch((err: unknown) => {
           console.warn('[cryptonixx] trade sync fetch failed, retrying:', err)
         })
     }
     fetchNow()
+    // Transfer catch-up (see account resync): previous place's
+    // kick flush can land seconds after this login's first fetch.
+    const catchUpTimers = [2500, 6000].map((delay) =>
+      setTimeout(fetchNow, delay),
+    )
     const fetchTimer = setInterval(fetchNow, 60000)
     const onVisible = () => {
       if (document.visibilityState === 'visible') fetchNow()
@@ -2073,6 +2098,7 @@ export default function Trade({
     return () => {
       unsubscribe()
       clearInterval(fetchTimer)
+      catchUpTimers.forEach((timer) => clearTimeout(timer))
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', fetchNow)
     }

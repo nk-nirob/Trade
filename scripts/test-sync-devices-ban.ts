@@ -601,6 +601,30 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   const lostPosState = account({ realBalanceUsd: 1026.71, profileRealBalanceUsd: 1027.71, history: [openRecord] })
   const repaired = mergeRemoteTradeRecords(lostPosState, [{ record: openRecord }])
   assert(repaired.changed && repaired.account.positions.length === 1, 'OPEN history without position repairs pill')
+  assert(approx(repaired.account.realBalanceUsd ?? 0, 1026.71), 'pill repair never re-deducts stake')
+  // Position known (stake already deducted) but OPEN history lost:
+  // history repairs, exact balance unchanged (2026-12-29 transfer).
+  const lostHistoryState = account({
+    realBalanceUsd: 1026.71, profileRealBalanceUsd: 1027.71,
+    positions: [desktopPos], history: [],
+  })
+  const historyRepaired = mergeRemoteTradeRecords(lostHistoryState, [
+    { record: openRecord, position: desktopPos },
+  ])
+  assert(historyRepaired.changed && historyRepaired.account.history[0]?.status === 'OPEN',
+    'OPEN position without history repairs history on login')
+  assert(approx(historyRepaired.account.realBalanceUsd ?? 0, 1026.71),
+    'history repair keeps exact balance, stake deducted once')
+  // Closed history with stale open position: pill removed, no money move.
+  const stalePillState = account({
+    realBalanceUsd: 1028.62, profileRealBalanceUsd: 1027.71,
+    positions: [desktopPos], history: [closedRecord],
+  })
+  const stalePill = mergeRemoteTradeRecords(stalePillState, [{ record: closedRecord }])
+  assert(stalePill.changed && stalePill.account.positions.length === 0,
+    'settled trade stale pill removed on login')
+  assert(approx(stalePill.account.realBalanceUsd ?? 0, 1028.62),
+    'stale pill removal never re-credits')
   assert(tradeSrc2.includes('placed = await engine.placeTrade') && !tradeSrc2.includes('republishTimer'),
     'placement publishes immediately, no periodic republish storm')
   assert(ownSrc.includes("orderBy('createdAt', 'desc')") && ownSrc.includes('limit(100)'),

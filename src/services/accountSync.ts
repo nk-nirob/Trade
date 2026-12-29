@@ -493,7 +493,15 @@ export function mergeRemoteTradeRecords(
     const existing = historyById.get(record.id)
     const existingPosition = positionsById.get(record.id)
     if (record.status === 'CLOSED') {
-      if (existing?.status === 'CLOSED') continue
+      if (existing?.status === 'CLOSED') {
+        // Already credited; only drop a stale open position left
+        // behind so no running pill survives settlement.
+        if (existingPosition) {
+          positionsById.delete(record.id)
+          changed = true
+        }
+        continue
+      }
       const pnl =
         typeof record.pnlUsd === 'number' && Number.isFinite(record.pnlUsd)
           ? record.pnlUsd
@@ -538,7 +546,9 @@ export function mergeRemoteTradeRecords(
         positionsById.set(record.id, { ...repair, userId: account.userId })
         changed = true
       }
-      if (existing && existing.userId !== account.userId) {
+      if (!existing || existing.userId !== account.userId) {
+        // Position known (stake already deducted) but OPEN history
+        // lost: restore history without touching the balance.
         historyById.set(record.id, record)
         changed = true
       }

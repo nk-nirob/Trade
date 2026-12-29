@@ -240,10 +240,15 @@ export async function publishOwnTrade(
   uid: string,
   record: TradeRecord,
   position?: Position,
+  options: { force?: boolean } = {},
 ): Promise<boolean> {
   // Global quota backoff: no publish attempt (and no failure spam)
   // until the pause ends; caller retries the OPEN/new settlement.
-  if (syncQuotaBackoffRemainingMs() > 0) return false
+  // `force` is the single-session kick: this place is about to sign
+  // out, so one last attempt must happen even if a stale local
+  // backoff is recorded — otherwise the running trade never reaches
+  // the new login place and its balance differs (2026-12-29).
+  if (!options.force && syncQuotaBackoffRemainingMs() > 0) return false
   if (!authMatches(uid, 'trade-publish')) return false
   const key = `${uid}:${record.id}:${record.status}:${record.pnlUsd ?? ''}:${position?.entryPriceUsd ?? ''}`
   if (landedPublishKeys.has(key)) return true
@@ -275,6 +280,68 @@ export async function publishOwnTrade(
   } finally {
     inFlightPublishKeys.delete(key)
   }
+}
+
+/** Wait for in-flight per-trade publishes of this uid to land. */
+export async function flushOwnTradePublishes(
+  uid: string,
+  boundMs = 10_000,
+): Promise<boolean> {
+  const waits = [...inFlightPublishKeys.entries()]
+    .filter(([key]) => key.startsWith(`${uid}:`))
+    .map(([, run]) => run)
+  if (waits.length === 0) return true
+  const results = await Promise.race([
+    Promise.allSettled(waits),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), boundMs)),
+  ])
+  return results !== null && results.every(
+    (r) => r.status === 'fulfilled' && r.value,
+  )
+}
+
+/**
+ * Single-session kick flush: force-publish every OPEN trade from
+ * the local account mirror and wait for the writes to land BEFORE
+ * sign-out. The account-state save alone can queue behind a
+ * transaction; the per-trade doc is what makes the running trade
+ * (pill + OPEN history, stake deducted once) show at the new
+ * login place with the exact balance.
+ */
+export async function publishOpenOwnTrades(
+  uid: string,
+  positions: readonly Position[],
+  history: readonly TradeRecord[],
+): Promise<boolean> {
+  const openPositions = positions.filter((p) => p.status === 'OPEN')
+  if (openPositions.length === 0) return flushOwnTradePublishes(uid)
+  const historyById = new Map(history.map((h) => [h.id, h]))
+  const results = await Promise.allSettled(
+    openPositions.map((position) => {
+      const record: TradeRecord = historyById.get(position.id) ?? {
+        id: position.id,
+        userId: uid,
+        symbol: position.symbol,
+        side: position.direction === 'UP' ? 'BUY' : 'SELL',
+        direction: position.direction,
+        amountUsd: position.amountUsd,
+        priceUsd: position.entryPriceUsd,
+        status: 'OPEN',
+        createdAt: position.createdAt,
+        payoutPercent: position.payoutPercent,
+        durationSeconds: position.durationSeconds,
+        expiresAt: position.expiresAt,
+        entryAt: position.entryAt,
+        pendingEntry: position.pendingEntry,
+        accountMode: position.accountMode,
+        localTimeTrade: position.localTimeTrade,
+      }
+      return publishOwnTrade(uid, { ...record, status: 'OPEN' }, position, {
+        force: true,
+      })
+    }),
+  )
+  return results.every((r) => r.status === 'fulfilled' && r.value)
 }
 
 /**
@@ -531,6 +598,7 @@ export async function fetchOwnTrades(uid: string): Promise<RemoteTradeEntry[]> {
     }
   }
   const entries = [...byId.values()].sort((a, b) => b.record.createdAt - a.record.createdAt)
+  clearSyncQuotaBackoff()
   recordSyncDiagnostic('trade-fetch-landed', {
     uidTail: uidTail(uid),
     detail: `entries=${entries.length} open=${entries.filter((e) => e.record.status === 'OPEN').length}`,
@@ -570,6 +638,7 @@ export function subscribeOwnTrades(
             q,
             (snapshot) => {
               const entries = entriesFromDocs(uid, snapshot.docs)
+              if (!snapshot.metadata.fromCache) clearSyncQuotaBackoff()
               recordSyncDiagnostic('trade-subscribe-landed', {
                 uidTail: uidTail(uid),
                 detail: `${channel} entries=${entries.length} open=${entries.filter((e) => e.record.status === 'OPEN').length} cache=${snapshot.metadata.fromCache}`,

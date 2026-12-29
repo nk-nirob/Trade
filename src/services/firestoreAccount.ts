@@ -143,6 +143,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
   private pendingSince = new Map<string, number>()
   private saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private drainingSaves = new Set<string>()
+  private drainPromises = new Map<string, Promise<void>>()
   private lastLandedFingerprint = new Map<string, string>()
   private saveBackoffMs = new Map<string, number>()
   private savedListeners = new Map<string, Set<(account: PersistedAccount) => void>>()
@@ -162,23 +163,68 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     })
   }
 
-  /** Flush every pending debounced save now (single-session kick:
-   * the old place pushes its last balance/trades before sign-out). */
-  static async flushAllPendingSaves(boundMs = 2500): Promise<void> {
-    for (const instance of this.flushInstances) instance.flushPendingSaves()
-    await new Promise((resolve) => setTimeout(resolve, boundMs))
+  /**
+   * Flush every pending debounced save now and WAIT until it has
+   * actually landed (single-session kick: the old place must push
+   * its last balance/running trade BEFORE sign-out, or auth is gone
+   * and the write is denied — the new place then shows no running
+   * trade and a different balance, 2026-12-29). The old version
+   * only slept a fixed 2.5s while the transaction could still be
+   * in flight. Bounded so a dead network cannot hang sign-out;
+   * one forced retry round covers a transient first failure.
+   */
+  static async flushAllPendingSaves(boundMs = 10_000): Promise<boolean> {
+    const deadline = Date.now() + boundMs
+    for (let round = 0; round < 3; round += 1) {
+      const waits: Array<Promise<void>> = []
+      for (const instance of this.flushInstances) {
+        waits.push(...instance.flushPendingSaves(round > 0))
+      }
+      if (waits.length === 0) return true
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      await Promise.race([
+        Promise.allSettled(waits),
+        new Promise((resolve) => setTimeout(resolve, remaining)),
+      ])
+      const stillPending = [...this.flushInstances].some(
+        (instance) => instance.pendingSaves.size > 0 || instance.drainingSaves.size > 0,
+      )
+      if (!stillPending) return true
+      if (Date.now() >= deadline) break
+    }
+    return [...this.flushInstances].every(
+      (instance) => instance.pendingSaves.size === 0 && instance.drainingSaves.size === 0,
+    )
   }
 
-  private flushPendingSaves(): void {
-    for (const userId of [...this.pendingSaves.keys()]) {
+  private startDrain(userId: string): Promise<void> {
+    const existing = this.drainPromises.get(userId)
+    if (existing) return existing
+    this.drainingSaves.add(userId)
+    const run = this.drainSaves(userId).finally(() => {
+      this.drainPromises.delete(userId)
+    })
+    this.drainPromises.set(userId, run)
+    return run
+  }
+
+  private flushPendingSaves(forceRetry = false): Array<Promise<void>> {
+    const waits: Array<Promise<void>> = []
+    const userIds = new Set([
+      ...this.pendingSaves.keys(),
+      ...this.drainingSaves,
+    ])
+    for (const userId of userIds) {
       const timer = this.saveTimers.get(userId)
       if (timer) clearTimeout(timer)
       this.saveTimers.delete(userId)
-      if (!this.drainingSaves.has(userId)) {
-        this.drainingSaves.add(userId)
-        void this.drainSaves(userId)
-      }
+      // Kick retry: a stale local backoff must not keep the last
+      // balance/trade from landing before sign-out.
+      if (forceRetry) this.saveBackoffMs.delete(userId)
+      waits.push(this.startDrain(userId))
     }
+    return waits
   }
 
   /** Notify when a save/merge has actually landed on the server. */
@@ -243,8 +289,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     const timer = setTimeout(() => {
       this.saveTimers.delete(userId)
       if (!this.pendingSaves.has(userId) || this.drainingSaves.has(userId)) return
-      this.drainingSaves.add(userId)
-      void this.drainSaves(userId)
+      void this.startDrain(userId)
     }, delay)
     this.saveTimers.set(userId, timer)
   }
@@ -458,7 +503,12 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           // force-adopt over the account (2026-12-28 balance
           // mismatch — a stale cached version blocked the real
           // server balance from ever adopting).
-          if (!snap.metadata.fromCache) writeMirror(account, true)
+          if (!snap.metadata.fromCache) {
+            writeMirror(account, true)
+            // A landed server read proves quota is back: a stale
+            // persisted backoff must not keep blocking trade fetch.
+            clearSyncQuotaBackoff()
+          }
           onRemote(account, snap.metadata.fromCache)
         },
         (err) => {
@@ -495,6 +545,7 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       // Server first: a cached copy must never pose as the account
       // balance on login. Offline falls back to cache/mirror.
       const snap = await getDocFromServer(ref).catch(() => getDoc(ref))
+      if (!snap.metadata.fromCache) clearSyncQuotaBackoff()
       if (!snap.exists()) return 'missing'
       const data = validPersistedAccount(snap.data(), userId)
       if (!data) return 'failed'
