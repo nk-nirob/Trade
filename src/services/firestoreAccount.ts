@@ -481,16 +481,23 @@ export class FirestoreAccountPersistence implements AccountPersistence {
    * (re)loading the engine.
    */
   async hydrate(userId: string): Promise<boolean> {
-    if (isLocalGuestId(userId)) return false
+    return (await this.hydrateStatus(userId)) === 'changed'
+  }
+
+  /** 'changed' | 'exact' (server read landed, already same) | 'failed'. */
+  async hydrateStatus(
+    userId: string,
+  ): Promise<'changed' | 'exact' | 'missing' | 'failed'> {
+    if (isLocalGuestId(userId)) return 'missing'
     try {
       const { db } = getFirebase()
       const ref = doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID)
       // Server first: a cached copy must never pose as the account
       // balance on login. Offline falls back to cache/mirror.
       const snap = await getDocFromServer(ref).catch(() => getDoc(ref))
-      if (!snap.exists()) return false
+      if (!snap.exists()) return 'missing'
       const data = validPersistedAccount(snap.data(), userId)
-      if (!data) return false
+      if (!data) return 'failed'
       const local = readMirror(userId)
       // Server-authoritative login (2026-12-28): the exact server
       // balance/positions/history is adopted on EVERY device, even
@@ -514,10 +521,10 @@ export class FirestoreAccountPersistence implements AccountPersistence {
         local.positions.length !== data.positions.length ||
         local.history.length !== data.history.length
       writeMirror(data, true)
-      return changed
+      return changed ? 'changed' : 'exact'
     } catch (err) {
       recordSyncDiagnostic('account-hydrate-failed', { uidTail: uidTail(userId), code: syncErrorCode(err) })
-      return false
+      return 'failed'
     }
   }
 }

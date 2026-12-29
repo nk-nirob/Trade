@@ -730,8 +730,8 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   // unrestricted but new fields stripped in legacy payload.
   const acct = account({ accountMode: 'real', demoBalanceAdjustmentId: 'x', demoBalanceAdjustmentUsd: 5, profileRealBalanceUsd: 100, seeded: true, syncVersion: 7, baseSyncVersion: 7 })
   const legacy = legacyAccountStatePayload(acct)
-  assert(!('accountMode' in legacy) && !('demoBalanceAdjustmentId' in legacy) && !('profileRealBalanceUsd' in legacy) && !('seeded' in legacy),
-    'legacy account payload strips post-publish fields')
+  assert(legacy.accountMode === 'real' && !('demoBalanceAdjustmentId' in legacy) && legacy.profileRealBalanceUsd === 100 && !('seeded' in legacy),
+    'legacy payload keeps baseline/mode, strips adjustment/seeded')
   assert(legacy.balanceUsd === acct.balanceUsd && legacy.realBalanceUsd === 100 && legacy.syncVersion === 7 && Array.isArray(legacy.positions) && Array.isArray(legacy.history),
     'legacy account payload keeps exact balance/positions/history/version')
   assert(isPermissionDenied({ code: 'permission-denied' }) && isPermissionDenied({ code: 'firestore/permission-denied' }) && !isPermissionDenied({ code: 'unavailable' }),
@@ -873,6 +873,55 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   function ownSrc2Quota(src: string): boolean {
     return src.includes("primary === 'denied'") && src.includes('landedPublishKeys')
   }
+}
+
+// ---------------- guest Live + exact balance + fast refresh (2026-12-29)
+{
+  // $1,024.24 exact transfer: local baseline already adopted the
+  // $1,049.24 profile ledger; a remote state with stale baseline
+  // $1,024.24 must not re-add the $25 delta on another login.
+  class ExactPersistence implements AccountPersistence {
+    saved: PersistedAccount | null = null
+    loadAccount(): PersistedAccount | null { return this.saved }
+    saveAccount(account: PersistedAccount): void { this.saved = account }
+    clearAccount(): void { this.saved = null }
+  }
+  const exactPersistence = new ExactPersistence()
+  exactPersistence.saved = account({
+    realBalanceUsd: 1024.24, profileRealBalanceUsd: 1049.24,
+    syncVersion: 20, baseSyncVersion: 20, syncWriterId: 'old-place',
+  })
+  const exactEngine = new TradeEngine('u1', exactPersistence)
+  exactEngine.applyRemoteAccount(account({
+    realBalanceUsd: 1024.24, profileRealBalanceUsd: 1024.24,
+    syncVersion: 21, baseSyncVersion: 21, syncWriterId: 'new-place',
+  }), true)
+  exactEngine.reconcileWithProfile(1049.24)
+  assert(approx(exactEngine.getRealBalance(), 1024.24),
+    `exact balance transfer, no +$25 delta reapply (${exactEngine.getRealBalance()})`)
+  // Missing server baseline never adds whole ledger in a merge.
+  const mergedNoBaseline = mergeConcurrentAccounts(
+    account({ realBalanceUsd: 1024.24, profileRealBalanceUsd: undefined, syncVersion: 30 }),
+    account({ realBalanceUsd: 1024.24, profileRealBalanceUsd: 1049.24, syncVersion: 29 }),
+    Date.now(),
+  )
+  assert(approx(mergedNoBaseline.realBalanceUsd ?? 0, 1024.24),
+    'missing baseline merge keeps exact server balance')
+  assert(mergedNoBaseline.profileRealBalanceUsd === 1049.24,
+    'missing baseline merge adopts baseline without money move')
+  const legacy = legacyAccountStatePayload(account({
+    realBalanceUsd: 1024.24, profileRealBalanceUsd: 1049.24, accountMode: 'real',
+  }))
+  assert(legacy.profileRealBalanceUsd === 1049.24 && legacy.accountMode === 'real',
+    'legacy payload keeps baseline + mode (no delta reapply)')
+  const tradeSrc4 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  assert(tradeSrc4.includes("const realBalance = isGuestAccount ? 0") &&
+    tradeSrc4.includes("accountMode: isGuestAccount ? 'demo' : accountMode"),
+    'guest Live balance $0 and guest trades Demo only')
+  assert(tradeSrc4.includes('persistence.hydrateStatus(user.uid)'),
+    'refresh ready as soon as server hydrate lands, no 3s wait')
+  const dropdownSrc = readFileSync('src/components/AccountDropdown.tsx', 'utf8')
+  assert(dropdownSrc.includes('{!isGuest && ('), 'guest dropdown hides Live row')
 }
 
 }

@@ -783,6 +783,7 @@ export function AccountModal({
   email,
   createdAt,
   onClose,
+  isGuest = false,
 }: {
   /** Live demo (practice) balance from the Trade snapshot — shown automatically, never typed in. */
   balanceUsd: number
@@ -812,6 +813,8 @@ export function AccountModal({
   email: string
   createdAt: number
   onClose: () => void
+  /** Guest: Demo only — Real row/balance hidden. */
+  isGuest?: boolean
 }) {
   /** Real-balance row is collapsed until the chevron beside Demo is tapped. */
   const [showReal, setShowReal] = useState(false)
@@ -837,7 +840,7 @@ export function AccountModal({
     ['UID', accountId],
     ['Email', email.trim() ? email : '—'],
     ['Account created', createdLabel],
-    ['Account type', accountMode === 'real' ? 'Live' : 'Demo'],
+    ['Account type', !isGuest && accountMode === 'real' ? 'Live' : 'Demo'],
   ]
   return (
     <Modal title="Account" onClose={onClose}>
@@ -907,6 +910,7 @@ export function AccountModal({
             >
               <Pencil className="h-3.5 w-3.5" />
             </button>
+            {!isGuest && (
             <button
               type="button"
               onClick={(e) => {
@@ -921,6 +925,7 @@ export function AccountModal({
                 className={`h-4 w-4 transition-transform ${showReal ? 'rotate-90' : ''}`}
               />
             </button>
+            )}
           </dd>
         </div>
         {showDemoEditor && (
@@ -930,7 +935,7 @@ export function AccountModal({
             onClose={() => setShowDemoEditor(false)}
           />
         )}
-        {showReal && (
+        {!isGuest && showReal && (
           <div
             role="button"
             tabIndex={0}

@@ -42,6 +42,7 @@ export default function AccountDropdown({
   onDeposit,
   onOpenPanel,
   onSignOut,
+  isGuest = false,
 }: {
   accountMode: AccountMode
   demoBalanceUsd: number
@@ -57,6 +58,8 @@ export default function AccountDropdown({
   /** Opens an existing modal ('history' = Trades, 'account' = My account / demo-balance editor). */
   onOpenPanel: (panel: AccountDropdownPanel) => void
   onSignOut: () => void
+  /** Guest: Demo only — Live row hidden, balance never shown. */
+  isGuest?: boolean
 }) {
   const [open, setOpen] = useState(false)
   /** Inline demo-balance editor under the Demo row (pencil toggle). */
@@ -86,7 +89,7 @@ export default function AccountDropdown({
     }
   }, [open ])
 
-  const isReal = accountMode === 'real'
+  const isReal = !isGuest && accountMode === 'real'
   const activeBalance = isReal ? realBalanceUsd : demoBalanceUsd
 
   const selectMode = (mode: AccountMode) => {
@@ -163,7 +166,8 @@ export default function AccountDropdown({
             <p className="mt-0.5 text-xs text-slate-400">Currency: USD</p>
           </div>
 
-          {/* Live Account (Real) — Deposit Now is the ONLY line under it. */}
+          {/* Live Account (Real) — registered only; guests are Demo. */}
+          {!isGuest && (
           <div className="border-b border-white/10 px-2 py-1">
             <button
               type="button"
@@ -188,6 +192,7 @@ export default function AccountDropdown({
               Deposit Now
             </button>
           </div>
+          )}
 
           {/* Demo Account — pencil opens the inline editor directly
               below this row (New value + blue Confirm), inside this

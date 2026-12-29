@@ -160,9 +160,15 @@ export function mergeConcurrentAccounts(
   if (
     typeof incomingBaseline === 'number' &&
     Number.isFinite(incomingBaseline) &&
-    (typeof serverBaseline !== 'number' || incomingBaseline > serverBaseline)
+    typeof serverBaseline === 'number' &&
+    Number.isFinite(serverBaseline) &&
+    incomingBaseline > serverBaseline
   ) {
-    realBalanceUsd += incomingBaseline - (serverBaseline ?? 0)
+    // Only a known server baseline proves this delta is unadopted.
+    // A missing baseline (legacy payload stripped it) must never
+    // re-add the whole profile ledger to the exact server balance
+    // (2026-12-29: $1,024.24 became $1,049.24 on another login).
+    realBalanceUsd += incomingBaseline - serverBaseline
   }
 
   // Explicit demo-balance editor adjustment made concurrently on the
@@ -189,7 +195,10 @@ export function mergeConcurrentAccounts(
     realBalanceUsd,
     profileRealBalanceUsd:
       typeof incomingBaseline === 'number' &&
-      (typeof serverBaseline !== 'number' || incomingBaseline > serverBaseline)
+      Number.isFinite(incomingBaseline) &&
+      (typeof serverBaseline !== 'number' ||
+        !Number.isFinite(serverBaseline) ||
+        incomingBaseline > serverBaseline)
         ? incomingBaseline
         : serverBaseline,
     positions,
@@ -696,6 +705,12 @@ export function legacyAccountStatePayload(
   }
   if (account.demoBalanceUsd !== undefined) payload.demoBalanceUsd = account.demoBalanceUsd
   if (account.realBalanceUsd !== undefined) payload.realBalanceUsd = account.realBalanceUsd
+  // Baseline/mode must survive even the legacy write: stripping the
+  // baseline made the next login re-apply a profile delta (+$25).
+  if (account.profileRealBalanceUsd !== undefined) {
+    payload.profileRealBalanceUsd = account.profileRealBalanceUsd
+  }
+  if (account.accountMode !== undefined) payload.accountMode = account.accountMode
   if (account.activePairSymbols !== undefined) payload.activePairSymbols = account.activePairSymbols
   if (account.startingBalanceUsd !== undefined) payload.startingBalanceUsd = account.startingBalanceUsd
   if (account.syncWriterId !== undefined) payload.syncWriterId = account.syncWriterId

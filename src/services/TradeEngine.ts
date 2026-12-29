@@ -470,10 +470,14 @@ export class TradeEngine {
     // state with an older baseline would make the next profile
     // snapshot re-add an already-credited deposit delta, changing
     // the user-panel Real balance wrongly (2026-12-27).
+    // Always monotonic, synced or not: adopting a stale lower
+    // baseline re-added an already-credited $25 profile delta on
+    // the next login (2026-12-29 exact-balance report).
     this.lastAdoptedProfileRealBalanceUsd =
-      hasUnsyncedEdits &&
       typeof this.lastAdoptedProfileRealBalanceUsd === 'number' &&
+      Number.isFinite(this.lastAdoptedProfileRealBalanceUsd) &&
       (typeof next.profileRealBalanceUsd !== 'number' ||
+        !Number.isFinite(next.profileRealBalanceUsd) ||
         next.profileRealBalanceUsd < this.lastAdoptedProfileRealBalanceUsd)
         ? this.lastAdoptedProfileRealBalanceUsd
         : next.profileRealBalanceUsd

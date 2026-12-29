@@ -808,13 +808,16 @@ export default function Trade({
     readAccountMode(user?.uid ?? ''),
   )
   /** Switch the active account and remember it for this user. */
+  const isGuestAccount = isLocalGuest || isAnonymous
   const applyAccountMode = (mode: AccountMode) => {
-    setAccountMode(mode)
+    // Guests are Demo-only: never switch to / trade Live.
+    const nextMode = isGuestAccount ? 'demo' : mode
+    setAccountMode(nextMode)
     // Sync the mode itself: every device must show the same
     // account + balance, not desktop Demo vs phone Live.
-    if (accountSyncReady) engine.setAccountMode(mode)
+    if (accountSyncReady) engine.setAccountMode(nextMode)
     try {
-      localStorage.setItem(accountModeKey(user?.uid ?? ''), mode)
+      localStorage.setItem(accountModeKey(user?.uid ?? ''), nextMode)
     } catch {
       // Storage unavailable — the mode still applies for this session.
     }
@@ -1714,15 +1717,15 @@ export default function Trade({
         retrySync()
       }, 30000)
     }
-    void persistence.hydrate(user.uid).then((replaced) => {
-      if (cancelled) return
-      if (replaced) {
-        syncLanded = true
-        engine.load()
-        void refresh()
-        window.clearTimeout(readyTimer)
-        setAccountSyncReadyUid(user.uid)
-      }
+    void persistence.hydrateStatus(user.uid).then((status) => {
+      if (cancelled || status === 'failed') return
+      // Server read landed (changed or already exact): ready now,
+      // never wait out the 3s fallback timer on refresh.
+      syncLanded = true
+      engine.load()
+      void refresh()
+      window.clearTimeout(readyTimer)
+      setAccountSyncReadyUid(user.uid)
     })
     const unsubscribe = persistence.subscribeAccount(user.uid, (remote, fromCache) => {
         if (cancelled || fromCache) return
@@ -2182,6 +2185,7 @@ export default function Trade({
   useEffect(() => {
     const mode = snapshot?.accountMode
     if (!mode || mode === accountMode) return
+    if ((isLocalGuest || isAnonymous) && mode === 'real') return
     setAccountMode(mode)
     try {
       localStorage.setItem(accountModeKey(user?.uid ?? ''), mode)
@@ -4198,8 +4202,11 @@ export default function Trade({
   // Single source of truth: the engine balance (server state),
   // identical in header, account modal and dropdown on every device.
   const demoBalance = engine.getDemoBalance()
-  const realBalance = engine.getRealBalance()
-  const balance = accountMode === 'real' ? realBalance : demoBalance
+  // Guest Live balance is always $0/hidden, whatever a stale local
+  // guest mirror contains; guests trade Demo only.
+  const realBalance = isGuestAccount ? 0 : engine.getRealBalance()
+  const balance =
+    !isGuestAccount && accountMode === 'real' ? realBalance : demoBalance
   /**
    * Effective Investment amount in dollars: the typed dollar amount in
    * $ mode, or the user-set percent of the available balance in %
@@ -4317,7 +4324,7 @@ export default function Trade({
         payoutPercent: effectivePayoutPercent(livePair, nowMs),
         entryAtMs,
         expiresAtMs,
-        accountMode,
+        accountMode: isGuestAccount ? 'demo' : accountMode,
         localTimeTrade: true,
       })
       // Publish the running trade to every device IMMEDIATELY on
@@ -4383,7 +4390,7 @@ export default function Trade({
       setError('Syncing your account — try again in a second.')
       return
     }
-    if (accountMode === 'real' && realBalance < minTradeUsd) {
+    if (!isGuestAccount && accountMode === 'real' && realBalance < minTradeUsd) {
       setError(realBlockedMessage(realBalance))
       return
     }
@@ -4436,7 +4443,8 @@ export default function Trade({
    * blocked message shows in the trade panel (desktop + phone) and
    * Buy/Sell stay disabled until an admin grants real dollars.
    */
-  const realBlocked = accountMode === 'real' && pair !== null && realBalance < minTradeUsd
+  const realBlocked =
+    !isGuestAccount && accountMode === 'real' && pair !== null && realBalance < minTradeUsd
   const accountBanned = profile?.banned === true
   const multipleLogin = isMultipleLogin(activeDeviceCount)
   const realBlockedMessageText = accountBanned
@@ -5332,7 +5340,8 @@ export default function Trade({
               green paper plane, "LIVE/DEMO ACCOUNT" over the balance,
               chevron toggles the dropdown. */}
           <AccountDropdown
-            accountMode={accountMode}
+            accountMode={isGuestAccount ? 'demo' : accountMode}
+            isGuest={isGuestAccount}
             demoBalanceUsd={demoBalance}
             realBalanceUsd={realBalance}
             email={profile?.email || user?.email || ''}
@@ -5367,7 +5376,8 @@ export default function Trade({
           {/* Quotex-style account pill + dropdown (2026-12-13) — same as
               desktop, left-aligned so the panel fits a phone screen. */}
           <AccountDropdown
-            accountMode={accountMode}
+            accountMode={isGuestAccount ? 'demo' : accountMode}
+            isGuest={isGuestAccount}
             demoBalanceUsd={demoBalance}
             realBalanceUsd={realBalance}
             email={profile?.email || user?.email || ''}
@@ -6497,7 +6507,8 @@ export default function Trade({
         <AccountModal
           balanceUsd={demoBalance}
           realBalanceUsd={realBalance}
-          accountMode={accountMode}
+          accountMode={isGuestAccount ? 'demo' : accountMode}
+          isGuest={isGuestAccount}
           onSelectMode={applyAccountMode}
           onDeposit={() => {
             setPanel(null)
