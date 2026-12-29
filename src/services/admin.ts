@@ -748,7 +748,7 @@ export async function setAccountBanned(
   const friendlyFailure = () =>
     new Error(
       'Ban could not be saved. Publish the latest Firestore rules ' +
-        '(FINAL-ban-fix), hard-refresh the Admin Panel, sign in again, then retry.',
+        '(FINAL-ban-fix-2), hard-refresh the Admin Panel, sign in again, then retry.',
     )
 
   // Minimal single-document ban first. A batch hides whether the
@@ -756,8 +756,10 @@ export async function setAccountBanned(
   // reject the audit type while accepting the ban fields. Audit is
   // best-effort after the ban state lands.
   const profilePayloads: Array<Record<string, unknown>> = [
-    profilePayload,
+    // Simplest valid shape first: banned + reason only. bannedAtMs is
+    // optional metadata and must never block the ban itself.
     { banned, banReason: profilePayload.banReason },
+    profilePayload,
     { banned },
   ]
   let profileSaved = false

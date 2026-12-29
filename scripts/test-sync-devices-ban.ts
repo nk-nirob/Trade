@@ -755,7 +755,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   const rules = readFileSync('firestore.rules', 'utf8')
   assert(rules.includes('match /devices/{deviceId}'), 'rules: device registry match exists')
   assert(rules.includes('validDeviceSession(uid, deviceId)'), 'rules: device session shape validated')
-  assert(rules.includes('validAdminBanUpdate()'), 'rules: admin ban update allowed, owner excluded')
+  assert(rules.includes('allow update: if isAdmin() && validAdminBanUpdate();'), 'rules: dedicated admin ban allow, owner excluded')
   assert(rules.includes('function isNotBanned()'), 'rules: banned check helper exists')
   assert((rules.match(/isNotBanned\(\)/g) ?? []).length >= 3, 'rules: banned blocked from deposit + live trades')
   assert(rules.includes("profile.get('banned', false) != true"), 'rules: banned blocked from withdraw')
@@ -788,7 +788,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'ban service rejects admin target and empty reason')
   assert(adminSvc.includes('auth.currentUser?.uid') && adminSvc.includes('getDocFromServer(targetRef)'),
     'ban uses signed-in Auth uid and server target profile')
-  assert(adminSvc.includes('profilePayloads') && adminSvc.includes('Account banned') && adminSvc.includes('FINAL-ban-fix'),
+  assert(adminSvc.includes('profilePayloads') && adminSvc.includes('Account banned') && adminSvc.includes('FINAL-ban-fix-2'),
     'ban retries legacy profile/audit shapes with friendly rules error')
   assert(detail.includes('friendlyAdminError') && !detail.includes("err.message : 'Ban update failed'"),
     'ban UI never shows raw permission error')

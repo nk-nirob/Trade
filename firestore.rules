@@ -114,7 +114,9 @@ service cloud.firestore {
     // never an admin.
     function isAdmin() {
       return isSignedIn()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+            .get('role', 'user') == 'admin';
     }
 
     // True when the caller's account is not banned (admin ban,
@@ -1036,12 +1038,17 @@ service cloud.firestore {
       // guard sits over every update path — owner, guest upgrade,
       // affiliate claim and admin alike. It may only be ADDED by
       // the one-time backfill when absent (validAffiliateBackfill).
+      // Dedicated ban allow: separate from the compound update below so
+      // an error while evaluating owner/real-balance validators (for
+      // example a legacy profile missing optional balance fields) can
+      // never poison an otherwise-valid admin ban/unban.
+      allow update: if isAdmin() && validAdminBanUpdate();
       allow update: if (!resource.data.keys().hasAny(['publicUid'])
             || request.resource.data.get('publicUid', null)
                 == resource.data.publicUid)
         && ((isOwner(uid) && (validOwnerProfileUpdate(uid)
           || validGuestUpgradeUpdate(uid) || validAffiliateClaimCredit(uid)))
-        || (isAdmin() && (validAdminRealBalanceUpdate() || validAdminBanUpdate())));
+        || (isAdmin() && validAdminRealBalanceUpdate()));
       allow delete: if isAnonymousOwner(uid)
         && resource.data.get('isAnonymous', false) == true;
 
