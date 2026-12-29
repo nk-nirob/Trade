@@ -51,7 +51,6 @@ import {
   startAfter,
   serverTimestamp,
   updateDoc,
-  writeBatch,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import { isOnlineFromLastSeen, ONLINE_WINDOW_MS, timestampToMs } from './presence'
@@ -749,32 +748,21 @@ export async function setAccountBanned(
   const friendlyFailure = () =>
     new Error(
       'Ban could not be saved. Publish the latest Firestore rules ' +
-        '(FINAL-account-sync), hard-refresh the Admin Panel, sign in again, then retry.',
+        '(FINAL-ban-fix), hard-refresh the Admin Panel, sign in again, then retry.',
     )
 
-  try {
-    const batch = writeBatch(db)
-    batch.update(targetRef, profilePayload)
-    batch.set(doc(collection(db, 'adminAudit')), auditPayload)
-    await batch.commit()
-    return
-  } catch (err) {
-    if (!isPermissionDenied(err)) throw err
-  }
-
-  // Legacy fallback: older published rules may accept the profile ban
-  // fields but reject the newer audit type (or vice versa), and a batch
-  // denial hides which half failed. Save the ban first with progressively
-  // smaller legacy shapes, then write the audit record. The reason stays
-  // required and is preserved in the profile and/or audit record.
-  const legacyProfilePayloads: Array<Record<string, unknown>> = [
+  // Minimal single-document ban first. A batch hides whether the
+  // profile or audit half was denied, and older published rules may
+  // reject the audit type while accepting the ban fields. Audit is
+  // best-effort after the ban state lands.
+  const profilePayloads: Array<Record<string, unknown>> = [
     profilePayload,
     { banned, banReason: profilePayload.banReason },
     { banned },
   ]
   let profileSaved = false
   let lastError: unknown = null
-  for (const payload of legacyProfilePayloads) {
+  for (const payload of profilePayloads) {
     try {
       await updateDoc(targetRef, payload)
       profileSaved = true
@@ -792,10 +780,7 @@ export async function setAccountBanned(
   try {
     await addDoc(collection(db, 'adminAudit'), auditPayload)
   } catch (err) {
-    if (!isPermissionDenied(err)) throw err
-    // Oldest audit rules do not know account_ban/account_unban. Keep an
-    // audit trail with a legacy type and an explicit reason prefix; the
-    // profile itself still carries the exact ban state/reason.
+    console.warn('[cryptonixx:admin] ban audit write denied; ban state saved', err)
     try {
       await addDoc(collection(db, 'adminAudit'), {
         type: 'balance_adjust' as const,
@@ -805,13 +790,7 @@ export async function setAccountBanned(
         createdAt: serverTimestamp(),
       })
     } catch (legacyErr) {
-      // Do not undo a successful ban just because an old rules version
-      // rejects every audit shape; surface the rules instruction instead.
-      console.warn('[cryptonixx:admin] ban audit write denied', legacyErr)
-      throw new Error(
-        'The account ban state was saved, but the audit record could not be written. ' +
-          'Publish the latest Firestore rules (FINAL-account-sync), then refresh the Admin Panel.',
-      )
+      console.warn('[cryptonixx:admin] legacy ban audit write denied; ban state saved', legacyErr)
     }
   }
 }

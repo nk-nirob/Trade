@@ -788,11 +788,11 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'ban service rejects admin target and empty reason')
   assert(adminSvc.includes('auth.currentUser?.uid') && adminSvc.includes('getDocFromServer(targetRef)'),
     'ban uses signed-in Auth uid and server target profile')
-  assert(adminSvc.includes('legacyProfilePayloads') && adminSvc.includes('Account banned') && adminSvc.includes('FINAL-account-sync'),
+  assert(adminSvc.includes('profilePayloads') && adminSvc.includes('Account banned') && adminSvc.includes('FINAL-ban-fix'),
     'ban retries legacy profile/audit shapes with friendly rules error')
   assert(detail.includes('friendlyAdminError') && !detail.includes("err.message : 'Ban update failed'"),
     'ban UI never shows raw permission error')
-  assert(rules.includes("resource.data.get('role', 'user') != 'admin'") && rules.includes('d.banReason.size() >= 1'),
+  assert(rules.includes("resource.data.get('role', 'user') != 'admin'") && rules.includes("d.get('banReason', '').size() >= 1"),
     'rules reject banning an admin and require ban reason')
   assert(trade.includes('Multiple login detected') && trade.includes('Your account is banned'),
     'user panel warns on multiple login and banned account')

@@ -251,17 +251,18 @@ service cloud.firestore {
       let changed = d.diff(resource.data).changedKeys();
       return changed.hasOnly(['banned', 'bannedAtMs', 'banReason'])
         && changed.size() > 0
-        && d.banned is bool
-        && (d.banned == false
+        && d.get('banned', false) is bool
+        && (d.get('banned', false) == false
           || (resource.data.get('role', 'user') != 'admin'
-            && d.banReason is string
-            && d.banReason.size() >= 1
-            && d.banReason.size() <= 200))
+            && d.get('banReason', '') is string
+            && d.get('banReason', '').size() >= 1
+            && d.get('banReason', '').size() <= 200))
         && (!changed.hasAny(['bannedAtMs'])
-          || d.bannedAtMs == null
-          || d.bannedAtMs is number)
+          || d.get('bannedAtMs', null) == null
+          || d.get('bannedAtMs', null) is number)
         && (!changed.hasAny(['banReason'])
-          || (d.banReason is string && d.banReason.size() <= 200));
+          || (d.get('banReason', '') is string
+            && d.get('banReason', '').size() <= 200));
     }
 
     // ---- Public UID + affiliate (2026-12-26) ----------------------
