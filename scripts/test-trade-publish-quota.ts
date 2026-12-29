@@ -99,8 +99,8 @@ const start = 1_800_000_000_000
   const quota = read('src/services/syncQuota.ts')
   assert(quota.includes('cryptonixx:sync-quota-backoff'), 'backoff persists across tabs/reload')
   assert(
-    read('src/services/syncDiagnostics.ts').includes('sync-v6-2026-12-29'),
-    'bundle version bumped to sync-v6',
+    read('src/services/syncDiagnostics.ts').includes('sync-v7-2026-12-29'),
+    'bundle version bumped to sync-v7',
   )
 }
 

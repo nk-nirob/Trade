@@ -75,7 +75,7 @@ assert(TRADE_HISTORY_DISPLAY_LIMIT === 20, 'display limit is 20')
     'history modal (phone briefcase + desktop) shows last 20',
   )
   assert(
-    trade.includes('visibleTradeHistory(history)'),
+    trade.includes('visibleTradeHistory(displayHistory)'),
     'desktop Trades list shows last 20',
   )
 }

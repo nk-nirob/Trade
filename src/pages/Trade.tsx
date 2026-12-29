@@ -232,6 +232,13 @@ import type {
 } from '../types'
 import { formatClock, formatCountdown, formatUsd } from '../lib/format'
 import { visibleTradeHistory } from '../lib/tradeHistoryView'
+import {
+  isOriginTrade,
+  markOriginTrade,
+  readOriginTradeIds,
+  visibleHistoryForOrigin,
+  visibleOpenPositions,
+} from '../lib/tradeOriginVisibility'
 import { TradePublishTracker } from '../lib/tradePublish'
 import { syncQuotaBackoffRemainingMs } from '../services/syncQuota'
 import {
@@ -1637,6 +1644,13 @@ export default function Trade({
   const recordSettled = (settled: SettledTrade[]) => {
     if (settled.length === 0) return
     const s = settled[settled.length - 1]
+    // Origin-only visibility (2026-12-29): a trade taken elsewhere
+    // settles silently here (balance/history update); its WIN/LOSS
+    // pill shows only at the place it was taken.
+    if (
+      user && !isLocalGuest && !isAnonymous &&
+      !isOriginTrade(s.position.id, readOriginTradeIds(user.uid))
+    ) return
     setLastSettled({
       id: s.position.id,
       symbol: s.position.symbol,
@@ -1820,10 +1834,10 @@ export default function Trade({
 
   // Per-trade cross-device sync (2026-12-28): every trade also
   // travels as its own owner-only doc, independent of the
-  // whole-account save — a desktop running trade shows on the
-  // phone (pill + OPEN history, stake deducted once) even when the
-  // account save queued/retried, and settlement credits once on
-  // every device. All accounts, Demo and Live.
+  // whole-account save — stake deducted once and settlement
+  // credits once on every device. Running-trade DISPLAY is
+  // origin-only (2026-12-29): elsewhere it stays hidden in
+  // internal state until settled. All accounts, Demo and Live.
   const publishedOwnTradeKeysRef = useRef(new Set<string>())
   const ownTradeRetryAtRef = useRef(new Map<string, number>())
   const ownTradeTrackerRef = useRef<{ uid: string; tracker: TradePublishTracker } | null>(null)
@@ -4165,15 +4179,20 @@ export default function Trade({
         accountMode: isGuestAccount ? 'demo' : accountMode,
         localTimeTrade: true,
       })
-      // Publish the running trade to every device IMMEDIATELY on
-      // placement (not only via the snapshot effect): desktop trade
-      // must show on the phone at once, and vice versa.
+      // This place is the trade's origin: running pill + OPEN row
+      // show here (and again on return here), never elsewhere.
+      if (user && !isLocalGuest && !isAnonymous) {
+        markOriginTrade(user.uid, placed.id)
+      }
+      // Publish the running trade IMMEDIATELY on placement (not
+      // only via the snapshot effect) so the exact deducted
+      // balance + silent settlement travel to the next login.
       if (user && !isLocalGuest && !isAnonymous) {
         // Durable before the pill settles: queue persisted first
         // (inside publishOwnTrade), then await the per-trade doc +
         // account save landing (bounded). Login elsewhere right
-        // after placement must see the running trade + exact
-        // balance; a failed write stays queued and retries.
+        // after placement must see the exact deducted balance
+        // (running trade hidden there); a failed write retries.
         await Promise.race([
           Promise.allSettled([
             publishOwnTrade(
@@ -4300,11 +4319,24 @@ export default function Trade({
     : realBlocked
       ? realBlockedMessage(realBalance)
       : null
-  const openPositions = snapshot?.openPositions ?? []
+  // Origin-only running-trade display (2026-12-29): internal
+  // snapshot keeps every OPEN trade for settlement/balance; the
+  // pill, entry lines, badge and OPEN rows show only trades taken
+  // at this place. Guests (null) see all of theirs. Settled rows
+  // always show. Balance is never filtered.
+  const originTradeIds =
+    user && !isLocalGuest && !isAnonymous
+      ? readOriginTradeIds(user.uid)
+      : null
+  const openPositions = visibleOpenPositions(
+    snapshot?.openPositions ?? [],
+    originTradeIds,
+  )
   const history = snapshot?.history ?? []
-  // Last 20 trades only in history lists (open trades always show);
-  // full history stays in state for balance/leaderboard/sync.
-  const visibleHistory = visibleTradeHistory(history)
+  const displayHistory = visibleHistoryForOrigin(history, originTradeIds)
+  // Last 20 trades only in history lists; full history stays in
+  // state for balance/leaderboard/sync.
+  const visibleHistory = visibleTradeHistory(displayHistory)
   /**
    * The Local time grid close that is highlighted right now — the
    * exact expiry a trade placed right now would get, recomputed from
@@ -5699,9 +5731,9 @@ export default function Trade({
             >
               <Ellipsis className="h-4 w-4" />
               More
-              {history.length > 0 && (
+              {displayHistory.length > 0 && (
                 <span className="absolute top-0 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-down px-1 text-[10px] font-bold text-white">
-                  {history.length}
+                  {displayHistory.length}
                 </span>
               )}
             </button>
@@ -6330,7 +6362,7 @@ export default function Trade({
       )}
       {panel === 'history' && (
         <HistoryModal
-          history={history}
+          history={displayHistory}
           balanceUsd={balance}
           totalPnlUsd={snapshot?.totalPnlUsd ?? 0}
           nowMs={now}

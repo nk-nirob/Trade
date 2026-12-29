@@ -41,6 +41,6 @@ assert(candle.includes('Live totals paused'), 'candle panel shows totals paused'
 assert(!candle.includes('subscribeAutoContributions'), 'auto contributions listener off')
 assert(read('src/services/marketEvents.ts').includes('limit(100)'), 'market events newest 100 only')
 assert(read('src/services/sharedDocSubscription.ts').includes('ONE listener per'), 'shared cached doc listener')
-assert(read('src/services/syncDiagnostics.ts').includes('sync-v6-2026-12-29'), 'bundle sync-v6')
+assert(read('src/services/syncDiagnostics.ts').includes('sync-v7-2026-12-29'), 'bundle sync-v7')
 if (failures) { console.error(`${failures} failure(s)`); process.exit(1) }
 console.log('all quota-diet tests passed')
