@@ -242,7 +242,7 @@ function approx(a: number, b: number, eps = 1e-9): boolean {
     eventsSrc5.includes('onProgress') &&
     eventsSrc5.includes('lastErrorCode') &&
     eventsSrc5.includes('Authorization: `Bearer ${token}`') &&
-    eventsSrc5.includes('getIdToken(forceTokenRefresh)'))
+    eventsSrc5.includes('getPressToken(forceTokenRefresh)'))
   check('rest: token never logged or stored',
     !/console\.(log|warn|error)\([^)]*token/.test(eventsSrc5) &&
     !eventsSrc5.includes('localStorage.setItem') ||
@@ -253,13 +253,13 @@ function approx(a: number, b: number, eps = 1e-9): boolean {
     controlsSrc5.includes('attempt ${') &&
     controlsSrc5.includes('2_000'))
   const tradeSrc5 = readFileSync('src/pages/Trade.tsx', 'utf8')
-  check('wickless: HA display capped on press bucket too',
-    tradeSrc5.includes('Wickless press candle in HA') &&
+  check('permanent wick: HA display shaped on press bucket too',
+    tradeSrc5.includes('Permanent excursion wick in HA') &&
     tradeSrc5.includes('capPressCandleRange(nextHa'))
-  check('rest: first ack wins, definitive error surfaces after both-path grace',
-    eventsSrc5.includes("kind: 'acked'") &&
-    eventsSrc5.includes("kind: 'definitive'") &&
-    eventsSrc5.includes('throw outcome.error'))
+  check('rest: first ack wins, definitive error surfaces after grace',
+    eventsSrc5.includes('const onAck = () => finish()') &&
+    eventsSrc5.includes('const definitive =') &&
+    eventsSrc5.includes('setTimeout(() => finish(error), 900)'))
 }
 
 console.log('market identity + decimals')
@@ -3189,9 +3189,9 @@ console.log('final-15s press window')
   // excursion wick stays (permanent), total range bounded.
   const reversal = [mkPress(F + 45_000, 'UP', 900), mkPress(F + 52_000, 'DOWN', 901)]
   const rev = closedBody(reversal, F)
-  check('final-15s: opposite press inside window closes opposite height, wickless',
+  check('final-15s: opposite press inside window closes opposite height, excursion wick stays',
     rev.candle.close < rev.candle.open && rev.body >= 0.099 && rev.body <= 0.101 &&
-    rev.candle.high === rev.candle.open && rev.candle.low === rev.candle.close,
+    rev.candle.high > rev.candle.open && rev.candle.low <= rev.candle.close,
     `body=${rev.body} ${JSON.stringify(rev.candle)}`)
   // Same-direction second press never doubles height.
   const sameTwice = [mkPress(F + 45_000, 'UP', 910), mkPress(F + 50_000, 'UP', 911)]
@@ -3272,39 +3272,74 @@ console.log('final-15s press window')
         `body=${body} bigBlocks=${bigBlocks} maxStepShare=${totalMove ? maxStep / totalMove : 0}`)
     }
   }
-  // Wickless height candle (owner, 2026-12-30: "wick charai
-  // height candle hobe"): final-15s press candle is pure height
-  // body, high/low exactly at body ends, even pressed from the
-  // opposite excursion / after a reversal. Natural candles keep
-  // their wicks.
+  // Permanent excursion wick (owner, 2026-12-30 21:51, supersedes
+  // wickless): candle jei porjonto geche oi porjonto wick thakbe.
+  // A red-formed candle pressed UP keeps its lower wick at the
+  // furthest down point while the body closes exact height;
+  // mirrored for DOWN after a green excursion, and after reversal
+  // both excursion wicks stay. Live (mid-glide) and closed alike.
   for (const off of [45, 55]) {
     for (const dir of ['UP', 'DOWN'] as const) {
       const opp = dir === 'UP' ? 'DOWN' : 'UP'
-      // Candle pushed opposite first, then pressed back: the long
-      // opposite wick from the excursion must not remain.
+      // Candle pushed opposite first, then pressed back: the
+      // opposite excursion wick must remain, body exact height.
       const fromOpposite = [
         mkPress(F + 45_000, opp, 1000 + off),
         mkPress(F + off * 1000 + (off === 45 ? 10_000 : 0), dir, 1100 + off),
       ]
       const { candle, body } = closedBody(fromOpposite, F)
-      check(`final-15s wickless: press ${dir} from ${opp} position closes height body, wick 0`,
+      check(`final-15s permanent wick: press ${dir} from ${opp} position closes height body, excursion wick stays`,
         body >= 0.099 && body <= 0.101 &&
-        candle.high === Math.max(candle.open, candle.close) &&
-        candle.low === Math.min(candle.open, candle.close),
+        (dir === 'UP'
+          ? candle.low < candle.open && candle.high >= candle.close
+          : candle.high > candle.open && candle.low <= candle.close),
         `body=${body} ${JSON.stringify(candle)}`)
+      // Live mid-glide candle keeps the wick too (never shrinks).
+      const live = buildAdjustedChartCandles(
+        'USD/BDT (OTC)', 122.5, fromOpposite, 60, F / 1000, F + 58_000, 10,
+      ).at(-1)!
+      check(`final-15s permanent wick: press ${dir} live candle wick stays mid-glide`,
+        dir === 'UP' ? live.low < live.open : live.high > live.open,
+        JSON.stringify(live))
       const single = [mkPress(F + off * 1000, dir, 1200 + off)]
       const one = closedBody(single, F)
-      check(`final-15s wickless: single press ${dir} at :${off} wick 0`,
-        one.candle.high === Math.max(one.candle.open, one.candle.close) &&
-        one.candle.low === Math.min(one.candle.open, one.candle.close),
+      check(`final-15s permanent wick: single press ${dir} at :${off} range covers body, wick never trimmed`,
+        one.candle.high >= Math.max(one.candle.open, one.candle.close) &&
+        one.candle.low <= Math.min(one.candle.open, one.candle.close),
         JSON.stringify(one.candle))
     }
   }
   {
     const natural = closedBody([], F)
-    check('final-15s wickless: unpressed candle keeps natural wick behaviour',
+    check('final-15s permanent wick: unpressed candle keeps natural wick behaviour',
       natural.candle.high >= Math.max(natural.candle.open, natural.candle.close) &&
       natural.candle.low <= Math.min(natural.candle.open, natural.candle.close))
+  }
+  // Owner's exact case: candle already formed red naturally, then
+  // UP press in final 15s — the red excursion remains as lower
+  // wick at its furthest point; mirrored green -> DOWN press.
+  for (const dir of ['UP', 'DOWN'] as const) {
+    let proven = false
+    for (let k = 0; k < 240 && !proven; k++) {
+      const bucket = F + k * 60_000
+      const open = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, [], bucket)
+      let extreme = open
+      for (let t = 0; t <= 50_000; t += 250) {
+        const p = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, [], bucket + t)
+        extreme = dir === 'UP' ? Math.min(extreme, p) : Math.max(extreme, p)
+      }
+      const excursionPct = Math.abs(Math.log(extreme / open)) * 100
+      if (excursionPct < 0.02) continue
+      const press = [mkPress(bucket + 50_000, dir, 5000 + k)]
+      const { candle, body } = closedBody(press, bucket)
+      proven =
+        body >= 0.099 && body <= 0.101 &&
+        (dir === 'UP' ? candle.low <= extreme * 1.000001 : candle.high >= extreme * 0.999999)
+      check(`final-15s permanent wick: natural ${dir === 'UP' ? 'red' : 'green'} excursion stays as wick after ${dir} press`,
+        proven,
+        `excursion=${excursionPct.toFixed(4)}% body=${body} ${JSON.stringify(candle)}`)
+    }
+    check(`final-15s permanent wick: natural excursion case found for ${dir}`, proven)
   }
   // Clock skew + event delay (owner, 2026-12-30: body never
   // reached height, move a little then own way): Admin clock 3s
@@ -3382,7 +3417,7 @@ console.log('final-15s press window')
     mainSrcFinal.includes('cryptonixx:bundle-reload'))
   check('final-15s: press write carries candleCloseMs and retries long',
     eventsSrcFinal.includes('candleCloseMs,\n    }, input.action === \'start\',') &&
-    eventsSrcFinal.includes('30_000, 30_000'))
+    eventsSrcFinal.includes('35_000, 60_000'))
   check('final-15s phone: glide ref preserved across press landing',
     tradeSrcFinal.includes('Keep the glide alive across a press landing'))
   check('final-15s phone: clock render batched with price tick',
@@ -3744,7 +3779,16 @@ console.log('final-15s press window')
     controlsSrc4.includes('prewarmPressConnection(activeMarketId)'))
   check('reliable: fast ack timeout, network kick cannot hang retries',
     eventsSrc4.includes('writePressViaRest(') &&
-    eventsSrc4.includes('[0, 150, 400, 900,'))
+    eventsSrc4.includes('launchOffsetsMs = [0, 600, 1_400, 2_600,'))
+  // One tap landed (owner, 2026-12-30 21:52: 5/6 taps needed or
+  // "not landed" stayed): a single tap launches staggered
+  // PARALLEL attempts without waiting for earlier rounds to time
+  // out; token pre-warmed/cached, never force-refreshed per retry.
+  check('one-tap landed: parallel staggered attempts, cached token, REST pre-warm',
+    eventsSrc4.includes('launchOffsetsMs.forEach') &&
+    eventsSrc4.includes('getPressToken(false)') &&
+    eventsSrc4.includes("fetch('https://firestore.googleapis.com/'") &&
+    !eventsSrc4.includes('attemptNumber > 1'))
   check('reliable: status honest — sending until server ack, then landed',
     controlsSrc4.includes('Sending press ${driftDirection}') &&
     controlsSrc4.includes('not landed yet') &&

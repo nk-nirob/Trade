@@ -185,6 +185,18 @@ const commandGate = new CandleCommandGate()
  * throws with the exact code so the banner says so plainly
  * instead of endless Sending.
  */
+let pressTokenPromise: Promise<string> | null = null
+function getPressToken(forceRefresh = false): Promise<string> {
+  const { auth } = getFirebase()
+  const user = auth.currentUser
+  if (!user) return Promise.reject(new Error('Press REST delivery unavailable (no signed-in admin).'))
+  if (forceRefresh || !pressTokenPromise) {
+    pressTokenPromise = user.getIdToken(forceRefresh)
+    pressTokenPromise.catch(() => { pressTokenPromise = null })
+  }
+  return pressTokenPromise
+}
+
 async function writePressViaRest(
   marketId: string,
   eventId: string,
@@ -197,7 +209,7 @@ async function writePressViaRest(
     throw new Error('Press REST delivery unavailable (no signed-in admin).')
   }
   const token = await Promise.race([
-    user.getIdToken(forceTokenRefresh),
+    getPressToken(forceTokenRefresh),
     new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error('Press sign-in token timed out.')), 1_500)),
   ])
@@ -264,155 +276,96 @@ async function writeEventWithRetry(
   restTarget?: { marketId: string; eventId: string },
   onProgress?: (progress: PressDeliveryProgress) => void,
 ): Promise<void> {
-  // Press writes retry for ~90s (owner, 2026-12-30: candle moved
-  // a little then went its own way): a transient quota/network
-  // failure used to exhaust 1.1s of retries, the optimistic press
-  // was removed and the candle reverted mid-glide. The optimistic
-  // event stays published while retrying, so this device keeps
-  // gliding to height and every other device converges the
-  // instant a retry lands — even after the close, the event
-  // timestamp is inside the window so the closed candle and
-  // settlement recompute to the exact height body.
-  const delaysMs = longRetry
-    ? [0, 150, 400, 900, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000]
-    : [0, 300, 800]
-  let lastError: unknown = null
-  let attemptNumber = 0
-  for (const delayMs of delaysMs) {
-    attemptNumber += 1
-    if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
-    try {
-      if (!longRetry) {
+  if (!longRetry) {
+    let lastError: unknown = null
+    for (const delayMs of [0, 300, 800]) {
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
+      try {
         await setDoc(ref, data)
         return
+      } catch (err) {
+        lastError = err
+        const code = (err as { code?: string } | null)?.code ?? ''
+        if (code.includes('permission') || code.includes('unauthenticated')) throw err
       }
-      // First tap eaten (owner, 2026-12-30 21:14: both times two
-      // taps were needed, one tap did not work): after ~45s idle
-      // between press windows the phone browser has suspended the
-      // Firestore connection, so the first setDoc neither resolves
-      // nor rejects — it hangs, the retry loop above never fires,
-      // and no other device ever sees the press. The second tap
-      // worked because the first attempt had woken the connection.
-      // Race each attempt against a 2s ack timeout: on timeout,
-      // kick the network back on and retry the SAME document id
-      // (idempotent — a late-landing original overwrites itself,
-      // never stacks a second move).
-      const attempt = setDoc(ref, data)
-      attempt.catch(() => { /* late failure of a timed-out attempt */ })
-      // Parallel REST delivery starts IMMEDIATELY, not after the
-      // SDK timeout: on the owner's phone the SDK socket hangs
-      // for the whole window, so waiting even 700ms to start the
-      // bypass wastes the final seconds. Same doc id — first
-      // ack wins, the loser is an idempotent self-overwrite.
-      const restAttempt = restTarget
-        ? writePressViaRest(
+    }
+    throw lastError instanceof Error ? lastError : new Error('Event write failed.')
+  }
+  // One tap must land (owner, 2026-12-30 21:52: 5/6 taps needed,
+  // otherwise "not landed" stays). The old loop waited a full
+  // ~3.2s round (2.5s deadline + 700ms grace) before launching
+  // the next attempt, so on his phone a single tap launched only
+  // ~4 slow attempts inside the window and each extra tap was
+  // really just another parallel attempt. Now ONE tap launches
+  // staggered parallel attempts (SDK + REST, same doc id,
+  // idempotent) at 0/0.6/1.4/2.6/4.5s... without waiting for
+  // earlier ones to time out — first ack wins, landed in ~1s
+  // even when individual attempts hang. Token is pre-warmed and
+  // cached, never force-refreshed per retry.
+  const launchOffsetsMs = [0, 600, 1_400, 2_600, 4_500, 7_500, 12_000, 20_000, 35_000, 60_000]
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    let launched = 0
+    let lastError: Error = new Error('Press write timed out; retrying.')
+    const timers: ReturnType<typeof setTimeout>[] = []
+    const finish = (err?: Error) => {
+      if (settled) return
+      settled = true
+      timers.forEach(clearTimeout)
+      if (err) reject(err)
+      else resolve()
+    }
+    const report = () => onProgress?.({
+      attempt: Math.max(1, launched),
+      lastErrorCode:
+        (lastError as { code?: string }).code ??
+        (lastError.name === 'AbortError' ? 'timeout' : 'unavailable'),
+      lastErrorMessage: lastError.message,
+    })
+    const onAck = () => finish()
+    const onFailure = (err: unknown) => {
+      if (settled) return
+      const error = err instanceof Error ? err : new Error(String(err))
+      lastError = error
+      report()
+      const code = (error as { code?: string }).code ?? ''
+      const definitive =
+        (error as { definitive?: boolean }).definitive === true ||
+        code.includes('permission') ||
+        code.includes('resource-exhausted')
+      if (definitive) {
+        // Grace for a parallel attempt to ack / 409 (doc already
+        // created by the other path) before surfacing the error.
+        timers.push(setTimeout(() => finish(error), 900))
+      }
+    }
+    launchOffsetsMs.forEach((offsetMs, index) => {
+      timers.push(setTimeout(() => {
+        if (settled) return
+        launched = index + 1
+        report()
+        const sdkAttempt = setDoc(ref, data)
+        sdkAttempt.then(onAck, onFailure)
+        if (restTarget) {
+          const restAttempt = writePressViaRest(
             restTarget.marketId,
             restTarget.eventId,
             data,
-            attemptNumber > 1,
+            index >= 4,
           )
-        : null
-      restAttempt?.catch(() => { /* handled by the race below */ })
-      type Outcome =
-        | { kind: 'acked' }
-        | { kind: 'definitive'; error: Error }
-        | { kind: 'pending'; error?: Error }
-      const sdkOutcome: Promise<Outcome> = attempt.then(
-        () => ({ kind: 'acked' as const }),
-        (err: unknown) => {
-          const code = (err as { code?: string } | null)?.code ?? ''
-          return code.includes('permission') ||
-            code.includes('unauthenticated') ||
-            code.includes('resource-exhausted')
-            ? { kind: 'definitive' as const, error: err as Error }
-            : { kind: 'pending' as const, error: err as Error }
-        },
-      )
-      const restOutcome: Promise<Outcome> | null = restAttempt
-        ? restAttempt.then(
-            () => ({ kind: 'acked' as const }),
-            (err: unknown) =>
-              (err as { definitive?: boolean } | null)?.definitive
-                ? { kind: 'definitive' as const, error: err as Error }
-                : { kind: 'pending' as const, error: err as Error },
-          )
-        : null
-      const roundDeadline = new Promise<Outcome>((r) =>
-        setTimeout(() => r({ kind: 'pending' }), 2_500),
-      )
-      const racers = restOutcome
-        ? [sdkOutcome, restOutcome, roundDeadline]
-        : [sdkOutcome, roundDeadline]
-      let outcome = await Promise.race(racers)
-      if (outcome.kind === 'pending' && restOutcome) {
-        // One path failed transiently/timed out at 700ms scale:
-        // give the parallel path the rest of the round before
-        // retrying, so a 1-2s REST ack still lands this round.
-        outcome = await Promise.race([
-          sdkOutcome,
-          restOutcome,
-          new Promise<Outcome>((r) =>
-            setTimeout(() => r({ kind: 'pending' }), 700),
-          ),
-        ])
-      }
-      if (outcome.kind === 'acked') return
-      if (outcome.kind === 'definitive') {
-        // One path's definitive denial can mean the OTHER path
-        // already created the doc (SDK setDoc on an existing doc
-        // reads as update and is denied; REST create then 409s
-        // as landed). Wait for BOTH paths before surfacing, so a
-        // landed press is never reported failed and a real
-        // quota/permission failure surfaces with its exact code.
-        const grace = await Promise.race([
-          sdkOutcome,
-          ...(restOutcome ? [restOutcome] : []),
-          new Promise<Outcome>((r) =>
-            setTimeout(() => r({ kind: 'pending' }), 2_500),
-          ),
-        ])
-        if (grace.kind === 'acked') return
-        onProgress?.({
-          attempt: attemptNumber,
-          lastErrorCode:
-            (outcome.error as { code?: string }).code ?? 'unknown',
-          lastErrorMessage: outcome.error.message,
-        })
-        throw outcome.error
-      }
-      lastError =
-        outcome.error ?? new Error('Press write timed out; retrying.')
-      // Banner stage+code (owner, 2026-12-30 21:36: only "not
-      // landed" showed, no reason): report attempt + exact last
-      // error code so the panel can show it after 2s instead of
-      // endless silent Sending.
-      onProgress?.({
-        attempt: attemptNumber,
-        lastErrorCode:
-          (lastError as { code?: string }).code ??
-          (lastError instanceof Error && lastError.name === 'AbortError'
-            ? 'timeout'
-            : 'unavailable'),
-        lastErrorMessage:
-          lastError instanceof Error ? lastError.message : null,
-      })
-      // Kick the connection, but never let the kick itself hang
-      // the retry loop (owner, 2026-12-30 21:23: press banner
-      // said registered while the candle never moved — a hung
-      // enableNetwork await blocked every retry behind it).
-      try {
-        await Promise.race([
-          enableNetwork(getFirebase().db),
-          new Promise((r) => setTimeout(r, 400)),
-        ])
-      } catch { /* already online / unavailable — retry still runs */ }
-    } catch (err) {
-      lastError = err
-      const code = (err as { code?: string } | null)?.code ?? ''
-      if (code.includes('permission') || code.includes('unauthenticated')) throw err
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error('Event write failed.')
+          restAttempt.then(onAck, onFailure)
+        }
+        if (index === 1) {
+          // Kick a suspended socket once, never blocking delivery.
+          void Promise.race([
+            enableNetwork(getFirebase().db),
+            new Promise((r) => setTimeout(r, 400)),
+          ]).catch(() => { /* retry still runs */ })
+        }
+      }, offsetMs))
+    })
+    timers.push(setTimeout(() => finish(lastError), 75_000))
+  })
 }
 
 /**
@@ -432,6 +385,11 @@ export async function prewarmPressConnection(marketId: string): Promise<void> {
       enableNetwork(db),
       new Promise((r) => setTimeout(r, 800)),
     ])
+    // Warm the REST path too: cached ID token + TLS to the REST
+    // host, so the press fetch at 0:15 pays neither cost.
+    void getPressToken(false).catch(() => { /* press retry still runs */ })
+    void fetch('https://firestore.googleapis.com/', { mode: 'no-cors' })
+      .catch(() => { /* warm-up only */ })
     await Promise.race([
       getDocsFromServer(
         query(collection(db, marketEventsCollection(marketId)), limit(1)),

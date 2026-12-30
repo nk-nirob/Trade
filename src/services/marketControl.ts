@@ -3157,29 +3157,13 @@ export function capPressCandleRange<
       seg.startMs < bucketEndMs &&
       seg.closeMs > bucketStartMs,
   )
-  // Wickless height candle (owner, 2026-12-30: "wick charai
-  // height candle hobe"): a final-15s press candle is pure height
-  // body, high/low exactly at the body ends — the long opposite
-  // wick from before the press must not remain on the controlled
-  // candle. Supersedes permanent-wick for this candle only;
-  // natural/unpressed candles keep their wicks. Applied on every
-  // glide frame too, so no opposite wick grows while moving.
-  const hasFinalWindowPress = segments.some(
-    (seg) =>
-      seg.finalWindowOnly &&
-      seg.heightTarget &&
-      seg.closeMs !== null &&
-      seg.startMs < bucketEndMs &&
-      seg.closeMs > bucketStartMs &&
-      bucketEndMs > seg.startMs,
-  )
-  if (hasFinalWindowPress) {
-    return {
-      ...candle,
-      high: Math.max(candle.open, candle.close),
-      low: Math.min(candle.open, candle.close),
-    }
-  }
+  // Permanent excursion wick (owner, 2026-12-30 21:51, supersedes
+  // the wickless cap): candle jei porjonto geche oi porjonto wick
+  // thakbe. A candle that had formed red before an UP press keeps
+  // its lower wick at the furthest down point while the body moves
+  // up to exact height; mirrored for DOWN after a green excursion.
+  // The cap below only ever expands high/low to cover the body —
+  // it never trims a formed wick on glide/close/refresh/reversal.
   if (hasPressSegment && bucketStartMs >= SEPARATE_WICK_BODY_FROM_SEC * 1000) {
     // Permanent press wick: keep the full excursion extreme.
     return {

@@ -2226,9 +2226,9 @@ export default function Trade({
       let displayHa: Candle | undefined
       if (smooth.haExact) {
         const haClose = smooth.haExact.close + (displayed - exact.close) / 4
-        // Wickless press candle in HA too (owner, 2026-12-30
-        // 21:36: wick showed on the worked candle): HA high/low
-        // were never capped, so the press bucket kept its wick.
+        // Permanent excursion wick in HA too (owner, 2026-12-30
+        // 21:51): HA high/low pass through the same press range
+        // shaping, so a formed wick never disappears.
         displayHa = capPressCandleRange(
           {
             ...smooth.haExact,
