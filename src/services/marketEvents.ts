@@ -208,11 +208,29 @@ async function writePressViaRest(
   if (!user || !firebaseConfig.projectId) {
     throw new Error('Press REST delivery unavailable (no signed-in admin).')
   }
-  const token = await Promise.race([
-    getPressToken(forceTokenRefresh),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Press sign-in token timed out.')), 1_500)),
-  ])
+  // A hung cached token promise must not poison every attempt
+  // (owner, 2026-12-30 22:09: candle moved, banner stayed
+  // "not landed", 5-6 taps needed): if the cached promise does
+  // not settle fast, drop it and fetch a fresh token once.
+  const tokenWithTimeout = async (force: boolean): Promise<string> => {
+    const pending = getPressToken(force)
+    try {
+      return await Promise.race([
+        pending,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Press sign-in token timed out.')), 800)),
+      ])
+    } catch (err) {
+      if (pressTokenPromise === pending) pressTokenPromise = null
+      throw err
+    }
+  }
+  let token: string
+  try {
+    token = await tokenWithTimeout(forceTokenRefresh)
+  } catch {
+    token = await tokenWithTimeout(true)
+  }
   const controller = new AbortController()
   const abortTimer = setTimeout(() => controller.abort(), 2_500)
   try {

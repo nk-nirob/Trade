@@ -68,6 +68,8 @@ import {
   encodeFirestoreRestFields,
   buildPressRestUrl,
   pressRestError,
+  pressBannerMatches,
+  pressBannerAcceptsProgress,
   buildCandleDirectiveEventId,
   buildCandleRampDirectiveEventId,
   confirmRampEndMs,
@@ -242,7 +244,7 @@ function approx(a: number, b: number, eps = 1e-9): boolean {
     eventsSrc5.includes('onProgress') &&
     eventsSrc5.includes('lastErrorCode') &&
     eventsSrc5.includes('Authorization: `Bearer ${token}`') &&
-    eventsSrc5.includes('getPressToken(forceTokenRefresh)'))
+    eventsSrc5.includes('tokenWithTimeout(forceTokenRefresh)'))
   check('rest: token never logged or stored',
     !/console\.(log|warn|error)\([^)]*token/.test(eventsSrc5) &&
     !eventsSrc5.includes('localStorage.setItem') ||
@@ -3859,6 +3861,41 @@ console.log('final-15s press window')
   check('landed: press write floors tap instant to integer ms',
     eventsSrc5.includes(
       'const now = Math.floor(input.executeAtMs ?? serverNowMs())'))
+}
+
+// Ack/banner race (owner screenshots 2026-12-30 22:07-22:09:
+// candle moved, banner still "not landed", 5-6 taps needed).
+// Banner keyed to tap sequence discarded earlier taps' acks;
+// now keyed to market+candle+direction, progress never
+// downgrades landed, hung cached token is dropped + refetched.
+{
+  const close = PRESS_FINAL_15S_FROM_MS + 3000 * 60_000
+  const sending = {
+    marketId: 'usd-bdt-otc', direction: 'DOWN' as const,
+    candleCloseMs: close, landed: false,
+  }
+  check('ack: any ack for same market+candle+direction lands banner',
+    pressBannerMatches(sending, 'usd-bdt-otc', 'DOWN', close))
+  check('ack: opposite direction ack does not land banner',
+    !pressBannerMatches(sending, 'usd-bdt-otc', 'UP', close))
+  check('ack: other candle ack does not land banner',
+    !pressBannerMatches(sending, 'usd-bdt-otc', 'DOWN', close + 60_000))
+  check('ack: other market ack does not land banner',
+    !pressBannerMatches(sending, 'eur-usd-otc', 'DOWN', close))
+  check('ack: progress accepted only while sending',
+    pressBannerAcceptsProgress(sending, 'usd-bdt-otc', 'DOWN', close) &&
+    !pressBannerAcceptsProgress(
+      { ...sending, landed: true }, 'usd-bdt-otc', 'DOWN', close))
+  const controlsAck = readFileSync(
+    'src/components/admin/CandleControls.tsx', 'utf8')
+  const eventsAck = readFileSync('src/services/marketEvents.ts', 'utf8')
+  check('ack: same-direction retap is no-op, ack keyed to candle',
+    controlsAck.includes('pressBannerRef.current = {') &&
+    controlsAck.includes('pressBannerMatches(') &&
+    controlsAck.includes('pressBannerRef.current.landed = true'))
+  check('ack: hung cached token dropped and refetched fresh',
+    eventsAck.includes('if (pressTokenPromise === pending) pressTokenPromise = null') &&
+    eventsAck.includes('token = await tokenWithTimeout(true)'))
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

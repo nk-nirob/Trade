@@ -5990,3 +5990,52 @@ export function pressRestError(
     definitive: false,
   }
 }
+
+/**
+ * Press banner acknowledgement key (owner screenshots
+ * 2026-12-30 22:07-22:09: candle moved, banner still "Sending
+ * press — not landed yet", 5-6 taps needed). The banner was
+ * keyed to the latest TAP sequence: every extra tap superseded
+ * the previous one, so when an earlier tap's write finally
+ * acked, its landed update was discarded as stale and the
+ * banner stayed on the newest tap's Sending state — he tapped
+ * again because it said not landed, superseding again. The
+ * banner is now keyed to market + candle + direction: ANY ack
+ * for that press flips it to landed, progress can never
+ * downgrade a landed banner, and a same-direction retap while
+ * sending/landed is a no-op instead of a new superseding tap.
+ */
+export interface PressBannerState {
+  marketId: string
+  direction: Direction
+  candleCloseMs: number
+  landed: boolean
+}
+
+export function pressBannerMatches(
+  current: PressBannerState | null,
+  marketId: string,
+  direction: Direction,
+  candleCloseMs: number,
+): boolean {
+  return (
+    current !== null &&
+    current.marketId === marketId &&
+    current.direction === direction &&
+    current.candleCloseMs === candleCloseMs
+  )
+}
+
+/** Progress/stage updates only while this press is still sending. */
+export function pressBannerAcceptsProgress(
+  current: PressBannerState | null,
+  marketId: string,
+  direction: Direction,
+  candleCloseMs: number,
+): boolean {
+  return (
+    pressBannerMatches(current, marketId, direction, candleCloseMs) &&
+    current !== null &&
+    !current.landed
+  )
+}

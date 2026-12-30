@@ -28,11 +28,14 @@ import {
   parseAutoRampEventId,
   parseCandleDirectiveEventId,
   parseDriftEventId,
+  pressBannerAcceptsProgress,
+  pressBannerMatches,
   pressWindowState,
   runningCandleBucket,
   runningCandleOpenPrice,
   type LiveTradeDoc,
   type MarketSettings,
+  type PressBannerState,
 } from '../../services/marketControl'
 import {
   MARKET_PERCENT_OPTIONS,
@@ -409,6 +412,12 @@ export default function CandleControls() {
   // Only the latest tap may set the status message, so rapid
   // UP -> DOWN -> UP taps never show a stale direction.
   const candleTapRef = useRef(0)
+  // Press banner keyed to market+candle+direction, NOT tap
+  // sequence (owner screenshots 2026-12-30 22:07-22:09: candle
+  // moved, banner still "not landed", 5-6 taps needed). Every
+  // extra tap used to supersede the banner, so an earlier tap's
+  // ack was discarded as stale and Sending never flipped.
+  const pressBannerRef = useRef<PressBannerState | null>(null)
   // One physical press = one command (2026-12-27): a press can reach
   // a handler twice (touch + synthesized click, double-tap). The
   // same button re-firing inside 60ms is ignored BEFORE any toggle
@@ -595,6 +604,7 @@ export default function CandleControls() {
   useEffect(() => {
     if (prevCandleCloseRef.current === candleCloseMs) return
     prevCandleCloseRef.current = candleCloseMs
+    pressBannerRef.current = null
     setSuccess(null)
     setHeightLimitMessage(null)
     setOptimisticDrift(null)
@@ -781,8 +791,32 @@ export default function CandleControls() {
     // The press pin lands exactly at displayed-open +/- 0.10%,
     // so it can never overshoot the height limit. GAP taps keep
     // their block (they add push on top).
+    // One tap is enough: a same-direction retap while this
+    // candle's press is sending or already landed must not
+    // supersede the banner or write a second press — the first
+    // tap's parallel attempts are already delivering it, and
+    // its ack flips the banner to landed. Opposite direction
+    // is a new press and replaces the banner key.
+    const pressCloseMs = Math.floor(tapMs / 60_000) * 60_000 + 60_000
+    if (
+      pressBannerMatches(
+        pressBannerRef.current,
+        activeMarketId,
+        driftDirection,
+        pressCloseMs,
+      )
+    ) {
+      return
+    }
+    pressBannerRef.current = {
+      marketId: activeMarketId,
+      direction: driftDirection,
+      candleCloseMs: pressCloseMs,
+      landed: false,
+    }
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
+    void tapSequence
     // Instant: button/status flip NOW, shared write in background.
     setOptimisticDrift({ direction: driftDirection, tapMs, marketId: activeMarketId })
     // Honest status (owner screenshot 2026-12-30 21:23: banner
@@ -802,7 +836,14 @@ export default function CandleControls() {
       lastErrorCode: null,
     }
     const stageTimer = window.setTimeout(() => {
-      if (candleTapRef.current !== tapSequence) return
+      if (
+        !pressBannerAcceptsProgress(
+          pressBannerRef.current,
+          activeMarketId,
+          driftDirection,
+          pressCloseMs,
+        )
+      ) return
       setSuccess(
         `Sending press ${driftDirection} for ${market.symbol} — ` +
           `not landed yet (attempt ${lastProgress.attempt}` +
@@ -823,7 +864,15 @@ export default function CandleControls() {
         onProgress: (progress) => {
           lastProgress = progress
           if (Date.now() - pressStartedAtMs < 2_000) return
-          if (candleTapRef.current !== tapSequence) return
+          // Progress never downgrades a landed banner.
+          if (
+            !pressBannerAcceptsProgress(
+              pressBannerRef.current,
+              activeMarketId,
+              driftDirection,
+              pressCloseMs,
+            )
+          ) return
           setSuccess(
             `Sending press ${driftDirection} for ${market.symbol} — ` +
               `not landed yet (attempt ${progress.attempt}` +
@@ -835,7 +884,17 @@ export default function CandleControls() {
         },
       })
       window.clearTimeout(stageTimer)
-      if (candleTapRef.current !== tapSequence) return
+      // ANY ack for this market+candle+direction lands the
+      // banner, even if extra taps happened meanwhile.
+      if (
+        !pressBannerMatches(
+          pressBannerRef.current,
+          activeMarketId,
+          driftDirection,
+          pressCloseMs,
+        )
+      ) return
+      if (pressBannerRef.current) pressBannerRef.current.landed = true
       setSuccess(
         `${market.symbol} press landed — moving ${driftDirection} to ` +
           'height size by the close. The next candle runs naturally ' +
@@ -843,7 +902,16 @@ export default function CandleControls() {
       )
     } catch (err) {
       window.clearTimeout(stageTimer)
-      if (candleTapRef.current !== tapSequence) return
+      if (
+        !pressBannerMatches(
+          pressBannerRef.current,
+          activeMarketId,
+          driftDirection,
+          pressCloseMs,
+        )
+      ) return
+      // Definitive failure clears the banner key so a retap works.
+      pressBannerRef.current = null
       setOptimisticDrift(null)
       setSuccess(null)
       setError(
@@ -888,6 +956,7 @@ export default function CandleControls() {
   )
 
   const handleSelectMarket = useCallback((value: string | number) => {
+    pressBannerRef.current = null
     setSuccess(null)
     setError(null)
     setHeightLimitMessage(null)
