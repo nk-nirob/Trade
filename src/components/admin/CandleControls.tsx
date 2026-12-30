@@ -398,6 +398,7 @@ export default function CandleControls() {
   const [rawEvents, setRawEvents] = useState<MarketEvent[]>([])
   const [eventsMarketId, setEventsMarketId] = useState<string | null>(null)
   const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
+  const [liveTotalsError, setLiveTotalsError] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -450,7 +451,7 @@ export default function CandleControls() {
   // Live totals (restored 2026-12-30): listener ONLY while Candle
   // Control is open, bounded query in the service. Information
   // only — totals never decide the candle.
-  useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
+  useEffect(() => subscribeAllLiveTrades(setLiveTrades, setLiveTotalsError), [])
 
   useEffect(() => {
     return subscribeMarketSettings((nextSettings, nextMarkets) => {
@@ -1032,6 +1033,12 @@ export default function CandleControls() {
           Demo trades never count. Information only — totals never
           decide the candle.
         </p>
+        {liveTotalsError ? (
+          <p className="mt-2 rounded-lg border border-down/40 bg-down/10 px-3 py-2 text-xs font-semibold text-down">
+            Live totals could not load ({liveTotalsError}). Retrying
+            automatically — totals below may be incomplete.
+          </p>
+        ) : null}
         <div className="mt-3 grid grid-cols-2 gap-2">
           <div className="rounded-xl border border-up/40 bg-up/10 px-4 py-3">
             <p className="text-[11px] font-bold tracking-wider text-up uppercase">

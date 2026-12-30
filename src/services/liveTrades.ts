@@ -21,10 +21,8 @@ import {
   doc,
   limit,
   onSnapshot,
-  orderBy,
   query,
   setDoc,
-  where,
   type DocumentData,
 } from 'firebase/firestore'
 import { firebaseConfig, getFirebase } from '../config/firebase'
@@ -161,7 +159,14 @@ async function publishLiveTradeOnce(trade: LiveTradeDoc): Promise<boolean> {
         },
         (err) => {
           const code = (err as { code?: unknown } | null)?.code
-          if (typeof code === 'string') noteSyncQuotaError(code)
+          // Only a real quota exhaustion pauses publishing. A
+          // transient SDK 'unavailable' on one racing path must
+          // NOT set the global backoff — it blocked every later
+          // trade's publish for minutes while the proxy path was
+          // fine (owner 2026-12-31 00:18: no market totals).
+          if (typeof code === 'string' && code.includes('resource-exhausted')) {
+            noteSyncQuotaError(code)
+          }
           failures += 1
           if (failures >= total) {
             clearTimeout(timer)
@@ -219,6 +224,7 @@ export function parseLiveTrade(id: string, data: DocumentData): LiveTradeDoc | n
  */
 export function subscribeAllLiveTrades(
   onChange: (trades: LiveTradeDoc[]) => void,
+  onError?: (code: string | null) => void,
 ): () => void {
   let unsub: (() => void) | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -227,27 +233,30 @@ export function subscribeAllLiveTrades(
     if (stopped) return
     try {
       const { db } = getFirebase()
+      // Plain collection listener, NO where/orderBy (owner
+      // 2026-12-31 00:18: after the unexpired where+orderBy query
+      // shipped, NO market's totals showed — that query shape is
+      // the regression; the plain listener is the one that worked
+      // for every market). Expired/stale docs are filtered
+      // client-side in computeLiveTotals, and the newest running
+      // trades are kept by sorting client-side below.
       unsub = onSnapshot(
-        query(
-          collection(db, LIVE_TRADES_COLLECTION),
-          // Only unexpired trades: stale docs left by hung deletes
-          // must never crowd a running trade out of the limit
-          // (owner 2026-12-31: NKB total missing, others showed).
-          where('expiryMs', '>', serverNowMs() - 60_000),
-          orderBy('expiryMs', 'asc'),
-          limit(500),
-        ),
+        query(collection(db, LIVE_TRADES_COLLECTION), limit(500)),
         (snapshot) => {
           const trades: LiveTradeDoc[] = []
           snapshot.forEach((d) => {
             const parsed = parseLiveTrade(d.id, d.data())
             if (parsed !== null) trades.push(parsed)
           })
+          trades.sort((a, b) => b.expiryMs - a.expiryMs)
+          onError?.(null)
           onChange(trades)
         },
-        () => {
-          // Rules not published yet / not admin — empty totals, retry
-          // so publishing the rules takes effect without a reload.
+        (err) => {
+          // Surface the exact code in Admin instead of silent $0;
+          // retry so recovery takes effect without a reload.
+          const code = (err as { code?: unknown } | null)?.code
+          onError?.(typeof code === 'string' ? code : 'unavailable')
           onChange([])
           unsub = null
           if (!stopped && retryTimer === null) {
@@ -259,6 +268,7 @@ export function subscribeAllLiveTrades(
         },
       )
     } catch {
+      onError?.('unavailable')
       onChange([])
     }
   }

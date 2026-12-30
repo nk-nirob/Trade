@@ -1508,7 +1508,7 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   check('live totals block renders above the market selector', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
   check(
     'live totals listener only in Candle Control (quota-aware)',
-    candleSrc.includes('subscribeAllLiveTrades(setLiveTrades)') &&
+    candleSrc.includes('subscribeAllLiveTrades(setLiveTrades, setLiveTotalsError)') &&
       candleSrc.includes('Total UP trades') &&
       candleSrc.includes('Total DOWN trades'),
   )
@@ -4171,8 +4171,18 @@ console.log('final-15s press window')
     providerSrc.includes('marketIdOf(mkt)'))
   check('generic: entry price from displayed series',
     tradeSrc8.includes('const seriesPrice = adjustedPriceAtMs('))
-  check('totals: Admin listener excludes stale expired docs',
-    liveSrc2.includes("where('expiryMs', '>', serverNowMs() - 60_000)"))
+  // Owner 2026-12-31 00:18: after the unexpired where+orderBy
+  // listener shipped, NO market's totals showed. Plain listener
+  // only — no where/orderBy/index dependency, expired filtered
+  // client-side, listener error surfaced in Admin.
+  check('totals: Admin listener is plain collection, no where/orderBy',
+    liveSrc2.includes('query(collection(db, LIVE_TRADES_COLLECTION), limit(500))') &&
+    !liveSrc2.includes("where('expiryMs'") &&
+    !liveSrc2.includes("orderBy('expiryMs'"))
+  check('totals: listener error surfaced, not silent $0',
+    liveSrc2.includes('onError?.(') &&
+    readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+      .includes('Live totals could not load'))
   // Owner 2026-12-31: custom "crypto", two $1 UP running, totals $0.
   const cryptoTrade = {
     id: 'ct2', uid: 'u1', marketId: 'crypto', symbol: 'crypto',
@@ -4194,6 +4204,8 @@ console.log('final-15s press window')
   check('totals: custom match by case/slug when id differs',
     computeLiveTotals([{ ...cryptoTrade, marketId: 'custom-9' }], bucketStart + 20_000, 'crypto', 'Crypto').upUsd === 1 &&
     computeLiveTotals([cryptoTrade], bucketStart + 20_000, 'nkb', 'NKB').upUsd === 0)
+  check('totals: transient SDK error never sets quota backoff',
+    liveSrc2.includes("code.includes('resource-exhausted')"))
   check('totals: publish retries rounds until expiry',
     liveSrc2.includes('publishLiveTradeOnce') &&
     liveSrc2.includes('deadlineMs'))
