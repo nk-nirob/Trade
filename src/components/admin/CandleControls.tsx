@@ -1,10 +1,13 @@
 /**
  * CandleControls — Admin candle control for EVERY market.
  * Candles run naturally (Auto Mode removed, owner 2026-12-28):
- * totals never decide, settlement is by expiry price. Press UP or
- * DOWN and the price moves that way from its current position, a
- * little faster than normal, no jump; same press stops, opposite
- * reverses. GAP UP/DOWN remain as an explicit instant jump.
+ * totals never decide, settlement is by expiry price. Final-15s
+ * rule (owner, 2026-12-30): Press UP/DOWN works ONLY in the last
+ * 15 seconds before the close; the pressed direction becomes the
+ * height candle size. Before that buttons are disabled and the
+ * candle runs naturally, never height size. Opposite press inside
+ * the window reverses, same-direction does nothing, no STOP.
+ * GAP UP/DOWN remain as an explicit instant jump.
  * Live totals above the market selector are information only.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -13,7 +16,6 @@ import { useAuth } from '../../context/AuthContext'
 import type { Direction, MarketEvent, OtcPair } from '../../types'
 import {
   CANDLE_HEIGHT_LIMIT_PCT,
-  DRIFT_RATE_PCT_PER_10S,
   LOCAL_TIME_CANDLE_SECONDS,
   activeDrift,
   adjustedPriceAtMs,
@@ -25,6 +27,7 @@ import {
   parseAutoRampEventId,
   parseCandleDirectiveEventId,
   parseDriftEventId,
+  pressWindowState,
   runningCandleBucket,
   runningCandleOpenPrice,
   type MarketSettings,
@@ -496,6 +499,10 @@ export default function CandleControls() {
   const { bucketStartMs: candleBucketStartMs, closeMs: candleCloseMs } =
     runningCandleBucket(nowMs, candleTimeframe)
   const isLocalTimeCandle = candleTimeframe === LOCAL_TIME_CANDLE_SECONDS
+  // Final-15s rule: control opens only at countdown 0:15.
+  const pressWindow = pressWindowState(nowMs)
+  const pressOpen = pressWindow.open
+  const pressOpensInSec = Math.ceil(pressWindow.msUntilOpen / 1000)
   const candleOpenPrice = market
     ? runningCandleOpenPrice(market.symbol, market.basePrice, events, candleBucketStartMs)
     : null
@@ -636,6 +643,14 @@ export default function CandleControls() {
   }
 
   async function handleDriftTap(driftDirection: Direction): Promise<void> {
+    // Final-15s rule: before the window a tap does nothing — no
+    // Moving animation, no event written.
+    if (!pressWindowState(serverNowMs()).open) {
+      setSuccess(null)
+      setError(null)
+      setHeightLimitMessage(null)
+      return
+    }
     setPressedDirection(driftDirection)
     window.setTimeout(() => setPressedDirection((d) => (d === driftDirection ? null : d)), 900)
     // No duplicate-press guard on Press: pointerdown fires once
@@ -687,7 +702,7 @@ export default function CandleControls() {
     setOptimisticDrift({ direction: driftDirection, tapMs })
     setSuccess(
       `Press ${driftDirection} registered for ${market.symbol} — ` +
-        'moving that way now, even in the final second.',
+        'final candle move: reaching height size by the close.',
     )
     try {
       await driftEvent({
@@ -700,9 +715,9 @@ export default function CandleControls() {
       })
       if (candleTapRef.current !== tapSequence) return
       setSuccess(
-        `${market.symbol} press landed — moving ${driftDirection} now, ` +
-          'smooth and controlled, until the opposite press or this ' +
-          'candle closes. The next candle runs naturally.',
+        `${market.symbol} press landed — moving ${driftDirection} to ` +
+          'height size by the close. The next candle runs naturally ' +
+          'and control opens again in its last 15 seconds.',
       )
     } catch (err) {
       if (candleTapRef.current !== tapSequence) return
@@ -764,8 +779,10 @@ export default function CandleControls() {
         <div>
           <h3 className="text-base font-bold text-white">Candle control</h3>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Candles run naturally. Press UP or DOWN and the price moves
-            that way from where it is, a little faster than normal.
+            Candles run naturally. Candle control opens in the last
+            15 seconds before the close — press UP or DOWN then and
+            that direction becomes the height candle size. Before
+            that, control is locked and height size never happens.
             Live totals are paused to protect sync quota. Every user
             sees the same candle at the same time.
           </p>
@@ -791,12 +808,14 @@ export default function CandleControls() {
         {displayDirection !== null ? (
           <span className="inline-flex items-center gap-2">
             <span className={`inline-block h-2.5 w-2.5 animate-ping rounded-full ${displayDirection === 'UP' ? 'bg-up' : 'bg-down'}`} />
-            Moving {displayDirection} by your press — a little faster than normal, no jump.
+            Moving {displayDirection} by your press — final candle move to height size, no jump.
             Press the opposite direction to reverse.
             {pressPending ? ' Sending press…' : ''}
           </span>
         ) : (
-          'Natural candle — no Auto Mode. Whoever the candle favours at expiry profits; the other side loses. Press UP or DOWN below to move it.'
+          pressOpen
+            ? 'Final 15 seconds — press UP or DOWN now for the final candle move to height size.'
+            : `Natural candle — candle control opens in the last 15 seconds (opens in ${pressOpensInSec}s). Before that the candle cannot be moved and never reaches height size.`
         )}
       </p>
 
@@ -804,8 +823,7 @@ export default function CandleControls() {
         <h4 className="text-sm font-bold text-white">Live totals paused</h4>
         <p className="mt-1 text-xs text-slate-400">
           Live totals are paused to protect sync quota, so running
-          trades and balances sync first. Press UP or DOWN below to
-          move the candle.
+          trades and balances sync first.
         </p>
       </div>
 
@@ -834,17 +852,17 @@ export default function CandleControls() {
           Running candle{market ? ` — ${market.symbol}` : ''}
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Press UP or DOWN once and the price moves that way from exactly
-          where it is now — {DRIFT_RATE_PCT_PER_10S}% every 10 seconds, a
-          little faster than normal movement, not much, and no instant
-          jump. One press keeps moving that way until the candle body
-          reaches the full 0.10% height limit, then holds there and closes
-          at that size — even if this panel goes to the background or is
-          closed. The wick is separate from the body and at most half the
-          height size (0.05%).
+          Candle control opens in the last 15 seconds before the close.
+          Before that the buttons stay locked, the candle runs naturally
+          and height size never happens. In the final 15 seconds press
+          UP or DOWN once and the candle moves smoothly that way — no
+          instant jump — reaching the full 0.10% height body by the
+          close and holding there, even if this panel goes to the
+          background or is closed. The wick is separate from the body.
           Pressing the same direction again does nothing; the opposite
-          direction reverses it from the current position, no stop step
-          needed. The next candle runs naturally unless you press again.
+          direction reverses toward the opposite height size, no stop
+          step needed. The next candle runs naturally and locks again
+          until its last 15 seconds.
         </p>
         <p className="mt-3 text-xs font-bold tracking-wider text-slate-400 uppercase">
           Candle time — 1m · Local time
@@ -903,9 +921,9 @@ export default function CandleControls() {
             type="button"
             onPointerDown={(e) => { e.preventDefault(); void handleDriftTap('UP') }}
             onClick={(e) => { if (e.detail === 0) void handleDriftTap('UP') }}
-            disabled={!market}
+            disabled={!market || !pressOpen}
             aria-pressed={displayDirection === 'UP'}
-            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
+            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
               displayDirection === 'UP' || pressedDirection === 'UP'
                 ? 'border-up bg-up text-ink-950 ring-4 ring-up/40 animate-pulse'
                 : 'border-up/50 bg-up/15 text-up'
@@ -925,9 +943,9 @@ export default function CandleControls() {
             type="button"
             onPointerDown={(e) => { e.preventDefault(); void handleDriftTap('DOWN') }}
             onClick={(e) => { if (e.detail === 0) void handleDriftTap('DOWN') }}
-            disabled={!market}
+            disabled={!market || !pressOpen}
             aria-pressed={displayDirection === 'DOWN'}
-            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:opacity-60 ${
+            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
               displayDirection === 'DOWN' || pressedDirection === 'DOWN'
                 ? 'border-down bg-down text-ink-950 ring-4 ring-down/40 animate-pulse'
                 : 'border-down/50 bg-down/15 text-down'
@@ -946,12 +964,12 @@ export default function CandleControls() {
         </div>
         <p className="mt-2 text-sm font-semibold text-slate-200" aria-live="polite">
           {drift !== null
-            ? `Moving ${drift.direction} — ${drift.ratePct}% per 10 seconds, ` +
-              `moved ${drift.direction === 'UP' ? '+' : '-'}${drift.driftedPct.toFixed(2)}% so far` +
-              (drift.capped
-                ? ' — height limit reached, holding here until you press the opposite direction. It closes at this size; the next candle runs naturally.'
-                : `. Press the opposite direction to reverse.`)
-            : 'Natural movement. Press UP or DOWN and the price moves that way, a little faster than normal, until the opposite press or this candle closes.'}
+            ? drift.capped
+              ? `Moving ${drift.direction} — height size reached, holding to the close. Press the opposite direction to reverse to the opposite height size.`
+              : `Moving ${drift.direction} — final candle move to height size by the close. Press the opposite direction to reverse.`
+            : pressOpen
+              ? 'Final 15 seconds: press UP or DOWN now — that direction becomes the height candle size at the close.'
+              : `Candle control opens in the last 15 seconds — opens in ${pressOpensInSec}s. The candle runs naturally until then and cannot reach height size.`}
         </p>
 
       </div>

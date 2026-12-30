@@ -1240,7 +1240,7 @@ export default function Admin({
 
           {activeSection === 'candle' && (
             <>
-              {sectionHeading('Candle Control', 'Natural candles. Press UP or DOWN to move the price that way, a little faster than normal. Live totals are paused to protect sync quota.')}
+              {sectionHeading('Candle Control', 'Natural candles. Candle control opens in the last 15 seconds before the close; the pressed direction becomes the height candle size. Live totals are paused to protect sync quota.')}
               <div className="mt-6"><CandleControls /></div>
             </>
           )}

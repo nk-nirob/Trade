@@ -686,6 +686,49 @@ export const PRESS_CONTROLLED_SPEED_FROM_MS = 1_798_448_400_000
 /** Max press glide speed (% per second), a little faster than normal. */
 export const MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC = 0.0075
 /**
+ * Final-15-seconds press window (owner, 2026-12-30 17:41 Dhaka):
+ * candle control still had problems, so the candle may be moved
+ * ONLY in the last 15 seconds before the close — the final candle
+ * move. In those 15 seconds the pressed direction becomes the
+ * height candle size (exact 0.10% body at the close). Before the
+ * last 15 seconds height size NEVER happens and pressing is
+ * impossible: the Admin buttons are disabled and the engine
+ * ignores any press event timestamped before the window
+ * (stale/old-client safety). Earlier candles keep their exact
+ * historical press path (closed candles never move).
+ */
+export const PRESS_FINAL_WINDOW_MS = 15_000
+export const PRESS_FINAL_15S_FROM_MS = 1_798_630_860_000
+
+export interface PressWindowState {
+  /** True only inside the final 15 seconds of the 1m candle. */
+  open: boolean
+  /** Milliseconds until this candle closes (1..60000). */
+  msToClose: number
+  /** Milliseconds until control opens (0 when already open). */
+  msUntilOpen: number
+  closeMs: number
+}
+
+/** Final-15s press window state for the running 1m candle. */
+export function pressWindowState(nowMs: number): PressWindowState {
+  const closeMs = Math.floor(nowMs / 60_000) * 60_000 + 60_000
+  const msToClose = closeMs - nowMs
+  const open = msToClose <= PRESS_FINAL_WINDOW_MS && msToClose > 0
+  return {
+    open,
+    msToClose,
+    msUntilOpen: open ? 0 : msToClose - PRESS_FINAL_WINDOW_MS,
+    closeMs,
+  }
+}
+
+/** True when a press at `atMs` is allowed (final 15s, new rule era). */
+export function isPressAllowedAt(atMs: number): boolean {
+  if (atMs < PRESS_FINAL_15S_FROM_MS) return true
+  return pressWindowState(atMs).open
+}
+/**
  * Hard minute-body cap (owner, 2026-12-28 15:04, frustrated):
  * press before the last second still made a huge candle and the
  * NEXT candle suddenly went huge with no press. Root cause was
@@ -722,6 +765,8 @@ export interface DriftSegment {
   separateWickBody: boolean
   /** Capped smooth glide speed, own-candle only, exact direction. */
   controlledSpeed: boolean
+  /** Final-15s rule era: adaptive glide to exact height by close. */
+  finalWindowOnly: boolean
   /** Minute close this press belongs to (height-target segments). */
   closeMs: number | null
 }
@@ -761,6 +806,16 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
   for (const event of driftEvents) {
     const parsed = parseDriftEventId(event.id)
     if (parsed === null) continue
+    // Final-15s rule: a press start before the window is ignored
+    // completely — it creates no segment, reverses nothing, and
+    // can never make height size early (old-client safety).
+    if (
+      parsed.action === 'start' &&
+      event.executeAtMs >= PRESS_FINAL_15S_FROM_MS &&
+      !pressWindowState(event.executeAtMs).open
+    ) {
+      continue
+    }
     if (open !== null) {
       // A stop/reverse in a LATER candle must not stretch this
       // segment past its own candle close: the press ended at the
@@ -792,6 +847,7 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
         rangeCap: event.executeAtMs >= PRESS_RANGE_CAP_FROM_MS,
         separateWickBody: event.executeAtMs >= PRESS_SEPARATE_WICK_FROM_MS,
         controlledSpeed: event.executeAtMs >= PRESS_CONTROLLED_SPEED_FROM_MS,
+        finalWindowOnly: event.executeAtMs >= PRESS_FINAL_15S_FROM_MS,
         closeMs: heightTarget ? minuteCloseMs : null,
       }
     }
@@ -812,6 +868,18 @@ export function pressGlideEndMs(segment: DriftSegment): number {
     segment.startMs +
     Math.ceil((MAX_DRIFT_TOTAL_PCT / segment.ratePct) * DRIFT_RATE_WINDOW_MS)
   if (segment.closeMs === null) return byRate
+  if (segment.finalWindowOnly) {
+    // Final-15s press: glide adapts to the time left so the exact
+    // height body is reached and held into the close. Press with
+    // 2s+ left completes 1s before the close; a very late press
+    // (last ~1s) glides continuously to height by close-100ms —
+    // fast, but a smooth glide, never a one-frame teleport.
+    const deadline =
+      segment.startMs <= segment.closeMs - 2_000
+        ? segment.closeMs - 1_000
+        : segment.closeMs - 100
+    return Math.max(segment.startMs + 1, deadline)
+  }
   if (!segment.heightHold) {
     return Math.max(segment.startMs + 1, Math.min(byRate, segment.closeMs - 1_000))
   }
@@ -874,7 +942,7 @@ export function activeDrift(
     // the full height candle and is holding (see pressClosePins).
     const glideDone =
       segment.heightTarget &&
-      !segment.controlledSpeed &&
+      (!segment.controlledSpeed || segment.finalWindowOnly) &&
       segment.closeMs !== null &&
       nowMs >= pressGlideEndMs(segment)
     return {
@@ -2182,6 +2250,8 @@ interface ClosePin {
   heightHold?: boolean
   /** Press pins: capped smooth speed, exact pressed direction. */
   controlledSpeed?: boolean
+  /** Press pins: final-15s adaptive glide to exact height. */
+  finalWindowOnly?: boolean
 }
 
 interface ClosePinDetail {
@@ -2269,6 +2339,7 @@ function closePins(events: readonly MarketEvent[]): ClosePin[] {
         terminateMs: Math.min(seg.endMs ?? (seg.closeMs as number), seg.closeMs as number),
         heightHold: seg.heightHold,
         controlledSpeed: seg.controlledSpeed,
+        finalWindowOnly: seg.finalWindowOnly,
       })),
   ]
   pins.sort(
@@ -2468,10 +2539,18 @@ function closePinFactors(
         pin.direction === 'DOWN'
           ? Math.min(level, startPrice)
           : Math.max(level, startPrice)
-      const distance = Math.abs(Math.log(effectiveLevel / startPrice))
-      const minDurationMs =
-        (distance / (MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC / 100)) * 1000
-      effectiveEndMs = Math.max(pin.endMs, pin.startMs + minDurationMs)
+      if (pin.finalWindowOnly) {
+        // Final-15s rule: speed adapts to the remaining seconds so
+        // the pressed direction IS the height size at the close —
+        // the old fixed speed cap would leave a 0:15 press short
+        // of height. Glide stays linear/continuous (no jump).
+        effectiveEndMs = pin.endMs
+      } else {
+        const distance = Math.abs(Math.log(effectiveLevel / startPrice))
+        const minDurationMs =
+          (distance / (MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC / 100)) * 1000
+        effectiveEndMs = Math.max(pin.endMs, pin.startMs + minDurationMs)
+      }
     }
     const effectivePin = { ...pin, endMs: effectiveEndMs }
     // Frozen leftover: full factor when the pin ran to its close.

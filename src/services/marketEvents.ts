@@ -47,6 +47,7 @@ import {
   capAdminMagnitudes,
   clampAdminGapPct,
   isDriftEvent,
+  isPressAllowedAt,
   parseAutoEqualEventId,
   parseAutoMajorityEventId,
   parseMarketEventsCache,
@@ -789,8 +790,15 @@ export async function driftEvent(input: {
   /** Safety-margin gap close target beyond opposite entries. */
   safetyGapTargetLevel?: number | null
 }): Promise<number> {
-  const { db } = getFirebase()
   const now = input.executeAtMs ?? serverNowMs()
+  // Final-15s rule (owner, 2026-12-30): no press event is ever
+  // written before the last 15 seconds of the candle.
+  if (input.action === 'start' && !isPressAllowedAt(now)) {
+    throw new Error(
+      'Candle control opens in the last 15 seconds of the candle.',
+    )
+  }
+  const { db } = getFirebase()
   // Press registration must never be eaten (owner, 2026-12-28:
   // most presses did not register/move). A start press bypasses
   // the command gate entirely: the UI fires once per physical

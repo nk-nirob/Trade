@@ -36,6 +36,10 @@ import {
   LOCAL_TIME_CANDLE_SECONDS,
   MAX_DRIFT_TOTAL_PCT,
   MAX_PRESS_GLIDE_SPEED_PCT_PER_SEC,
+  PRESS_FINAL_15S_FROM_MS,
+  PRESS_FINAL_WINDOW_MS,
+  isPressAllowedAt,
+  pressWindowState,
   MAX_ADMIN_CANDLE_MOVE_PCT,
   capAdminMagnitudes,
   CANDLE_HEIGHT_LIMIT_PCT,
@@ -1752,9 +1756,9 @@ console.log('smooth chart display')
     controlsSrc3.includes('const ChipButton = memo') &&
     controlsSrc3.includes('const EventHistory = memo') &&
     controlsSrc3.includes('handleSelectMarket'))
-  check('copy: press moves a little faster than normal, no jump',
-    controlsSrc3.includes('a little faster than normal') &&
-    controlsSrc3.includes('no instant'))
+  check('copy: final-15s control, height size, no jump',
+    controlsSrc3.includes('Candle control opens in the last 15 seconds') &&
+    controlsSrc3.includes('no\n          instant jump'))
 }
 
 // Continuous candle (the owner, 2026-12-21): user-panel candle runs
@@ -1807,9 +1811,9 @@ console.log('continuous candle + auto-default manual-per-candle')
     !adminSrc.includes('AdminPanelPresence') &&
     !controlsSrc4.includes('AdminPanelPresence') &&
     !readFileSync('firestore.rules', 'utf8').includes('adminPresence'))
-  check('natural banner: no Auto Mode, candle favours profit/loss',
-    controlsSrc4.includes('Natural candle — no Auto Mode') &&
-    controlsSrc4.includes('Whoever the candle favours at expiry profits'))
+  check('natural banner: locked until final 15 seconds',
+    controlsSrc4.includes('Natural candle — candle control opens in the last 15 seconds') &&
+    controlsSrc4.includes('never reaches height size'))
 
   // Behaviour: candle A controlled -> Auto suppressed at A only;
   // next candle B (he controls nothing) -> Auto decides again,
@@ -3002,6 +3006,147 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   check('chart does not rebuild on admin event snapshots',
     !tradeSrc.includes('marketEventsForChart') &&
     tradeSrc.includes('Admin events update the EXISTING candles in place'))
+}
+
+
+
+// Final-15-seconds press window (owner, 2026-12-30 17:41): candle
+// can be moved ONLY in the last 15s before close; pressed direction
+// becomes height size; before that height never happens and press
+// is impossible (buttons disabled + engine ignores early events).
+console.log('final-15s press window')
+{
+  const F = PRESS_FINAL_15S_FROM_MS + 60_000 // minute-aligned, new era
+  check('final-15s: window constant is 15 seconds', PRESS_FINAL_WINDOW_MS === 15_000)
+  check('final-15s: closed at 0:16 left, opens in 1s',
+    !pressWindowState(F + 44_000).open &&
+    pressWindowState(F + 44_000).msUntilOpen === 1_000 &&
+    !isPressAllowedAt(F + 44_000))
+  check('final-15s: open at exactly 0:15 left and through 0:00',
+    pressWindowState(F + 45_000).open && isPressAllowedAt(F + 45_000) &&
+    pressWindowState(F + 59_999).open)
+  check('final-15s: next candle locked again at its start',
+    !pressWindowState(F + 60_000).open &&
+    pressWindowState(F + 60_000).msUntilOpen === 45_000)
+  const mkPress = (atMs: number, dir: 'UP' | 'DOWN', seq: number) => ev({
+    id: buildDriftEventId('start', atMs, seq), direction: dir,
+    magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: atMs,
+    createdAtMs: atMs, marketId: 'nkb',
+  })
+  const closedBody = (events: MarketEvent[], bucketMs: number) => {
+    const chart = buildAdjustedChartCandles(
+      'USD/BDT (OTC)', 122.5, events, 60, bucketMs / 1000 + 60, bucketMs + 61_000, 10,
+    )
+    const c = chart[chart.length - 2]
+    return { candle: c, body: Math.abs(Math.log(c.close / c.open)) * 100 }
+  }
+  // Early presses (0:60/0:30/0:16 left) ignored completely.
+  for (const off of [0, 30, 44]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const early = [mkPress(F + off * 1000, dir, 600 + off)]
+      const { body } = closedBody(early, F)
+      check(`final-15s: press ${dir} at :${String(off).padStart(2, '0')} ignored, natural candle`,
+        driftSegments(early).length === 0 &&
+        activeDrift(early, F + 50_000) === null &&
+        adjustedPriceAtMs('USD/BDT (OTC)', 122.5, early, F + 50_000) ===
+          adjustedPriceAtMs('USD/BDT (OTC)', 122.5, [], F + 50_000) &&
+        body <= 0.081,
+        `body=${body}`)
+    }
+  }
+  // Press inside window reaches exact height at close, both dirs,
+  // incl. very late press at 0:01 left.
+  for (const off of [45, 50, 55, 59]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const press = [mkPress(F + off * 1000, dir, 700 + off)]
+      const { candle, body } = closedBody(press, F)
+      check(`final-15s: press ${dir} at :${off} closes exact height size`,
+        body >= 0.099 && body <= 0.101 &&
+        (dir === 'UP' ? candle.close > candle.open : candle.close < candle.open),
+        `body=${body} ${JSON.stringify(candle)}`)
+      // Height never before the window: price at 0:16 left is the
+      // untouched natural price.
+      check(`final-15s: press ${dir} at :${off} no height/move before window`,
+        adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, F + 44_999) ===
+          adjustedPriceAtMs('USD/BDT (OTC)', 122.5, [], F + 44_999))
+      // Background/fresh client identical (shared event only).
+      check(`final-15s: press ${dir} at :${off} fresh client identical`,
+        adjustedPriceAtMs('USD/BDT (OTC)', 122.5, [...press], F + 59_999) ===
+          adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, F + 59_999))
+    }
+  }
+  // Full height held before close for 0:15/0:10/0:05 presses.
+  for (const off of [45, 50, 55]) {
+    const press = [mkPress(F + off * 1000, 'UP', 800 + off)]
+    const live = buildAdjustedChartCandles(
+      'USD/BDT (OTC)', 122.5, press, 60, F / 1000, F + 59_000, 10,
+    ).at(-1)!
+    check(`final-15s: press at :${off} full height held at 0:01 left`,
+      Math.log(live.close / live.open) * 100 >= 0.099,
+      JSON.stringify(live))
+  }
+  // Opposite press inside window reverses to opposite height;
+  // excursion wick stays (permanent), total range bounded.
+  const reversal = [mkPress(F + 45_000, 'UP', 900), mkPress(F + 52_000, 'DOWN', 901)]
+  const rev = closedBody(reversal, F)
+  check('final-15s: opposite press inside window closes opposite height, wick permanent',
+    rev.candle.close < rev.candle.open && rev.body >= 0.099 && rev.body <= 0.101 &&
+    rev.candle.high > rev.candle.open &&
+    Math.log(rev.candle.high / rev.candle.low) * 100 <= 0.201,
+    `body=${rev.body} ${JSON.stringify(rev.candle)}`)
+  // Same-direction second press never doubles height.
+  const sameTwice = [mkPress(F + 45_000, 'UP', 910), mkPress(F + 50_000, 'UP', 911)]
+  check('final-15s: same-direction press again does not double height',
+    closedBody(sameTwice, F).body <= 0.101)
+  // Early opposite press cannot block/reverse the final move.
+  const earlyThenFinal = [mkPress(F + 30_000, 'DOWN', 920), mkPress(F + 50_000, 'UP', 921)]
+  const etf = closedBody(earlyThenFinal, F)
+  check('final-15s: early press ignored, final press decides height direction',
+    etf.candle.close > etf.candle.open && etf.body >= 0.099,
+    JSON.stringify(etf.candle))
+  // Next candle natural + locked: early press there ignored too.
+  const nextEarly = [mkPress(F + 50_000, 'UP', 930), mkPress(F + 70_000, 'DOWN', 931)]
+  check('final-15s: next candle natural, early press there ignored',
+    closedBody(nextEarly, F + 60_000).body <= 0.081 &&
+    !pressWindowState(F + 70_000).open)
+  // Monotonic final move (owner, 2026-12-30): after a press in
+  // the final 15s the candle moves ONLY in the pressed direction —
+  // no natural wiggle/pullback against the press, hold at height.
+  for (const off of [45, 50, 55, 59]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const press = [mkPress(F + off * 1000, dir, 950 + off)]
+      let prev = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, F + off * 1000)
+      let opposite = 0
+      for (let t = off * 1000 + 250; t < 60_000; t += 250) {
+        const price = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, F + t)
+        if (dir === 'UP' ? price < prev - 1e-12 : price > prev + 1e-12) opposite++
+        prev = price
+      }
+      check(`final-15s: press ${dir} at :${off} monotonic, zero opposite movement`,
+        opposite === 0, `oppositeSteps=${opposite}`)
+    }
+  }
+  // After an opposite reversal press, monotonic in the new direction.
+  {
+    let prev = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, reversal, F + 52_000)
+    let opposite = 0
+    for (let t = 52_250; t < 60_000; t += 250) {
+      const price = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, reversal, F + t)
+      if (price > prev + 1e-12) opposite++
+      prev = price
+    }
+    check('final-15s: after reversal press monotonic DOWN, zero opposite movement',
+      opposite === 0, `oppositeSteps=${opposite}`)
+  }
+  // UI + service guards.
+  const controlsSrcFinal = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  const eventsSrcFinal = readFileSync('src/services/marketEvents.ts', 'utf8')
+  check('final-15s: buttons disabled before window with countdown status',
+    controlsSrcFinal.includes('disabled={!market || !pressOpen}') &&
+    controlsSrcFinal.includes('Candle control opens in the last 15 seconds — opens in') &&
+    controlsSrcFinal.includes('pressWindowState(serverNowMs()).open'))
+  check('final-15s: service never writes an early press event',
+    eventsSrcFinal.includes('isPressAllowedAt(now)'))
 }
 
 
