@@ -1290,7 +1290,7 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   check('nav has no Live Totals option', !adminSrc.includes("label: 'Live Totals'"))
   check('old #live-totals hash lands on Candle Control', adminSrc.includes("raw === 'live-totals') return 'candle'"))
   const candleSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
-  const totalsAt = candleSrc.indexOf('Live totals — Real account')
+  const totalsAt = candleSrc.indexOf('Live totals')
   const marketAt = candleSrc.indexOf('{/* Market selector */}')
   check('live totals block renders above the market selector', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
   check(
@@ -3391,6 +3391,27 @@ console.log('final-15s press window')
   ], F2 + 60_001)
   check('live totals: settled trade drops out, no stale amount',
     ltAfter.upUsd === 0 && ltAfter.upCount === 0)
+  // Per-market totals (owner 2026-12-30 19:30): only the selected
+  // market's mot dollar shows; switching market switches totals.
+  const ltMarkets = [
+    trade({ id: 'm1', marketId: 'usd-bdt-otc', symbol: 'USD/BDT (OTC)', direction: 'UP', amountUsd: 10, expiryMs: F2 + 60_000, localTimeTrade: true }),
+    trade({ id: 'm2', marketId: 'usd-bdt-otc', symbol: 'USD/BDT (OTC)', direction: 'DOWN', amountUsd: 3, expiryMs: F2 + 60_000, localTimeTrade: true }),
+    trade({ id: 'm3', marketId: 'eur-usd-otc', symbol: 'EUR/USD (OTC)', direction: 'UP', amountUsd: 20, expiryMs: F2 + 60_000, localTimeTrade: true }),
+    trade({ id: 'm4', marketId: 'eur-usd-otc', symbol: 'EUR/USD (OTC)', direction: 'DOWN', amountUsd: 5, expiryMs: F2 + 60_000, localTimeTrade: true }),
+    trade({ id: 'm5', marketId: 'nkb', symbol: 'NKB', direction: 'UP', amountUsd: 100, expiryMs: F2 + 60_000, localTimeTrade: true }),
+  ]
+  const ltUsd = computeLiveTotals(ltMarkets, F2 + 30_000, 'usd-bdt-otc', 'USD/BDT (OTC)')
+  check('live totals: USD/BDT selected shows only USD/BDT $10/$3',
+    ltUsd.upUsd === 10 && ltUsd.upCount === 1 && ltUsd.downUsd === 3 && ltUsd.downCount === 1,
+    JSON.stringify(ltUsd))
+  const ltEur = computeLiveTotals(ltMarkets, F2 + 30_000, 'eur-usd-otc', 'EUR/USD (OTC)')
+  check('live totals: EUR/USD selected shows only EUR/USD $20/$5',
+    ltEur.upUsd === 20 && ltEur.upCount === 1 && ltEur.downUsd === 5 && ltEur.downCount === 1,
+    JSON.stringify(ltEur))
+  const ltNkb = computeLiveTotals(ltMarkets, F2 + 30_000, 'nkb', 'NKB')
+  check('live totals: NKB selected shows only NKB $100/$0',
+    ltNkb.upUsd === 100 && ltNkb.upCount === 1 && ltNkb.downUsd === 0 && ltNkb.downCount === 0,
+    JSON.stringify(ltNkb))
   // Market switch wiring: events/price/Moving are market-scoped.
   const candleSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   check('phantom: candle panel scopes events to selected market',
@@ -3400,6 +3421,8 @@ console.log('final-15s press window')
     candleSrc.includes('Total UP trades') &&
     candleSrc.includes('Total DOWN trades') &&
     !candleSrc.includes('Live totals paused'))
+  check('live totals: panel filters totals by selected market',
+    candleSrc.includes('computeLiveTotals(liveTrades, nowMs, activeMarketId'))
 }
 
 

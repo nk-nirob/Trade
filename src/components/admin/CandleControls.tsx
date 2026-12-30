@@ -472,9 +472,11 @@ export default function CandleControls() {
   // (owner screenshot 2026-12-30: USD/BDT selected, EUR/USD-level
   // price + stale Moving DOWN banner).
   const events = eventsMarketId === activeMarketId ? rawEvents : EMPTY_EVENTS
+  // Totals for the SELECTED market only (owner 2026-12-30):
+  // switching market switches the totals with it.
   const liveTotals = useMemo(
-    () => computeLiveTotals(liveTrades, nowMs),
-    [liveTrades, nowMs],
+    () => computeLiveTotals(liveTrades, nowMs, activeMarketId, market?.symbol),
+    [liveTrades, nowMs, activeMarketId, market?.symbol],
   )
 
   useEffect(() => {
@@ -868,9 +870,12 @@ export default function CandleControls() {
       </p>
 
       <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">
-        <h4 className="text-sm font-bold text-white">Live totals — Real account</h4>
+        <h4 className="text-sm font-bold text-white">
+          Live totals{market ? ` — ${market.symbol}` : ''} · Real account
+        </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Running local-time trades on Real accounts, all markets.
+          Running local-time trades on Real accounts in{' '}
+          {market ? market.symbol : 'the selected market'} only.
           Demo trades never count. Information only — totals never
           decide the candle.
         </p>

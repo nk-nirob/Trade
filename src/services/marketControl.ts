@@ -3694,17 +3694,31 @@ export interface LiveTotals {
 
 /**
  * Admin Live totals (owner, restored 2026-12-30): total running
- * Real-account local-time UP $ / DOWN $, information only — never
- * decides the candle. Settled/expired docs never count, so a
- * stale doc left by a disconnected client cannot inflate totals.
- * Demo trades are never published, so they can never appear here.
+ * Real-account local-time UP $ / DOWN $ for the SELECTED market
+ * only (owner 2026-12-30 19:30: jei market a trade newa hoise
+ * sudhu oi market er mot dollar show korbe), information only —
+ * never decides the candle. Settled/expired docs never count, so
+ * a stale doc left by a disconnected client cannot inflate
+ * totals. Demo trades are never published, so they can never
+ * appear here. Symbol match is accepted alongside marketId
+ * because live docs publish the slug id while a custom market's
+ * admin id can differ.
  */
 export function computeLiveTotals(
   trades: readonly LiveTradeDoc[],
   nowMs: number,
+  marketId?: string,
+  symbol?: string,
 ): LiveTotals {
   const totals: LiveTotals = { upUsd: 0, downUsd: 0, upCount: 0, downCount: 0 }
   for (const trade of trades) {
+    if (
+      marketId &&
+      trade.marketId !== marketId &&
+      !(symbol && trade.symbol === symbol)
+    ) {
+      continue
+    }
     if (trade.expiryMs <= nowMs) continue
     if (trade.localTimeTrade === false) continue
     if (!Number.isFinite(trade.amountUsd) || trade.amountUsd <= 0) continue
