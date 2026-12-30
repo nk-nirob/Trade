@@ -3782,12 +3782,19 @@ export function computeLiveTotals(
   const totals: LiveTotals = { upUsd: 0, downUsd: 0, upCount: 0, downCount: 0 }
   const currentBucketStartMs = Math.floor(nowMs / 60_000) * 60_000
   for (const trade of trades) {
-    if (
-      marketId &&
-      trade.marketId !== marketId &&
-      !(symbol && trade.symbol === symbol)
-    ) {
-      continue
+    if (marketId) {
+      // Any Admin-added market must total like the built-ins
+      // (owner 2026-12-31: custom "crypto" trades running, totals
+      // $0). Match on id, exact symbol, case-insensitive symbol,
+      // or either side's slug — a custom market's stored id, its
+      // symbol slug and its display case can all differ.
+      const matches =
+        trade.marketId === marketId ||
+        marketIdForSymbol(trade.symbol) === marketId ||
+        (symbol !== undefined &&
+          (trade.symbol.toLowerCase() === symbol.toLowerCase() ||
+            trade.marketId === marketIdForSymbol(symbol)))
+      if (!matches) continue
     }
     if (trade.expiryMs <= nowMs) continue
     // Bucket = the minute at whose close the trade expires.

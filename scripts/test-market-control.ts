@@ -4173,6 +4173,30 @@ console.log('final-15s press window')
     tradeSrc8.includes('const seriesPrice = adjustedPriceAtMs('))
   check('totals: Admin listener excludes stale expired docs',
     liveSrc2.includes("where('expiryMs', '>', serverNowMs() - 60_000)"))
+  // Owner 2026-12-31: custom "crypto", two $1 UP running, totals $0.
+  const cryptoTrade = {
+    id: 'ct2', uid: 'u1', marketId: 'crypto', symbol: 'crypto',
+    direction: 'UP' as const, amountUsd: 1, entryPrice: 2.3337,
+    expiryMs: bucketStart + 60_000, createdAtMs: bucketStart + 10_000,
+    timeframeSeconds: 60, localTimeTrade: true,
+  }
+  const cryptoTrade2 = { ...cryptoTrade, id: 'ct3' }
+  check('totals: custom crypto >30s left shows $2 / 2 running now',
+    computeLiveTotals([cryptoTrade, cryptoTrade2], bucketStart + 20_000, 'crypto', 'crypto').upUsd === 2 &&
+    computeLiveTotals([cryptoTrade, cryptoTrade2], bucketStart + 20_000, 'crypto', 'crypto').upCount === 2)
+  const cryptoLate = {
+    ...cryptoTrade, id: 'ct4',
+    expiryMs: bucketStart + 120_000, createdAtMs: bucketStart + 45_000,
+  }
+  check('totals: custom crypto last-30s hidden now, shows next candle',
+    computeLiveTotals([cryptoLate], bucketStart + 45_000, 'crypto', 'crypto').upUsd === 0 &&
+    computeLiveTotals([cryptoLate], bucketStart + 70_000, 'crypto', 'crypto').upUsd === 1)
+  check('totals: custom match by case/slug when id differs',
+    computeLiveTotals([{ ...cryptoTrade, marketId: 'custom-9' }], bucketStart + 20_000, 'crypto', 'Crypto').upUsd === 1 &&
+    computeLiveTotals([cryptoTrade], bucketStart + 20_000, 'nkb', 'NKB').upUsd === 0)
+  check('totals: publish retries rounds until expiry',
+    liveSrc2.includes('publishLiveTradeOnce') &&
+    liveSrc2.includes('deadlineMs'))
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`)

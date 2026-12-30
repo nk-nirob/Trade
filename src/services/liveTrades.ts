@@ -65,6 +65,22 @@ async function liveTradeToken(): Promise<string> {
 export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
   // Global quota backoff: no live-total writes during the pause.
   if (syncQuotaBackoffRemainingMs() > 0) return false
+  // Retry rounds until the trade expires (owner 2026-12-31:
+  // custom-market trades running, Admin totals $0): one failed
+  // ~5s round must not eat the trade from totals for its whole
+  // life, whatever market it is on. Same doc id every attempt,
+  // so retries are idempotent and never double-count.
+  const deadlineMs = Math.min(trade.expiryMs - 1_000, serverNowMs() + 90_000)
+  for (;;) {
+    const landed = await publishLiveTradeOnce(trade)
+    if (landed) return true
+    if (serverNowMs() + 2_500 >= deadlineMs) return false
+    if (syncQuotaBackoffRemainingMs() > 0) return false
+    await new Promise((resolve) => setTimeout(resolve, 2_500))
+  }
+}
+
+async function publishLiveTradeOnce(trade: LiveTradeDoc): Promise<boolean> {
   // Quota-aware: ONE logical write per Real trade placement
   // (+ one delete on settlement), same doc id on every path.
   // Delivery races SDK + direct REST + same-origin proxy in
