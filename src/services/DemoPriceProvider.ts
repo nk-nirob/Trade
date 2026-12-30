@@ -28,7 +28,7 @@ import type { Asset, PriceTick } from '../types'
 import type { PriceProvider } from './PriceProvider'
 import { OTC_PAIRS } from './otcPairs'
 import { priceAtSecond } from './deterministicPrice'
-import { adjustedPriceAtMs, findLatestMarket, marketIdForSymbol } from './marketControl'
+import { adjustedPriceAtMs, findLatestMarket, isDriftEvent, marketIdForSymbol } from './marketControl'
 import { getLatestMarketEvents, subscribeMarketEvents } from './marketEvents'
 import { subscribeMarketSettings } from './marketSettings'
 import { serverNowMs, subscribeServerClock } from './serverClock'
@@ -114,7 +114,21 @@ export class DemoPriceProvider implements PriceProvider {
       OTC_PAIRS.some((p) => p.symbol === symbol) ||
       this.baseOverrides.has(symbol)
     if (!isMarket || this.eventUnsubs.has(symbol)) return
-    const unsub = subscribeMarketEvents(marketIdForSymbol(symbol), () => {
+    const unsub = subscribeMarketEvents(marketIdForSymbol(symbol), (events) => {
+      // A final-15s press needs no extra tick: the Trade glide
+      // reads the event ref and moves the candle every frame.
+      // The duplicate tick forced a full page re-render +
+      // live-candle recompute in the same instant the press
+      // landed, freezing phones mid-glide (owner, 2026-12-30).
+      // GAP/other events still tick immediately.
+      const newest = events[events.length - 1]
+      if (
+        newest !== undefined &&
+        isDriftEvent(newest) &&
+        serverNowMs() - newest.executeAtMs < 20_000
+      ) {
+        return
+      }
       this.emitTick(symbol)
     })
     this.eventUnsubs.set(symbol, unsub)

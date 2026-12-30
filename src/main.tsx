@@ -73,6 +73,44 @@ if (import.meta.env.VITE_APP_MODE !== 'admin') {
   else if (window.location.pathname === '/') void import('./pages/Home')
 }
 
+// Stale-bundle convergence (owner, 2026-12-30): the service
+// worker file itself rarely changes, so an installed app / tab
+// left open across deploys kept running the OLD bundle — its
+// candle glide used the old speed cap and the pressed candle
+// never reached height size on the phone while desktop (fresh
+// load) was correct. Poll the shell (no-cache) for a new entry
+// asset and reload once when it changes.
+if (import.meta.env.PROD) {
+  const currentEntry = [...document.querySelectorAll('script[src]')]
+    .map((s) => s.getAttribute('src') ?? '')
+    .find((src) => /assets\/index-[^/]+\.js/.test(src))
+  if (currentEntry) {
+    const checkForNewBundle = () => {
+      if (document.hidden) return
+      void fetch('/', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.text() : ''))
+        .then((html) => {
+          const next = html.match(/assets\/index-[^"']+\.js/)?.[0]
+          if (!next || currentEntry.includes(next)) return
+          try {
+            const last = Number(
+              sessionStorage.getItem('cryptonixx:bundle-reload') ?? 0,
+            )
+            if (Date.now() - last < 300_000) return
+            sessionStorage.setItem(
+              'cryptonixx:bundle-reload',
+              String(Date.now()),
+            )
+          } catch { /* storage unavailable — reload once below */ }
+          window.location.reload()
+        })
+        .catch(() => {})
+    }
+    window.setInterval(checkForNewBundle, 60_000)
+    document.addEventListener('visibilitychange', checkForNewBundle)
+  }
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

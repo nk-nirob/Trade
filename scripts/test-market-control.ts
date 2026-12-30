@@ -2972,7 +2972,7 @@ console.log('one command one candle + gradual movement (2026-12-27)')
   const eventsCacheSrc = readFileSync('src/services/marketEvents.ts', 'utf8')
   check('refresh seeds events synchronously from local cache',
     eventsCacheSrc.includes('loadCachedEvents(marketId)') &&
-    eventsCacheSrc.includes('saveCachedEvents(channel.marketId'))
+    eventsCacheSrc.includes('scheduleSaveCachedEvents(channel.marketId'))
   const tradeSrcEarly = readFileSync('src/pages/Trade.tsx', 'utf8')
   check('backfill restarts when events land mid-backfill',
     tradeSrcEarly.includes('backfillEvents') &&
@@ -3089,10 +3089,9 @@ console.log('final-15s press window')
   // excursion wick stays (permanent), total range bounded.
   const reversal = [mkPress(F + 45_000, 'UP', 900), mkPress(F + 52_000, 'DOWN', 901)]
   const rev = closedBody(reversal, F)
-  check('final-15s: opposite press inside window closes opposite height, wick permanent',
+  check('final-15s: opposite press inside window closes opposite height, wickless',
     rev.candle.close < rev.candle.open && rev.body >= 0.099 && rev.body <= 0.101 &&
-    rev.candle.high > rev.candle.open &&
-    Math.log(rev.candle.high / rev.candle.low) * 100 <= 0.201,
+    rev.candle.high === rev.candle.open && rev.candle.low === rev.candle.close,
     `body=${rev.body} ${JSON.stringify(rev.candle)}`)
   // Same-direction second press never doubles height.
   const sameTwice = [mkPress(F + 45_000, 'UP', 910), mkPress(F + 50_000, 'UP', 911)]
@@ -3173,6 +3172,40 @@ console.log('final-15s press window')
         `body=${body} bigBlocks=${bigBlocks} maxStepShare=${totalMove ? maxStep / totalMove : 0}`)
     }
   }
+  // Wickless height candle (owner, 2026-12-30: "wick charai
+  // height candle hobe"): final-15s press candle is pure height
+  // body, high/low exactly at body ends, even pressed from the
+  // opposite excursion / after a reversal. Natural candles keep
+  // their wicks.
+  for (const off of [45, 55]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const opp = dir === 'UP' ? 'DOWN' : 'UP'
+      // Candle pushed opposite first, then pressed back: the long
+      // opposite wick from the excursion must not remain.
+      const fromOpposite = [
+        mkPress(F + 45_000, opp, 1000 + off),
+        mkPress(F + off * 1000 + (off === 45 ? 10_000 : 0), dir, 1100 + off),
+      ]
+      const { candle, body } = closedBody(fromOpposite, F)
+      check(`final-15s wickless: press ${dir} from ${opp} position closes height body, wick 0`,
+        body >= 0.099 && body <= 0.101 &&
+        candle.high === Math.max(candle.open, candle.close) &&
+        candle.low === Math.min(candle.open, candle.close),
+        `body=${body} ${JSON.stringify(candle)}`)
+      const single = [mkPress(F + off * 1000, dir, 1200 + off)]
+      const one = closedBody(single, F)
+      check(`final-15s wickless: single press ${dir} at :${off} wick 0`,
+        one.candle.high === Math.max(one.candle.open, one.candle.close) &&
+        one.candle.low === Math.min(one.candle.open, one.candle.close),
+        JSON.stringify(one.candle))
+    }
+  }
+  {
+    const natural = closedBody([], F)
+    check('final-15s wickless: unpressed candle keeps natural wick behaviour',
+      natural.candle.high >= Math.max(natural.candle.open, natural.candle.close) &&
+      natural.candle.low <= Math.min(natural.candle.open, natural.candle.close))
+  }
   // UI + service guards.
   const controlsSrcFinal = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   const eventsSrcFinal = readFileSync('src/services/marketEvents.ts', 'utf8')
@@ -3182,6 +3215,23 @@ console.log('final-15s press window')
     controlsSrcFinal.includes('pressWindowState(serverNowMs()).open'))
   check('final-15s: service never writes an early press event',
     eventsSrcFinal.includes('isPressAllowedAt(now)'))
+  // Phone-freeze guards (owner, 2026-12-30): press landing must
+  // not synchronously re-render the whole Trade page, backfill
+  // must not compete with the glide, no duplicate tick, cache
+  // save off the snapshot handler, stale bundle converges.
+  const tradeSrcFinal = readFileSync('src/pages/Trade.tsx', 'utf8')
+  const providerSrcFinal = readFileSync('src/services/DemoPriceProvider.ts', 'utf8')
+  const mainSrcFinal = readFileSync('src/main.tsx', 'utf8')
+  check('final-15s phone: press landing render is a transition, glide ref first',
+    tradeSrcFinal.includes('startTransition(() => setMarketEvents(events))'))
+  check('final-15s phone: backfill defers during final-15s glide',
+    tradeSrcFinal.includes('msToClose <= 16_000'))
+  check('final-15s phone: press landing fires no duplicate tick',
+    providerSrcFinal.includes('isDriftEvent(newest)'))
+  check('final-15s phone: events cache save deferred off snapshot handler',
+    eventsSrcFinal.includes('scheduleSaveCachedEvents(channel.marketId'))
+  check('final-15s phone: stale open bundle reloads onto new deploy',
+    mainSrcFinal.includes('cryptonixx:bundle-reload'))
   // Phone-lag regression (owner, 2026-12-30: press moved 2s then
   // stuck, no height, phone lag): with a long press history in
   // the newest-100 event window, a final-15s press still glides

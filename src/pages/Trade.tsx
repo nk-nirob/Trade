@@ -55,7 +55,7 @@
  *   across devices. Trading requires a signed-in Firebase account —
  *   the engine runs under the user's real uid, never a shared demo id.
  */
-import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { Fragment, Suspense, lazy, startTransition, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import {
   AreaSeries,
   BarSeries,
@@ -982,8 +982,15 @@ export default function Trade({
       return
     }
     return subscribeMarketEvents(selectedMarketId, (events) => {
+      // Ref first: the glide rAF reads it and the candle starts
+      // moving this frame. The state update re-renders this whole
+      // page (both layouts) — as a transition it can never block
+      // the glide frames on a phone (owner, 2026-12-30: phone
+      // stuck mid-glide, correct only in the last second). The
+      // in-place tail effect runs when the transition commits,
+      // still inside the final-15s window.
       marketEventsRef.current = events
-      setMarketEvents(events)
+      startTransition(() => setMarketEvents(events))
     })
   }, [selectedMarketId])
 
@@ -2532,6 +2539,15 @@ export default function Trade({
       }
       const buildSlice = () => {
         if (backfillCancelled) return
+        // Never compete with a final-15s press glide: idle slices
+        // forced by the 2s idle timeout landed mid-glide and
+        // froze the phone candle (owner, 2026-12-30). Deep
+        // history can wait until just after the close.
+        const msToClose = 60_000 - (serverNowMs() % 60_000)
+        if (msToClose <= 16_000) {
+          timerId = window.setTimeout(buildSlice, msToClose + 250)
+          return
+        }
         if (marketEventsRef.current !== backfillEvents) {
           // A press in the current minute cannot change the older
           // buckets being backfilled — restarting the whole

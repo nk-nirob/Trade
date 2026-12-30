@@ -217,6 +217,28 @@ function loadCachedEvents(marketId: string): MarketEvent[] {
   }
 }
 
+const pendingCacheSaves = new Map<string, readonly MarketEvent[]>()
+let cacheSaveTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Persist the snapshot cache OFF the snapshot handler: serialising
+ * 100 events to localStorage synchronously when a press landed
+ * blocked the phone main thread mid-glide (owner, 2026-12-30).
+ * Coalesced and deferred; the cache only seeds the next refresh.
+ */
+function scheduleSaveCachedEvents(
+  marketId: string,
+  events: readonly MarketEvent[],
+): void {
+  pendingCacheSaves.set(marketId, events)
+  if (cacheSaveTimer !== null) return
+  cacheSaveTimer = setTimeout(() => {
+    cacheSaveTimer = null
+    for (const [id, list] of pendingCacheSaves) saveCachedEvents(id, list)
+    pendingCacheSaves.clear()
+  }, 1_000)
+}
+
 function saveCachedEvents(marketId: string, events: readonly MarketEvent[]): void {
   try {
     window.localStorage.setItem(
@@ -382,7 +404,7 @@ function publishChannelEvents(channel: MarketEventChannel): void {
   if (fingerprint === channel.fingerprint) return
   channel.fingerprint = fingerprint
   channel.events = merged
-  saveCachedEvents(channel.marketId, channel.snapshotEvents)
+  scheduleSaveCachedEvents(channel.marketId, channel.snapshotEvents)
   channel.listeners.forEach((cb) => cb(merged))
 }
 
