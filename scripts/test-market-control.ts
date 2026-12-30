@@ -3971,5 +3971,79 @@ console.log('final-15s press window')
     eventsAck.includes('token = await tokenWithTimeout(true)'))
 }
 
+// Detached later candle (owner screenshot 2026-12-30 22:21:
+// Press UP not landed, pressed candle closed RED, a LATER green
+// candle rendered detached above the series, countdown 00:31).
+// Root cause: the tail effect pushed the repainted press candle
+// with series.update() — lightweight-charts throws "Cannot
+// update oldest data" for a non-latest bar without the
+// historicalUpdate flag, the catch swallowed it, so the red
+// candle stayed while the live candle's chained open shifted to
+// the press close. Engine continuity itself is exact at every
+// arrival delay; the chart push now flags historical bars.
+{
+  const F6 = PRESS_FINAL_15S_FROM_MS + 6000 * 60_000
+  const SYM6 = 'USD/BDT (OTC)'
+  const close6 = F6 + 60_000
+  const press6 = ev({
+    id: buildDriftEventId('start', close6 - 10_000, 9301),
+    direction: 'UP', magnitudePct: DRIFT_RATE_PCT_PER_10S,
+    executeAtMs: close6 - 10_000, createdAtMs: close6 - 10_000,
+    marketId: 'usd-bdt-otc', marketSymbol: SYM6,
+    candleCloseMs: close6,
+  })
+  for (const delaySec of [0, 3, 10, 30]) {
+    const arrivalMs = close6 + delaySec * 1000
+    const liveBucket = Math.floor(arrivalMs / 60_000) * 60
+    const chart = buildAdjustedChartCandles(
+      SYM6, 122.5, [press6], 60, liveBucket,
+      Math.max(arrivalMs, close6 + 29_000), 12,
+    )
+    const pressCandle = chart.find((c) => c.time === close6 / 1000 - 60)
+    const body6 = pressCandle
+      ? Math.log(pressCandle.close / pressCandle.open) * 100
+      : 0
+    let maxGap = 0
+    for (let i = 1; i < chart.length; i++) {
+      maxGap = Math.max(
+        maxGap, Math.abs(Math.log(chart[i].open / chart[i - 1].close)) * 100)
+    }
+    check(`detached: press UP arrival +${delaySec}s, candle green height attached`,
+      pressCandle !== undefined && body6 >= 0.099 && body6 <= 0.101 &&
+      maxGap <= 1e-9,
+      `body=${body6.toFixed(5)}% maxGap=${maxGap.toFixed(8)}%`)
+    // Excursion wick preserved: low stays at/below the open.
+    check(`detached: press UP arrival +${delaySec}s, wick preserved`,
+      pressCandle !== undefined && pressCandle.low <= pressCandle.open &&
+      pressCandle.high >= pressCandle.close)
+  }
+  // Consecutive presses, each arriving a candle late: still no gap.
+  const latePresses = [0, 1, 2].map((k) => ev({
+    id: buildDriftEventId('start', close6 + k * 60_000 - 10_000, 9310 + k),
+    direction: k % 2 === 0 ? 'UP' : 'DOWN',
+    magnitudePct: DRIFT_RATE_PCT_PER_10S,
+    executeAtMs: close6 + k * 60_000 - 10_000,
+    createdAtMs: close6 + k * 60_000 - 10_000,
+    marketId: 'usd-bdt-otc', marketSymbol: SYM6,
+    candleCloseMs: close6 + k * 60_000,
+  }))
+  const chartLate = buildAdjustedChartCandles(
+    SYM6, 122.5, latePresses, 60, close6 / 1000 + 180,
+    close6 + 210_000, 12,
+  )
+  let maxGapLate = 0
+  for (let i = 1; i < chartLate.length; i++) {
+    maxGapLate = Math.max(
+      maxGapLate,
+      Math.abs(Math.log(chartLate[i].open / chartLate[i - 1].close)) * 100)
+  }
+  check('detached: consecutive late presses, open == prev close everywhere',
+    maxGapLate <= 1e-9, `maxGap=${maxGapLate.toFixed(8)}%`)
+  const tradeSrc6 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('detached: tail push flags historical bars for series.update',
+    tradeSrc6.includes('historical = false') &&
+    tradeSrc6.includes('i < deduped.length - 1'))
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

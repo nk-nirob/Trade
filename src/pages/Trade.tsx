@@ -407,21 +407,36 @@ function previousBucketClose(
     : closedCandle(symbol, basePrice, bucket, timeframeSeconds).close
 }
 
-/** Push one (possibly updated) candle to the series in its current style. */
+/**
+ * Push one (possibly updated) candle to the series in its current
+ * style. `historical` must be true when the bar is NOT the latest:
+ * lightweight-charts update() throws "Cannot update oldest data"
+ * for an older bar without the historicalUpdate flag, and the
+ * tail effect's catch swallowed it — a press landing after its
+ * candle closed never repainted that (red) candle, while the
+ * live candle's chained open had already shifted to the press
+ * close, rendering detached above the series (owner screenshot
+ * 2026-12-30 22:21: Press UP not landed, candle closed red,
+ * later green candle detached).
+ */
 function pushCandle(
   series: ChartSeries,
   chartType: ChartType,
   candle: Candle,
   haCandle?: Candle,
+  historical = false,
 ): void {
   if (chartType === 'Area') {
-    ;(series as ISeriesApi<'Area'>).update({ time: candle.time, value: candle.close })
+    ;(series as ISeriesApi<'Area'>).update(
+      { time: candle.time, value: candle.close },
+      historical,
+    )
   } else if (chartType === 'Bars') {
-    ;(series as ISeriesApi<'Bar'>).update(candle)
+    ;(series as ISeriesApi<'Bar'>).update(candle, historical)
   } else if (chartType === 'Heiken Ashi') {
-    ;(series as ISeriesApi<'Candlestick'>).update(haCandle ?? candle)
+    ;(series as ISeriesApi<'Candlestick'>).update(haCandle ?? candle, historical)
   } else {
-    ;(series as ISeriesApi<'Candlestick'>).update(candle)
+    ;(series as ISeriesApi<'Candlestick'>).update(candle, historical)
   }
 }
 
@@ -2849,11 +2864,16 @@ export default function Trade({
         if (!series) continue
         try {
           for (let i = firstChangedIdx; i < deduped.length; i++) {
+            // Bars before the live one are historical updates: a
+            // press landing after its candle closed must repaint
+            // that candle (red -> green height) or the live
+            // candle, chained to the press close, detaches.
             pushCandle(
               series,
               chartTypeRef.current,
               deduped[i],
               haCandlesRef.current[i],
+              i < deduped.length - 1,
             )
           }
         } catch {
