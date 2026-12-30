@@ -1686,10 +1686,19 @@ export default function Trade({
   // wall-clock second boundary so countdowns flip on the second.
   // Twice a second re-rendered this whole page (both layouts) for
   // no visible gain and janked low-end phones (2026-12-21).
+  const lastTickNowRef = useRef(0)
   useEffect(() => {
     let timer = 0
     const tick = () => {
-      setNow(serverNowMs())
+      // The price tick already sets `now` in the same React batch
+      // as currentPrice/lastCandle (see tick handler). This timer
+      // is only a fallback when ticks stall: two full-page renders
+      // landing in the same frame every second starved the glide
+      // rAF on phones (owner, 2026-12-30: phone lag, candle
+      // sticks then catches up).
+      if (serverNowMs() - lastTickNowRef.current > 1_500) {
+        setNow(serverNowMs())
+      }
       timer = window.setTimeout(tick, 1000 - (serverNowMs() % 1000) + 5)
     }
     timer = window.setTimeout(tick, 1000 - (serverNowMs() % 1000) + 5)
@@ -2769,7 +2778,25 @@ export default function Trade({
           ),
         )
       }
-      smoothRef.current = null
+      // Keep the glide alive across a press landing (owner,
+      // 2026-12-30: move a little, then stop, then own way):
+      // nulling smoothRef here froze the displayed candle until
+      // the next 1s tick, and on a lagging phone the transition
+      // commit + tick starvation stretched that into seconds.
+      // Same bucket: swap in the exact candle, keep displayed.
+      if (
+        smoothRef.current !== null &&
+        smoothRef.current.bucketTime ===
+          (deduped[deduped.length - 1].time as number)
+      ) {
+        smoothRef.current = {
+          ...smoothRef.current,
+          exact: deduped[deduped.length - 1],
+          haExact: haCandlesRef.current[haCandlesRef.current.length - 1],
+        }
+      } else {
+        smoothRef.current = null
+      }
       setLastCandle(deduped[deduped.length - 1])
       const tailSeries = [seriesRef.current, mobileSeriesRef.current]
       for (const series of tailSeries) {
@@ -2812,7 +2839,19 @@ export default function Trade({
         ),
       )
     }
-    smoothRef.current = null
+    if (
+      smoothRef.current !== null &&
+      smoothRef.current.bucketTime ===
+        (deduped[deduped.length - 1].time as number)
+    ) {
+      smoothRef.current = {
+        ...smoothRef.current,
+        exact: deduped[deduped.length - 1],
+        haExact: haCandlesRef.current[haCandlesRef.current.length - 1],
+      }
+    } else {
+      smoothRef.current = null
+    }
     setLastCandle(deduped[deduped.length - 1])
     const type = chartTypeRef.current
     const instances = [
@@ -2849,6 +2888,8 @@ export default function Trade({
       demoPriceProvider.subscribe(p.symbol, (tick) => {
         priceMapRef.current.set(tick.symbol, tick.priceUsd)
         if (pairRef.current !== null && tick.symbol === pairRef.current.symbol) {
+          lastTickNowRef.current = tick.timestamp
+          setNow(tick.timestamp)
           setCurrentPrice(tick.priceUsd)
           // Roll the live candle forward in the selected timeframe's buckets.
           const series = seriesRef.current

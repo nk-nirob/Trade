@@ -3041,7 +3041,7 @@ console.log('final-15s press window')
     return { candle: c, body: Math.abs(Math.log(c.close / c.open)) * 100 }
   }
   // Early presses (0:60/0:30/0:16 left) ignored completely.
-  for (const off of [0, 30, 44]) {
+  for (const off of [0, 30, 41]) {
     for (const dir of ['UP', 'DOWN'] as const) {
       const early = [mkPress(F + off * 1000, dir, 600 + off)]
       const { body } = closedBody(early, F)
@@ -3206,6 +3206,53 @@ console.log('final-15s press window')
       natural.candle.high >= Math.max(natural.candle.open, natural.candle.close) &&
       natural.candle.low <= Math.min(natural.candle.open, natural.candle.close))
   }
+  // Clock skew + event delay (owner, 2026-12-30: body never
+  // reached height, move a little then own way): Admin clock 3s
+  // slow timestamps the press at close-18s with the intended
+  // close carried explicitly — glide starts at close-15s (no
+  // height/move before the window) and body closes exact height.
+  for (const off of [45, 50, 55]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const opp = dir === 'UP' ? 'DOWN' : 'UP'
+      const skewed = [
+        ...(off > 45 ? [mkPress(F + 45_000, opp, 4000 + off)] : []),
+        {
+          ...mkPress(F + off * 1000 - 3_000, dir, 4100 + off),
+          candleCloseMs: F + 60_000,
+        },
+      ]
+      const { body } = closedBody(skewed, F)
+      check(`final-15s skew: press ${dir} at 0:${60 - off} left, admin clock -3s, body height`,
+        body >= 0.099 && body <= 0.101,
+        `body=${body.toFixed(5)}%`)
+      // No movement before the window opens despite early stamp.
+      const onlySkewed = [skewed[skewed.length - 1]]
+      check(`final-15s skew: press ${dir} at 0:${60 - off} left, no move before window`,
+        adjustedPriceAtMs('USD/BDT (OTC)', 122.5, onlySkewed, F + 44_999) ===
+          adjustedPriceAtMs('USD/BDT (OTC)', 122.5, [], F + 44_999))
+      // Event arrival delayed 3s: from arrival onward sampled
+      // movement is monotonic in the pressed direction and the
+      // close body is exact height (glide is a function of the
+      // press instant, arrival only reveals it).
+      let prev = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, skewed, F + off * 1000 + 3_000)
+      let opposite = 0
+      let flat = 0
+      for (let t = off * 1000 + 3_250; t < 59_000; t += 250) {
+        const price = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, skewed, F + t)
+        if (dir === 'UP' ? price < prev - 1e-12 : price > prev + 1e-12) opposite++
+        if (Math.abs(price - prev) < 1e-12) flat++
+        prev = price
+      }
+      check(`final-15s delay: press ${dir} at 0:${60 - off} left, event +3s late, monotonic no stick`,
+        opposite === 0 && flat === 0,
+        `opposite=${opposite} flat=${flat} body=${body.toFixed(5)}%`)
+    }
+  }
+  // Built-in market id paths: Admin and Trade derive the same id.
+  check('final-15s: built-in market ids match Admin/Trade paths',
+    marketIdForSymbol('USD/BDT (OTC)') === 'usd-bdt-otc' &&
+    marketIdForSymbol('EUR/USD (OTC)') === 'eur-usd-otc' &&
+    marketIdForSymbol('NKB') === 'nkb')
   // UI + service guards.
   const controlsSrcFinal = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   const eventsSrcFinal = readFileSync('src/services/marketEvents.ts', 'utf8')
@@ -3232,6 +3279,13 @@ console.log('final-15s press window')
     eventsSrcFinal.includes('scheduleSaveCachedEvents(channel.marketId'))
   check('final-15s phone: stale open bundle reloads onto new deploy',
     mainSrcFinal.includes('cryptonixx:bundle-reload'))
+  check('final-15s: press write carries candleCloseMs and retries long',
+    eventsSrcFinal.includes('candleCloseMs,\n    }, input.action === \'start\')') &&
+    eventsSrcFinal.includes('30_000, 30_000'))
+  check('final-15s phone: glide ref preserved across press landing',
+    tradeSrcFinal.includes('Keep the glide alive across a press landing'))
+  check('final-15s phone: clock render batched with price tick',
+    tradeSrcFinal.includes('lastTickNowRef.current = tick.timestamp'))
   // Phone-lag regression (owner, 2026-12-30: press moved 2s then
   // stuck, no height, phone lag): with a long press history in
   // the newest-100 event window, a final-15s press still glides

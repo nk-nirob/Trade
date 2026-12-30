@@ -168,8 +168,20 @@ const commandGate = new CandleCommandGate()
 async function writeEventWithRetry(
   ref: ReturnType<typeof doc>,
   data: Record<string, unknown>,
+  longRetry = false,
 ): Promise<void> {
-  const delaysMs = [0, 300, 800]
+  // Press writes retry for ~90s (owner, 2026-12-30: candle moved
+  // a little then went its own way): a transient quota/network
+  // failure used to exhaust 1.1s of retries, the optimistic press
+  // was removed and the candle reverted mid-glide. The optimistic
+  // event stays published while retrying, so this device keeps
+  // gliding to height and every other device converges the
+  // instant a retry lands — even after the close, the event
+  // timestamp is inside the window so the closed candle and
+  // settlement recompute to the exact height body.
+  const delaysMs = longRetry
+    ? [0, 300, 800, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000]
+    : [0, 300, 800]
   let lastError: unknown = null
   for (const delayMs of delaysMs) {
     if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
@@ -835,6 +847,10 @@ export async function driftEvent(input: {
   // Stop events carry the smallest valid magnitude; the price
   // engine reads only the id + timestamp for a stop.
   const magnitudePct = input.action === 'start' ? DRIFT_RATE_PCT_PER_10S : 0.01
+  // Intended candle close, carried explicitly so a few seconds
+  // of Admin/phone clock skew cannot reject or misplace the
+  // press (rules already allow candleCloseMs; no publish needed).
+  const candleCloseMs = Math.floor(now / 60_000) * 60_000 + 60_000
   const event: MarketEvent = {
     id: eventId,
     direction: input.direction,
@@ -847,6 +863,7 @@ export async function driftEvent(input: {
     executedAtMs: now,
     marketId: input.marketId,
     marketSymbol: input.marketSymbol,
+    candleCloseMs,
   }
   // Optimistic local publish, same as candle taps: this browser's
   // Admin status shows the drift state on tap. Removed if the
@@ -868,7 +885,8 @@ export async function driftEvent(input: {
       executedAtMs: now,
       marketId: input.marketId,
       marketSymbol: input.marketSymbol,
-    })
+      candleCloseMs,
+    }, input.action === 'start')
   } catch (err) {
     channel.optimisticEvents.delete(eventId)
     publishChannelEvents(channel)

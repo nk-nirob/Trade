@@ -806,35 +806,65 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
   for (const event of driftEvents) {
     const parsed = parseDriftEventId(event.id)
     if (parsed === null) continue
-    // Final-15s rule: a press start before the window is ignored
-    // completely — it creates no segment, reverses nothing, and
-    // can never make height size early (old-client safety).
+    // Intended candle close: the press write now carries it
+    // explicitly (candleCloseMs, already rules-allowed), so a
+    // device clock a few seconds off cannot move the press into
+    // the wrong candle or get it rejected as "before the window"
+    // (owner, 2026-12-30: press moved a little, then candle went
+    // its own way and body never reached height size). Legacy
+    // events derive the close from the timestamp.
+    const derivedCloseMs =
+      Math.floor(event.executeAtMs / 60_000) * 60_000 + 60_000
+    const declaredCloseMs =
+      event.candleCloseMs !== undefined &&
+      Number.isFinite(event.candleCloseMs) &&
+      event.candleCloseMs % 60_000 === 0 &&
+      event.executeAtMs >= event.candleCloseMs - 20_000 &&
+      event.executeAtMs <= event.candleCloseMs + 5_000
+        ? event.candleCloseMs
+        : null
+    const minuteCloseMs = declaredCloseMs ?? derivedCloseMs
+    const finalEra =
+      event.executeAtMs >= PRESS_FINAL_15S_FROM_MS ||
+      minuteCloseMs > PRESS_FINAL_15S_FROM_MS
+    // Final-15s rule: a press start well before the window is
+    // ignored completely — it creates no segment, reverses
+    // nothing, and can never make height size early (old-client
+    // safety). A 3s tolerance absorbs Admin/phone clock skew:
+    // the glide still STARTS at the window open (close-15s), so
+    // height size never forms before the final 15 seconds, but a
+    // skewed timestamp no longer eats the whole press.
     if (
       parsed.action === 'start' &&
-      event.executeAtMs >= PRESS_FINAL_15S_FROM_MS &&
-      !pressWindowState(event.executeAtMs).open
+      finalEra &&
+      event.executeAtMs < minuteCloseMs - PRESS_FINAL_WINDOW_MS - 3_000
     ) {
       continue
     }
+    const segmentStartMs =
+      parsed.action === 'start' && finalEra
+        ? Math.min(
+            Math.max(event.executeAtMs, minuteCloseMs - PRESS_FINAL_WINDOW_MS),
+            minuteCloseMs - 100,
+          )
+        : event.executeAtMs
     if (open !== null) {
       // A stop/reverse in a LATER candle must not stretch this
       // segment past its own candle close: the press ended at the
       // close and the next candle ran naturally.
       open.endMs =
         open.endMs !== null
-          ? Math.min(open.endMs, event.executeAtMs)
-          : event.executeAtMs
+          ? Math.min(open.endMs, segmentStartMs)
+          : segmentStartMs
       segments.push(open)
       open = null
     }
     if (parsed.action === 'start') {
-      const minuteCloseMs =
-        Math.floor(event.executeAtMs / 60_000) * 60_000 + 60_000
       const heightTarget = event.executeAtMs >= PRESS_HEIGHT_TARGET_FROM_MS
       open = {
         direction: event.direction,
         ratePct: driftRateForEvent(event),
-        startMs: event.executeAtMs,
+        startMs: segmentStartMs,
         // Press control is per-candle (owner, 2026-12-28): the move
         // holds to this candle's close (at the height limit if
         // reached, never beyond), then the next candle runs
@@ -847,7 +877,7 @@ function computeDriftSegments(events: readonly MarketEvent[]): DriftSegment[] {
         rangeCap: event.executeAtMs >= PRESS_RANGE_CAP_FROM_MS,
         separateWickBody: event.executeAtMs >= PRESS_SEPARATE_WICK_FROM_MS,
         controlledSpeed: event.executeAtMs >= PRESS_CONTROLLED_SPEED_FROM_MS,
-        finalWindowOnly: event.executeAtMs >= PRESS_FINAL_15S_FROM_MS,
+        finalWindowOnly: finalEra,
         closeMs: heightTarget ? minuteCloseMs : null,
       }
     }
