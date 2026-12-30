@@ -2115,9 +2115,63 @@ function rawEventMultiplier(events: readonly MarketEvent[], atMs: number): numbe
 }
 
 const MINUTE_MS = 60_000
-const minuteBaseCache = new WeakMap<
-  readonly MarketEvent[],
-  { length: number; bases: Map<number, number> }
+
+/**
+ * Earliest instant whose price can differ between two event sets
+ * (added / removed / changed applied events), or Infinity when
+ * the applied sets are identical. Phone-lag fix (owner,
+ * 2026-12-30: "phone lag dey", candle stuck after a press): the
+ * minute chains below used to restart from the hard-cap cutoff
+ * (days of minutes) on EVERY new snapshot/press, freezing a
+ * phone for seconds while desktop coped. A press in the current
+ * minute cannot change any earlier minute's chained value, so
+ * caches now keep every minute up to the earliest change and
+ * only re-walk from there — identical results, no freeze.
+ */
+function earliestChangedAffectsMs(
+  prev: readonly MarketEvent[],
+  next: readonly MarketEvent[],
+): number {
+  if (prev === next) return Number.POSITIVE_INFINITY
+  const fingerprint = (e: MarketEvent) =>
+    `${e.executeAtMs}:${e.direction}:${e.magnitudePct}:${e.status}:${e.candleCloseMs ?? ''}`
+  const prevById = new Map<string, MarketEvent>()
+  for (const e of prev) if (isAppliedEvent(e)) prevById.set(e.id, e)
+  let earliest = Number.POSITIVE_INFINITY
+  const seen = new Set<string>()
+  for (const e of next) {
+    if (!isAppliedEvent(e)) continue
+    seen.add(e.id)
+    const old = prevById.get(e.id)
+    if (old === undefined || fingerprint(old) !== fingerprint(e)) {
+      earliest = Math.min(
+        earliest,
+        eventAffectsFromMs(e),
+        old === undefined ? Number.POSITIVE_INFINITY : eventAffectsFromMs(old),
+      )
+    }
+  }
+  for (const [id, e] of prevById) {
+    if (!seen.has(id)) earliest = Math.min(earliest, eventAffectsFromMs(e))
+  }
+  return earliest
+}
+
+/** Drop chained minute values after the minute containing `fromMs`. */
+function invalidateMinuteChain(
+  chain: Map<number, number>,
+  fromMs: number,
+): void {
+  if (!Number.isFinite(fromMs)) return
+  const keepThrough = Math.floor((fromMs - 1) / MINUTE_MS) * MINUTE_MS
+  for (const minute of [...chain.keys()]) {
+    if (minute > keepThrough) chain.delete(minute)
+  }
+}
+
+const minuteBaseCache = new Map<
+  string,
+  { events: readonly MarketEvent[]; bases: Map<number, number> }
 >()
 
 /**
@@ -2139,10 +2193,18 @@ function appliedMultiplierAtMinuteStart(
   if (!Number.isFinite(earliest) || minuteStartMs <= earliest) {
     return rawEventMultiplier(events, minuteStartMs)
   }
-  let cache = minuteBaseCache.get(events)
-  if (cache === undefined || cache.length !== events.length) {
-    cache = { length: events.length, bases: new Map() }
-    minuteBaseCache.set(events, cache)
+  const cacheKey = `${events[0]?.marketId ?? ''}|${events[0]?.marketSymbol ?? ''}`
+  let cache = minuteBaseCache.get(cacheKey)
+  if (cache === undefined) {
+    if (minuteBaseCache.size > 8) minuteBaseCache.clear()
+    cache = { events, bases: new Map() }
+    minuteBaseCache.set(cacheKey, cache)
+  } else if (cache.events !== events) {
+    invalidateMinuteChain(
+      cache.bases,
+      earliestChangedAffectsMs(cache.events, events),
+    )
+    cache.events = events
   }
   const hit = cache.bases.get(minuteStartMs)
   if (hit !== undefined) return hit
@@ -2273,6 +2335,8 @@ interface ClosePin {
   controlledSpeed?: boolean
   /** Press pins: final-15s adaptive glide to exact height. */
   finalWindowOnly?: boolean
+  /** Press pins: start of the next same-candle press (supersedes). */
+  supersededFromMs?: number
 }
 
 interface ClosePinDetail {
@@ -2366,6 +2430,17 @@ function closePins(events: readonly MarketEvent[]): ClosePin[] {
   pins.sort(
     (a, b) => a.candleCloseMs - b.candleCloseMs || a.startMs - b.startMs,
   )
+  // Precompute supersession once: rawAdjustedPriceAtMs used to
+  // scan every pin for every press pin on EVERY price call
+  // (O(pins^2) per tick sample — phone lag with long history).
+  {
+    const nextStartByClose = new Map<number, number>()
+    for (let i = pins.length - 1; i >= 0; i--) {
+      if (pins[i].kind !== 'press') continue
+      pins[i].supersededFromMs = nextStartByClose.get(pins[i].candleCloseMs)
+      nextStartByClose.set(pins[i].candleCloseMs, pins[i].startMs)
+    }
+  }
   closePinsCache.set(events, { length: events.length, pins })
   return pins
 }
@@ -2385,6 +2460,18 @@ function closePinFactors(
   const cached = byKey.get(key)
   if (cached !== undefined && cached.length === events.length) return cached.factors
   const factors: ClosePinDetail[] = []
+  // Final press pin index per candle, precomputed once: the old
+  // per-pin scan made factor building O(pins^3) with a long event
+  // history, a visible hitch on phones at every snapshot.
+  const nextPressIndex: number[] = new Array(pins.length).fill(-1)
+  {
+    const nextByClose = new Map<number, number>()
+    for (let index = pins.length - 1; index >= 0; index--) {
+      if (pins[index].kind !== 'press') continue
+      nextPressIndex[index] = nextByClose.get(pins[index].candleCloseMs) ?? -1
+      nextByClose.set(pins[index].candleCloseMs, index)
+    }
+  }
   for (let pinIndex = 0; pinIndex < pins.length; pinIndex++) {
     const pin = pins[pinIndex]
     // Earlier-pin multiplier for each reference instant. A press
@@ -2402,13 +2489,7 @@ function closePinFactors(
     // pin's start price the immediately preceding same-candle
     // press (the one being reversed) is the applying offset.
     const isFinalPressOfCandle = (j: number): boolean =>
-      !pins.some(
-        (other, k) =>
-          k > j &&
-          k < pinIndex &&
-          other.kind === 'press' &&
-          other.candleCloseMs === pins[j].candleCloseMs,
-      )
+      nextPressIndex[j] === -1 || nextPressIndex[j] >= pinIndex
     let earlierPinFactor = 1
     let startPinFactor = 1
     for (let j = 0; j < pinIndex; j++) {
@@ -2671,13 +2752,8 @@ function rawAdjustedPriceAtMs(
       if (atMs < pin.terminateMs) continue
       // A later press in the same candle supersedes this pin's
       // frozen offset from its start instant onward.
-      const superseded = pins.some(
-        (other, j) =>
-          j > i &&
-          other.kind === 'press' &&
-          other.candleCloseMs === pin.candleCloseMs &&
-          other.startMs <= atMs,
-      )
+      const superseded =
+        pin.supersededFromMs !== undefined && pin.supersededFromMs <= atMs
       if (!superseded) price *= factors[i].frozenFactor
       continue
     }
@@ -2741,10 +2817,15 @@ function minuteBodyCapPct(
     : NATURAL_BODY_CAP_PCT
 }
 
-// Keyed by event-set signature (not array identity) so a fresh
-// Firestore snapshot of the same events reuses the chained refs
-// instead of re-walking every minute since the cutoff.
-const minuteReferenceCache = new Map<string, Map<number, number>>()
+// Chained refs survive a new snapshot/press: only minutes after
+// the earliest changed event are dropped (see
+// earliestChangedAffectsMs) instead of re-walking every minute
+// since the hard-cap cutoff on each press — that re-walk froze
+// phones for seconds (owner, 2026-12-30).
+const minuteReferenceCache = new Map<
+  string,
+  { events: readonly MarketEvent[]; refs: Map<number, number> }
+>()
 
 /**
  * Displayed open reference for a minute: the previous minute's
@@ -2759,13 +2840,20 @@ function minuteOpenReference(
   events: readonly MarketEvent[],
   minuteStartMs: number,
 ): number {
-  const key = `${eventsSignature(events)}|${symbol}|${basePrice}`
-  let refs = minuteReferenceCache.get(key)
-  if (refs === undefined) {
+  const key = `${symbol}|${basePrice}`
+  let entry = minuteReferenceCache.get(key)
+  if (entry === undefined) {
     if (minuteReferenceCache.size > 8) minuteReferenceCache.clear()
-    refs = new Map()
-    minuteReferenceCache.set(key, refs)
+    entry = { events, refs: new Map() }
+    minuteReferenceCache.set(key, entry)
+  } else if (entry.events !== events) {
+    invalidateMinuteChain(
+      entry.refs,
+      earliestChangedAffectsMs(entry.events, events),
+    )
+    entry.events = events
   }
+  const refs = entry.refs
   const hit = refs.get(minuteStartMs)
   if (hit !== undefined) return hit
   let startMinute = HARD_BODY_CAP_FROM_MS
@@ -3223,22 +3311,47 @@ const adjustedCache = new Map<string, DeterministicCandle>()
  */
 
 /**
- * Signature of the applied-event set, cached by array identity:
- * building 2000 adjusted candles used to re-filter/map/sort/join
- * the whole event list for EVERY candle's cache key — on a phone
- * with a long Admin event history that alone froze entry.
+ * Signature of only the applied events that can affect a bucket
+ * ending at `untilMs`. A press in the current minute must not
+ * invalidate every cached closed candle / backfill slice (phone
+ * freeze, owner 2026-12-30): earlier closed candles are pure
+ * functions of the events affecting their own bucket, so their
+ * cache entries survive a new press untouched.
  */
-const eventsSignatureCache = new WeakMap<readonly MarketEvent[], string>()
+const eventsBeforeCache = new WeakMap<
+  readonly MarketEvent[],
+  { affects: number[]; parts: string[]; byCount: Map<number, string> }
+>()
 
-function eventsSignature(events: readonly MarketEvent[]): string {
-  const cached = eventsSignatureCache.get(events)
-  if (cached !== undefined) return cached
-  const signature = events
-    .filter(isAppliedEvent)
-    .map((e) => `${e.id}:${e.executeAtMs}:${e.direction}:${e.magnitudePct}:${e.status}`)
-    .sort()
-    .join('|')
-  eventsSignatureCache.set(events, signature)
+function eventsSignatureBefore(
+  events: readonly MarketEvent[],
+  untilMs: number,
+): string {
+  let entry = eventsBeforeCache.get(events)
+  if (entry === undefined) {
+    const applied = events
+      .filter(isAppliedEvent)
+      .map((e) => ({
+        affects: eventAffectsFromMs(e),
+        part: `${e.id}:${e.executeAtMs}:${e.direction}:${e.magnitudePct}:${e.status}`,
+      }))
+      .sort((a, b) => a.affects - b.affects || (a.part < b.part ? -1 : 1))
+    entry = {
+      affects: applied.map((a) => a.affects),
+      parts: applied.map((a) => a.part),
+      byCount: new Map(),
+    }
+    eventsBeforeCache.set(events, entry)
+  }
+  let count = 0
+  while (count < entry.affects.length && entry.affects[count] < untilMs) {
+    count++
+  }
+  let signature = entry.byCount.get(count)
+  if (signature === undefined) {
+    signature = entry.parts.slice(0, count).join('|')
+    entry.byCount.set(count, signature)
+  }
   return signature
 }
 
@@ -3255,7 +3368,7 @@ export function adjustedClosedCandle(
   bucketStartSec: number,
   bucketSeconds: number,
 ): DeterministicCandle {
-  const key = `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${eventsSignature(events)}|${bucketSeconds}|${bucketStartSec}`
+  const key = `${symbol}|${basePrice}|${uploadedChartFingerprint(symbol)}|${eventsSignatureBefore(events, (bucketStartSec + bucketSeconds) * 1000)}|${bucketSeconds}|${bucketStartSec}`
   const cached = adjustedCache.get(key)
   if (cached !== undefined) return { ...cached }
 

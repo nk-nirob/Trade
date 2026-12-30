@@ -2095,8 +2095,17 @@ export default function Trade({
   useEffect(() => {
     let raf = 0
     // Low-end phones glide at ~30fps instead of every frame —
-    // still smooth, half the per-frame chart work.
-    const frameIntervalMs = deviceCapability().glideFrameIntervalMs
+    // still smooth, half the per-frame chart work. Phone-width
+    // screens get the same cap even when core/memory hints look
+    // strong (owner, 2026-12-30: "phone lag dey" — many phones
+    // report 8 cores yet jank under per-frame chart redraws).
+    const phoneWidth =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(max-width: 767px)').matches
+    const frameIntervalMs = Math.max(
+      deviceCapability().glideFrameIntervalMs,
+      phoneWidth ? 33 : 0,
+    )
     let lastFrameMs = 0
     // The two exact endpoint prices only change once a second (or
     // when a new Admin event lands); recomputing them — an event
@@ -2524,8 +2533,21 @@ export default function Trade({
       const buildSlice = () => {
         if (backfillCancelled) return
         if (marketEventsRef.current !== backfillEvents) {
+          // A press in the current minute cannot change the older
+          // buckets being backfilled — restarting the whole
+          // backfill on every press made slices compete with the
+          // final-15s glide and froze phones (owner, 2026-12-30).
+          // Restart only when an event affecting the backfill
+          // range itself changed.
+          const relevant = (list: MarketEvent[]) =>
+            list
+              .filter((e) => eventAffectsFromMs(e) < oldestInitial * 1000)
+              .map((e) => `${e.id}|${e.status}|${e.executeAtMs}`)
+              .join(';')
+          if (relevant(marketEventsRef.current) !== relevant(backfillEvents)) {
+            built = 0
+          }
           backfillEvents = marketEventsRef.current
-          built = 0
         }
         const sliceStart = performance.now()
         // Re-evaluate per slice: events/upload may have landed after
@@ -2697,6 +2719,60 @@ export default function Trade({
       )
     })
     if (!changed) return
+    // Phone-lag fix (owner, 2026-12-30): a press landing used to
+    // continuity-enforce + cap + HA-recompute + setData all 2000
+    // candles on the phone, freezing the glide for seconds. A
+    // final-15s press only changes the last bucket or two, so
+    // update just that tail in place with identical values.
+    const firstChangedIdx = next.findIndex((c) => (c.time as number) >= fromSec)
+    const tailCount = firstChangedIdx === -1 ? 0 : next.length - firstChangedIdx
+    if (tailCount > 0 && tailCount <= 4 && firstChangedIdx > 0) {
+      const deduped = candles.slice()
+      for (let i = firstChangedIdx; i < next.length; i++) {
+        const prevClose = deduped[i - 1].close
+        const c = next[i]
+        deduped[i] = capPressCandleRange(
+          {
+            ...c,
+            open: prevClose,
+            high: Math.max(c.high, prevClose, c.close),
+            low: Math.min(c.low, prevClose, c.close),
+          },
+          marketEvents,
+          (c.time as number) * 1000,
+          tf,
+        )
+      }
+      candlesRef.current = deduped
+      if (chartTypeRef.current === 'Heiken Ashi') {
+        haCandlesRef.current = computeHeikenAshi(
+          deduped,
+          haWarmupCandles(
+            livePair.symbol, livePair.basePrice, marketEvents, tf,
+            deduped[0].time as number,
+          ),
+        )
+      }
+      smoothRef.current = null
+      setLastCandle(deduped[deduped.length - 1])
+      const tailSeries = [seriesRef.current, mobileSeriesRef.current]
+      for (const series of tailSeries) {
+        if (!series) continue
+        try {
+          for (let i = firstChangedIdx; i < deduped.length; i++) {
+            pushCandle(
+              series,
+              chartTypeRef.current,
+              deduped[i],
+              haCandlesRef.current[i],
+            )
+          }
+        } catch {
+          /* chart removed mid-update — the next build reseeds */
+        }
+      }
+      return
+    }
     const dedupedRaw = dedupeCandlesByTime(next)
     const deduped = enforceCandleContinuity(
       dedupedRaw,
@@ -2708,16 +2784,18 @@ export default function Trade({
       capPressCandleRange(c, marketEvents, (c.time as number) * 1000, tf),
     )
     candlesRef.current = deduped
-    haCandlesRef.current =
-      chartTypeRef.current === 'Heiken Ashi'
-        ? computeHeikenAshi(
-            deduped,
-            haWarmupCandles(
-              livePair.symbol, livePair.basePrice, marketEvents, tf,
-              deduped[0].time as number,
-            ),
-          )
-        : computeHeikenAshi(deduped)
+    // HA series only matters when HA is displayed; recomputing
+    // 2000 HA candles on every event snapshot janked phones.
+    // Switching to HA rebuilds the chart (and HA) anyway.
+    if (chartTypeRef.current === 'Heiken Ashi') {
+      haCandlesRef.current = computeHeikenAshi(
+        deduped,
+        haWarmupCandles(
+          livePair.symbol, livePair.basePrice, marketEvents, tf,
+          deduped[0].time as number,
+        ),
+      )
+    }
     smoothRef.current = null
     setLastCandle(deduped[deduped.length - 1])
     const type = chartTypeRef.current

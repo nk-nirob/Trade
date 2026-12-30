@@ -3182,6 +3182,51 @@ console.log('final-15s press window')
     controlsSrcFinal.includes('pressWindowState(serverNowMs()).open'))
   check('final-15s: service never writes an early press event',
     eventsSrcFinal.includes('isPressAllowedAt(now)'))
+  // Phone-lag regression (owner, 2026-12-30: press moved 2s then
+  // stuck, no height, phone lag): with a long press history in
+  // the newest-100 event window, a final-15s press still glides
+  // monotonic to exact height, and adding the press must not
+  // change any earlier minute's price/closed candle (the
+  // incremental minute-chain caches rely on this).
+  {
+    const H = F + 40 * 60_000
+    const history: MarketEvent[] = []
+    let seq = 2000
+    for (let m = 40; m >= 1; m--) {
+      const bucket = H - m * 60_000
+      history.push(mkPress(bucket + 48_000, m % 2 ? 'UP' : 'DOWN', seq++))
+      if (m % 4 === 0) history.push(mkPress(bucket + 52_000, m % 2 ? 'DOWN' : 'UP', seq++))
+    }
+    const beforeOld = adjustedClosedCandle(
+      'USD/BDT (OTC)', 122.5, history, H / 1000 - 3600, 60,
+    )
+    const beforePrice = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, history, H - 90_000)
+    for (const off of [45, 50, 55]) {
+      for (const dir of ['UP', 'DOWN'] as const) {
+        const events = [...history, mkPress(H + off * 1000, dir, 3000 + off)]
+        let prev = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, events, H + off * 1000)
+        let flat = 0
+        let opposite = 0
+        for (let t = off * 1000 + 250; t < 59_000; t += 250) {
+          const price = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, events, H + t)
+          if (Math.abs(price - prev) < 1e-12) flat++
+          if (dir === 'UP' ? price < prev - 1e-12 : price > prev + 1e-12) opposite++
+          prev = price
+        }
+        const { body } = closedBody(events, H)
+        check(`final-15s history: press ${dir} at :${off} never sticks, exact height`,
+          flat === 0 && opposite === 0 && body >= 0.099 && body <= 0.101,
+          `flat=${flat} opposite=${opposite} body=${body}`)
+      }
+    }
+    const withPress = [...history, mkPress(H + 45_000, 'UP', 3100)]
+    const afterOld = adjustedClosedCandle(
+      'USD/BDT (OTC)', 122.5, withPress, H / 1000 - 3600, 60,
+    )
+    check('final-15s history: new press never rewrites earlier minutes',
+      JSON.stringify(afterOld) === JSON.stringify(beforeOld) &&
+      adjustedPriceAtMs('USD/BDT (OTC)', 122.5, withPress, H - 90_000) === beforePrice)
+  }
 }
 
 
