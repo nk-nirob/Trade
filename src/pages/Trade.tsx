@@ -4415,6 +4415,11 @@ export default function Trade({
           createdAtMs: placed.createdAt,
           timeframeSeconds: placed.durationSeconds,
           localTimeTrade: true,
+        }).then((landed) => {
+          // Failed publish must retry via the snapshot effect —
+          // keeping the key here silently ate the trade from
+          // Admin totals forever (owner, 2026-12-31 00:02).
+          if (!landed) liveTotalsKeysRef.current.delete(placed.id)
         })
       }
       // Publish the running trade IMMEDIATELY on placement (not

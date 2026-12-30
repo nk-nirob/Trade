@@ -4065,5 +4065,43 @@ console.log('final-15s press window')
     !proxySrc.includes('console.log'))
 }
 
+{
+  // Live totals not showing (owner screenshot 2026-12-31 00:02:
+  // NKB selected, trade taken, totals $0). Publish must race
+  // proxy/REST/SDK and a failed placement publish must retry.
+  const bucketStart = Math.floor(Date.now() / 60_000) * 60_000
+  const mkTrade = (over: Record<string, unknown>) => ({
+    id: 't1', uid: 'u1', marketId: 'nkb', symbol: 'NKB',
+    direction: 'UP' as const, amountUsd: 5, entryPrice: 100,
+    expiryMs: bucketStart + 60_000, createdAtMs: bucketStart + 10_000,
+    timeframeSeconds: 60, localTimeTrade: true, ...over,
+  })
+  const nowInBucket = bucketStart + 20_000
+  check('totals: NKB Real trade >30s left shows in NKB totals',
+    computeLiveTotals([mkTrade({})], nowInBucket, 'nkb', 'NKB').upUsd === 5)
+  check('totals: NKB trade hidden in other market totals',
+    computeLiveTotals([mkTrade({})], nowInBucket, 'usd-bdt-otc', 'USD/BDT (OTC)').upUsd === 0)
+  const nextBucketTrade = mkTrade({
+    expiryMs: bucketStart + 120_000, createdAtMs: bucketStart + 45_000,
+  })
+  check('totals: last-30s NKB trade hidden this candle, shows next',
+    computeLiveTotals([nextBucketTrade], bucketStart + 50_000, 'nkb', 'NKB').upUsd === 0 &&
+    computeLiveTotals([nextBucketTrade], bucketStart + 70_000, 'nkb', 'NKB').upUsd === 5)
+  check('totals: USD/BDT and EUR/USD trades show in own market',
+    computeLiveTotals([mkTrade({ marketId: 'usd-bdt-otc', symbol: 'USD/BDT (OTC)' })],
+      nowInBucket, 'usd-bdt-otc', 'USD/BDT (OTC)').upUsd === 5 &&
+    computeLiveTotals([mkTrade({ marketId: 'eur-usd-otc', symbol: 'EUR/USD (OTC)', direction: 'DOWN' })],
+      nowInBucket, 'eur-usd-otc', 'EUR/USD (OTC)').downUsd === 5)
+  const liveSrc = readFileSync('src/services/liveTrades.ts', 'utf8')
+  const tradeSrc7 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('totals: publish races proxy + REST + SDK, settles bounded',
+    liveSrc.includes("fetch('/api/live-trade'") &&
+    liveSrc.includes('firestore.googleapis.com') &&
+    liveSrc.includes("paths: Array<'sdk' | 'rest' | 'proxy'>") &&
+    liveSrc.includes('setTimeout(() => finish(false), 5_000)'))
+  check('totals: failed placement publish clears key for retry',
+    tradeSrc7.includes('if (!landed) liveTotalsKeysRef.current.delete(placed.id)'))
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

@@ -25,7 +25,7 @@ import {
   setDoc,
   type DocumentData,
 } from 'firebase/firestore'
-import { getFirebase } from '../config/firebase'
+import { firebaseConfig, getFirebase } from '../config/firebase'
 import type { LiveTradeDoc } from './marketControl'
 import { serverNowMs } from './serverClock'
 import { noteSyncQuotaError, syncQuotaBackoffRemainingMs } from './syncQuota'
@@ -36,53 +36,127 @@ export const LIVE_TRADES_COLLECTION = 'liveTrades'
  * throws; returns false when the write did not land so the caller
  * retries — a silently unpublished trade never reaches Auto Mode
  * totals (the owner's equal $1/$1 test). */
+function encodeRestFields(data: Record<string, unknown>) {
+  const fields: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(data)) {
+    if (typeof value === 'string') fields[key] = { stringValue: value }
+    else if (typeof value === 'boolean') fields[key] = { booleanValue: value }
+    else if (typeof value === 'number' && Number.isInteger(value)) {
+      fields[key] = { integerValue: String(value) }
+    } else if (typeof value === 'number') fields[key] = { doubleValue: value }
+  }
+  return fields
+}
+
+async function liveTradeToken(): Promise<string> {
+  const { auth } = getFirebase()
+  const user = auth.currentUser
+  if (!user) throw new Error('unauthenticated')
+  return Promise.race([
+    user.getIdToken(),
+    new Promise<string>((_, reject) =>
+      setTimeout(() => reject(new Error('token-timeout')), 800),
+    ),
+  ])
+}
+
 export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
   // Global quota backoff: no live-total writes during the pause.
   if (syncQuotaBackoffRemainingMs() > 0) return false
-  // Quota-aware (2026-12-30): ONE write per Real trade placement
-  // (+ one delete on settlement). The old autoTradeTotals
-  // double-write stays OFF — Auto Mode is removed and totals are
-  // information only.
-  let liveLanded = false
-  try {
-    const { db } = getFirebase()
-    const base = {
-      uid: trade.uid,
-      marketId: trade.marketId,
-      symbol: trade.symbol,
-      direction: trade.direction,
-      amountUsd: trade.amountUsd,
-      entryPrice: trade.entryPrice,
-      expiryMs: trade.expiryMs,
-      createdAtMs: trade.createdAtMs,
-    }
-    try {
-      await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), {
-        ...base,
-        ...(trade.timeframeSeconds
-          ? { timeframeSeconds: trade.timeframeSeconds }
-          : {}),
-        ...(typeof trade.localTimeTrade === 'boolean'
-          ? { localTimeTrade: trade.localTimeTrade }
-          : {}),
-      })
-      liveLanded = true
-    } catch (err) {
-      // Quota/transient: pause globally, do not retry shape variants.
-      const code = (err as { code?: unknown } | null)?.code
-      if (typeof code === 'string' && noteSyncQuotaError(code) > 0) {
-        return false
-      }
-      // Older published rules reject the timeframeSeconds field —
-      // retry without it so live totals/Auto keep working until
-      // the owner publishes the latest rules.
-      await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), base)
-      liveLanded = true
-    }
-  } catch {
-    liveLanded = false
+  // Quota-aware: ONE logical write per Real trade placement
+  // (+ one delete on settlement), same doc id on every path.
+  // Delivery races SDK + direct REST + same-origin proxy in
+  // parallel (owner screenshot 2026-12-31 00:02: trade taken,
+  // totals $0 — the single SDK setDoc hung on his phone exactly
+  // like the press write did, and a hung promise never retries).
+  const data: Record<string, unknown> = {
+    uid: trade.uid,
+    marketId: trade.marketId,
+    symbol: trade.symbol,
+    direction: trade.direction,
+    amountUsd: trade.amountUsd,
+    entryPrice: trade.entryPrice,
+    expiryMs: trade.expiryMs,
+    createdAtMs: trade.createdAtMs,
+    ...(trade.timeframeSeconds
+      ? { timeframeSeconds: trade.timeframeSeconds }
+      : {}),
+    ...(typeof trade.localTimeTrade === 'boolean'
+      ? { localTimeTrade: trade.localTimeTrade }
+      : {}),
   }
-  return liveLanded
+  const attempt = async (path: 'sdk' | 'rest' | 'proxy'): Promise<void> => {
+    if (path === 'sdk') {
+      const { db } = getFirebase()
+      await setDoc(doc(db, LIVE_TRADES_COLLECTION, trade.id), data)
+      return
+    }
+    const token = await liveTradeToken()
+    if (path === 'proxy') {
+      const res = await fetch('/api/live-trade', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ tradeId: trade.id, data }),
+        signal: AbortSignal.timeout(3_000),
+      })
+      if (!res.ok) throw new Error(`proxy-${res.status}`)
+      return
+    }
+    if (!firebaseConfig.projectId) throw new Error('not-configured')
+    const url =
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}` +
+      `/databases/(default)/documents/liveTrades?documentId=${encodeURIComponent(trade.id)}`
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fields: encodeRestFields(data) }),
+      signal: AbortSignal.timeout(3_000),
+    })
+    // 409 = another path already created it: landed.
+    if (!res.ok && res.status !== 409) throw new Error(`rest-${res.status}`)
+  }
+  // Staggered parallel attempts; first ack wins. A hung path
+  // never blocks the others, and the whole publish settles
+  // within ~5s so the caller can retry on the next snapshot.
+  const paths: Array<'sdk' | 'rest' | 'proxy'> = ['proxy', 'rest', 'sdk']
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    let failures = 0
+    const total = paths.length * 2
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+    const timer = setTimeout(() => finish(false), 5_000)
+    const launch = (path: 'sdk' | 'rest' | 'proxy') => {
+      attempt(path).then(
+        () => {
+          clearTimeout(timer)
+          finish(true)
+        },
+        (err) => {
+          const code = (err as { code?: unknown } | null)?.code
+          if (typeof code === 'string') noteSyncQuotaError(code)
+          failures += 1
+          if (failures >= total) {
+            clearTimeout(timer)
+            finish(false)
+          }
+        },
+      )
+    }
+    paths.forEach((path, i) => {
+      setTimeout(() => launch(path), i * 250)
+      setTimeout(() => launch(path), 1_500 + i * 250)
+    })
+  })
 }
 
 /** Remove one live trade doc (on settle). Best-effort, never throws. */
