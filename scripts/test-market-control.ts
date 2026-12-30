@@ -1508,7 +1508,7 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   check('live totals block renders above the market selector', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
   check(
     'live totals listener only in Candle Control (quota-aware)',
-    candleSrc.includes('subscribeAllLiveTrades(setLiveTrades, setLiveTotalsError)') &&
+    candleSrc.includes('subscribeAllLiveTrades(setLiveTrades, setLiveTotalsError, setLiveTotalsDiagnostic)') &&
       candleSrc.includes('Total UP trades') &&
       candleSrc.includes('Total DOWN trades'),
   )
@@ -4211,5 +4211,32 @@ console.log('final-15s press window')
     liveSrc2.includes('deadlineMs'))
 }
 
+{
+  // Owner 2026-12-31 00:23: neither totals nor pills fixed.
+  // Trade ids carried a fractional serverNowMs dot, the publish
+  // proxy rejected them, and a persisted backoff gated publish.
+  const liveSrc3 = readFileSync('src/services/liveTrades.ts', 'utf8')
+  const demoSrc = readFileSync('src/services/DemoTradingService.ts', 'utf8')
+  const proxySrc = readFileSync('api/live-trade.js', 'utf8')
+  const tradeSrc9 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  const candleSrc2 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('totals: new trade ids integer, proxy allows legacy dotted id',
+    demoSrc.includes('pos_${Math.floor(now)}_') &&
+    proxySrc.includes('[A-Za-z0-9_.-]'))
+  check('totals: publish ignores persisted sync backoff',
+    !liveSrc3.includes('syncQuotaBackoffRemainingMs() > 0'))
+  check('totals: Admin proxy poll fallback + diagnostic line',
+    liveSrc3.includes("fetch('/api/live-trades'") &&
+    candleSrc2.includes('running') &&
+    candleSrc2.includes('trade doc(s) received') &&
+    candleSrc2.includes('last publish error on this device'))
+  check('pill: anchor price from displayed series at entry instant',
+    tradeSrc9.includes('const seriesEntryPrice = adjustedPriceAtMs(') &&
+    tradeSrc9.includes('entryPriceUsd: anchorPrice'))
+  check('pill: entry events guarded to selected market',
+    tradeSrc9.includes('marketEventsMarketIdRef.current === marketIdOf(livePair)'))
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
+
 if (failures > 0) process.exitCode = 1

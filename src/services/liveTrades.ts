@@ -28,7 +28,16 @@ import {
 import { firebaseConfig, getFirebase } from '../config/firebase'
 import type { LiveTradeDoc } from './marketControl'
 import { serverNowMs } from './serverClock'
-import { noteSyncQuotaError, syncQuotaBackoffRemainingMs } from './syncQuota'
+import { noteSyncQuotaError } from './syncQuota'
+
+/** Last publish failure code on this device (Admin diagnostic). */
+export const LIVE_TRADE_PUBLISH_ERROR_KEY = 'cryptonixx:live-trade-publish-error'
+function recordPublishError(code: string | null): void {
+  try {
+    if (code) localStorage.setItem(LIVE_TRADE_PUBLISH_ERROR_KEY, code)
+    else localStorage.removeItem(LIVE_TRADE_PUBLISH_ERROR_KEY)
+  } catch { /* best effort */ }
+}
 
 export const LIVE_TRADES_COLLECTION = 'liveTrades'
 
@@ -61,8 +70,10 @@ async function liveTradeToken(): Promise<string> {
 }
 
 export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
-  // Global quota backoff: no live-total writes during the pause.
-  if (syncQuotaBackoffRemainingMs() > 0) return false
+  // Never gate on the persisted sync backoff: a stale transient
+  // 'unavailable' pause blocked this publish before it even tried
+  // the same-origin proxy (owner 2026-12-31 00:23: no totals).
+  // A real quota exhaustion still fails definitively per attempt.
   // Retry rounds until the trade expires (owner 2026-12-31:
   // custom-market trades running, Admin totals $0): one failed
   // ~5s round must not eat the trade from totals for its whole
@@ -71,9 +82,8 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
   const deadlineMs = Math.min(trade.expiryMs - 1_000, serverNowMs() + 90_000)
   for (;;) {
     const landed = await publishLiveTradeOnce(trade)
-    if (landed) return true
+    if (landed) { recordPublishError(null); return true }
     if (serverNowMs() + 2_500 >= deadlineMs) return false
-    if (syncQuotaBackoffRemainingMs() > 0) return false
     await new Promise((resolve) => setTimeout(resolve, 2_500))
   }
 }
@@ -167,6 +177,9 @@ async function publishLiveTradeOnce(trade: LiveTradeDoc): Promise<boolean> {
           if (typeof code === 'string' && code.includes('resource-exhausted')) {
             noteSyncQuotaError(code)
           }
+          recordPublishError(
+            typeof code === 'string' ? code : (err instanceof Error ? err.message : 'unavailable'),
+          )
           failures += 1
           if (failures >= total) {
             clearTimeout(timer)
@@ -222,24 +235,70 @@ export function parseLiveTrade(id: string, data: DocumentData): LiveTradeDoc | n
  * denied by the rules; the error callback receives an empty list so
  * the panel shows its empty state instead of crashing.
  */
+export interface LiveTotalsDiagnostic {
+  docsReceived: number
+  listenerError: string | null
+  pollError: string | null
+}
+
 export function subscribeAllLiveTrades(
   onChange: (trades: LiveTradeDoc[]) => void,
   onError?: (code: string | null) => void,
+  onDiagnostic?: (d: LiveTotalsDiagnostic) => void,
 ): () => void {
   let unsub: (() => void) | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let pollTimer: ReturnType<typeof setInterval> | null = null
   let stopped = false
+  let listenerTrades: LiveTradeDoc[] = []
+  let pollTrades: LiveTradeDoc[] = []
+  let listenerError: string | null = null
+  let pollError: string | null = null
+  const emit = () => {
+    const byId = new Map<string, LiveTradeDoc>()
+    for (const t of [...listenerTrades, ...pollTrades]) byId.set(t.id, t)
+    const trades = [...byId.values()].sort((a, b) => b.expiryMs - a.expiryMs)
+    onDiagnostic?.({
+      docsReceived: trades.filter((t) => t.expiryMs > serverNowMs()).length,
+      listenerError,
+      pollError,
+    })
+    onError?.(trades.length === 0 ? (listenerError ?? pollError) : null)
+    onChange(trades)
+  }
+  const poll = async () => {
+    if (stopped) return
+    try {
+      const token = await liveTradeToken()
+      const res = await fetch('/api/live-trades', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+        signal: AbortSignal.timeout(4_000),
+      })
+      const body = (await res.json().catch(() => null)) as
+        | { ok?: boolean; code?: string; docs?: Array<{ id: string; data: DocumentData }> }
+        | null
+      if (!res.ok || !body?.ok || !Array.isArray(body.docs)) {
+        throw new Error(body?.code ?? `http-${res.status}`)
+      }
+      pollTrades = body.docs
+        .map((d) => parseLiveTrade(d.id, d.data))
+        .filter((t): t is LiveTradeDoc => t !== null)
+      pollError = null
+    } catch (err) {
+      pollError = err instanceof Error ? err.message : 'unavailable'
+    }
+    if (!stopped) emit()
+  }
   const start = (): void => {
     if (stopped) return
     try {
       const { db } = getFirebase()
       // Plain collection listener, NO where/orderBy (owner
-      // 2026-12-31 00:18: after the unexpired where+orderBy query
-      // shipped, NO market's totals showed — that query shape is
-      // the regression; the plain listener is the one that worked
-      // for every market). Expired/stale docs are filtered
-      // client-side in computeLiveTotals, and the newest running
-      // trades are kept by sorting client-side below.
+      // 2026-12-31 00:18 regression). The same-origin proxy poll
+      // below is the fallback when this socket hangs on his phone
+      // (00:23: totals still $0) — whichever delivers, totals show.
       unsub = onSnapshot(
         query(collection(db, LIVE_TRADES_COLLECTION), limit(500)),
         (snapshot) => {
@@ -248,16 +307,14 @@ export function subscribeAllLiveTrades(
             const parsed = parseLiveTrade(d.id, d.data())
             if (parsed !== null) trades.push(parsed)
           })
-          trades.sort((a, b) => b.expiryMs - a.expiryMs)
-          onError?.(null)
-          onChange(trades)
+          listenerTrades = trades
+          listenerError = null
+          emit()
         },
         (err) => {
-          // Surface the exact code in Admin instead of silent $0;
-          // retry so recovery takes effect without a reload.
           const code = (err as { code?: unknown } | null)?.code
-          onError?.(typeof code === 'string' ? code : 'unavailable')
-          onChange([])
+          listenerError = typeof code === 'string' ? code : 'unavailable'
+          emit()
           unsub = null
           if (!stopped && retryTimer === null) {
             retryTimer = setTimeout(() => {
@@ -268,14 +325,17 @@ export function subscribeAllLiveTrades(
         },
       )
     } catch {
-      onError?.('unavailable')
-      onChange([])
+      listenerError = 'unavailable'
+      emit()
     }
   }
   start()
+  void poll()
+  pollTimer = setInterval(() => void poll(), 3_000)
   return () => {
     stopped = true
     if (retryTimer !== null) clearTimeout(retryTimer)
+    if (pollTimer !== null) clearInterval(pollTimer)
     if (unsub !== null) unsub()
   }
 }

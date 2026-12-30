@@ -48,7 +48,11 @@ import {
   subscribeMarketEvents,
 } from '../../services/marketEvents'
 import { subscribeMarketSettings } from '../../services/marketSettings'
-import { subscribeAllLiveTrades } from '../../services/liveTrades'
+import {
+  LIVE_TRADE_PUBLISH_ERROR_KEY,
+  subscribeAllLiveTrades,
+  type LiveTotalsDiagnostic,
+} from '../../services/liveTrades'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
 import { formatCountdown } from '../../lib/format'
 import {
@@ -399,6 +403,8 @@ export default function CandleControls() {
   const [eventsMarketId, setEventsMarketId] = useState<string | null>(null)
   const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
   const [liveTotalsError, setLiveTotalsError] = useState<string | null>(null)
+  const [liveTotalsDiagnostic, setLiveTotalsDiagnostic] =
+    useState<LiveTotalsDiagnostic | null>(null)
   const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -451,7 +457,10 @@ export default function CandleControls() {
   // Live totals (restored 2026-12-30): listener ONLY while Candle
   // Control is open, bounded query in the service. Information
   // only — totals never decide the candle.
-  useEffect(() => subscribeAllLiveTrades(setLiveTrades, setLiveTotalsError), [])
+  useEffect(
+    () => subscribeAllLiveTrades(setLiveTrades, setLiveTotalsError, setLiveTotalsDiagnostic),
+    [],
+  )
 
   useEffect(() => {
     return subscribeMarketSettings((nextSettings, nextMarkets) => {
@@ -1032,6 +1041,28 @@ export default function CandleControls() {
           last 30 seconds join the next candle&apos;s totals.
           Demo trades never count. Information only — totals never
           decide the candle.
+        </p>
+        <p className="mt-2 text-[11px] text-slate-500">
+          Totals feed: {liveTotalsDiagnostic?.docsReceived ?? 0} running
+          trade doc(s) received
+          {liveTotalsDiagnostic?.listenerError
+            ? ` · listener error: ${liveTotalsDiagnostic.listenerError}`
+            : ''}
+          {liveTotalsDiagnostic?.pollError
+            ? ` · feed error: ${liveTotalsDiagnostic.pollError}`
+            : ''}
+          {(() => {
+            try {
+              const publishError = window.localStorage.getItem(
+                LIVE_TRADE_PUBLISH_ERROR_KEY,
+              )
+              return publishError
+                ? ` · last publish error on this device: ${publishError}`
+                : ''
+            } catch {
+              return ''
+            }
+          })()}
         </p>
         {liveTotalsError ? (
           <p className="mt-2 rounded-lg border border-down/40 bg-down/10 px-3 py-2 text-xs font-semibold text-down">

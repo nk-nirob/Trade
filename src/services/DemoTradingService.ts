@@ -102,7 +102,7 @@ export class DemoTradingService implements TradingService {
     if (req.entryPriceUsd <= 0) throw new Error('Invalid entry price.')
 
     const position: Position = {
-      id: `pos_${serverNowMs()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: `pos_${Math.floor(serverNowMs())}_${Math.random().toString(36).slice(2, 8)}`,
       userId: req.userId,
       symbol: req.symbol,
       direction: req.direction,
@@ -189,7 +189,7 @@ export class DemoTradingService implements TradingService {
         : Math.max(1, Math.round((expiresAt - entryAt) / 1000))
     const pendingEntry = entryAt > now
     const position: Position = {
-      id: `pos_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      id: `pos_${Math.floor(now)}_${Math.random().toString(36).slice(2, 8)}`,
       userId: req.userId,
       symbol: req.symbol,
       direction: req.direction,

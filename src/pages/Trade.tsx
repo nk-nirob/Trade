@@ -992,7 +992,9 @@ export default function Trade({
     selectedMarketId ? getLatestMarketEvents(selectedMarketId) : [],
   )
   const marketEventsRef = useRef(marketEvents)
+  const marketEventsMarketIdRef = useRef<string | null>(selectedMarketId)
   useEffect(() => {
+    marketEventsMarketIdRef.current = selectedMarketId
     if (!selectedMarketId) {
       marketEventsRef.current = []
       setMarketEvents([])
@@ -4369,8 +4371,15 @@ export default function Trade({
     // base as the candles), never a stale tick-map price from
     // another market — pill must anchor on the entry candle for
     // built-in and Admin-added custom markets alike.
+    // Events must belong to THIS market: another market's press/gap
+    // offsets shifted the entry price far from the displayed
+    // candles, detaching the pill (owner 2026-12-31 00:23).
+    const entryEvents =
+      marketEventsMarketIdRef.current === marketIdOf(livePair)
+        ? marketEventsRef.current
+        : getLatestMarketEvents(marketIdOf(livePair))
     const seriesPrice = adjustedPriceAtMs(
-      livePair.symbol, livePair.basePrice, marketEventsRef.current, serverNowMs(),
+      livePair.symbol, livePair.basePrice, entryEvents, serverNowMs(),
     )
     const entryPrice = Number.isFinite(seriesPrice) && seriesPrice > 0
       ? seriesPrice
@@ -5133,7 +5142,19 @@ export default function Trade({
             ? null
             : bucketX + (entryFraction - 0.5) * (chart.timeScale().options().barSpacing || 12)
         const x = rawX !== null && Number.isFinite(rawX) ? rawX : null
-        const rawY = series.priceToCoordinate(pos.entryPriceUsd)
+        // Anchor on the DISPLAYED series price at the entry
+        // instant, not only the stored entry price: a late press
+        // event or market switch can shift the series, and the
+        // pill must stay attached to its entry candle (owner
+        // 2026-12-31 00:23: pills far above the candles).
+        const seriesEntryPrice = adjustedPriceAtMs(
+          pair.symbol, pair.basePrice, marketEvents, entryMs,
+        )
+        const anchorPrice =
+          Number.isFinite(seriesEntryPrice) && seriesEntryPrice > 0
+            ? seriesEntryPrice
+            : pos.entryPriceUsd
+        const rawY = series.priceToCoordinate(anchorPrice)
         const y = rawY !== null && Number.isFinite(rawY) ? rawY : null
         const expMs =
           pos.expiresAt ?? pos.createdAt + (pos.durationSeconds ?? 0) * 1000
@@ -5150,7 +5171,7 @@ export default function Trade({
           countdownMs: expMs - now,
           entryBucket: bucket,
           entryFraction,
-          entryPriceUsd: pos.entryPriceUsd,
+          entryPriceUsd: anchorPrice,
           pillText: `${formatUsd(pos.amountUsd)} · ${formatCountdown(expMs - now)}`,
         })
       } catch {
@@ -5196,12 +5217,17 @@ export default function Trade({
           ? null
           : bucketX + (entryFraction - 0.5) * (chart.timeScale().options().barSpacing || 12)
       const x = rawX !== null && Number.isFinite(rawX) ? rawX : null
+      const seriesEntryPrice = adjustedPriceAtMs(
+        pair.symbol, pair.basePrice, marketEvents, entryMs,
+      )
+      const anchorPrice =
+        Number.isFinite(seriesEntryPrice) && seriesEntryPrice > 0
+          ? seriesEntryPrice
+          : lastSettled.entryPriceUsd
       const rawY =
-        lastSettled.entryPriceUsd > 0
-          ? series.priceToCoordinate(lastSettled.entryPriceUsd)
-          : null
+        anchorPrice > 0 ? series.priceToCoordinate(anchorPrice) : null
       const y = rawY !== null && Number.isFinite(rawY) ? rawY : null
-      return { x, y, entryBucket: bucket, entryFraction, entryPriceUsd: lastSettled.entryPriceUsd }
+      return { x, y, entryBucket: bucket, entryFraction, entryPriceUsd: anchorPrice }
     } catch {
       return null
     }

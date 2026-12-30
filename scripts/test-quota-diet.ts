@@ -46,7 +46,7 @@ const candle = read('src/components/admin/CandleControls.tsx')
 assert(candle.includes('Total UP trades') && candle.includes('Total DOWN trades'),
   'candle panel shows live UP/DOWN totals')
 assert(!candle.includes('Live totals paused'), 'totals no longer paused')
-assert(candle.includes('subscribeAllLiveTrades(setLiveTrades, setLiveTotalsError)'),
+assert(candle.includes('subscribeAllLiveTrades(setLiveTrades, setLiveTotalsError, setLiveTotalsDiagnostic)'),
   'totals listener only while Candle Control open')
 assert(!candle.includes('subscribeAutoContributions'), 'auto contributions listener off')
 assert(read('src/services/marketEvents.ts').includes('limit(100)'), 'market events newest 100 only')

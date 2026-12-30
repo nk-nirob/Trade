@@ -19,7 +19,10 @@ const REQUIRED_FIELDS = [
   'entryPrice', 'expiryMs', 'createdAtMs',
 ]
 const MARKET_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
-const TRADE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+// Trade ids were `pos_<fractional serverNowMs>_<rand>` — the dot
+// made this proxy reject every publish (owner 2026-12-31 00:23:
+// totals never show). Allow the legacy dotted id; new ids are integer.
+const TRADE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
 const MAX_BODY_BYTES = 8_192
 
 function jsonResponse(status, body) {
