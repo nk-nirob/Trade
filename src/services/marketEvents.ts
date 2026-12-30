@@ -29,6 +29,7 @@ import {
   deleteDoc,
   doc,
   enableNetwork,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -182,7 +183,7 @@ async function writeEventWithRetry(
   // timestamp is inside the window so the closed candle and
   // settlement recompute to the exact height body.
   const delaysMs = longRetry
-    ? [0, 300, 800, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000]
+    ? [0, 150, 400, 900, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000]
     : [0, 300, 800]
   let lastError: unknown = null
   for (const delayMs of delaysMs) {
@@ -207,12 +208,19 @@ async function writeEventWithRetry(
       attempt.catch(() => { /* late failure of a timed-out attempt */ })
       const acked = await Promise.race([
         attempt.then(() => true),
-        new Promise<boolean>((r) => setTimeout(() => r(false), 2_000)),
+        new Promise<boolean>((r) => setTimeout(() => r(false), 700)),
       ])
       if (acked) return
       lastError = new Error('Press write timed out; retrying.')
+      // Kick the connection, but never let the kick itself hang
+      // the retry loop (owner, 2026-12-30 21:23: press banner
+      // said registered while the candle never moved — a hung
+      // enableNetwork await blocked every retry behind it).
       try {
-        await enableNetwork(getFirebase().db)
+        await Promise.race([
+          enableNetwork(getFirebase().db),
+          new Promise((r) => setTimeout(r, 400)),
+        ])
       } catch { /* already online / unavailable — retry still runs */ }
     } catch (err) {
       lastError = err
@@ -221,6 +229,32 @@ async function writeEventWithRetry(
     }
   }
   throw lastError instanceof Error ? lastError : new Error('Event write failed.')
+}
+
+/**
+ * Pre-warm the Firestore connection before the final-15s window
+ * opens (owner, 2026-12-30 21:23: press works once, mostly does
+ * not). Between windows the phone browser suspends the socket;
+ * waking it at ~0:20 left — enableNetwork plus one bounded
+ * server read (limit 1, ~1 read per candle while the panel is
+ * open) — makes the press write at 0:15 instant instead of
+ * hanging behind a cold connection. Writes nothing, moves
+ * nothing: the candle cannot move before the window.
+ */
+export async function prewarmPressConnection(marketId: string): Promise<void> {
+  try {
+    const { db } = getFirebase()
+    await Promise.race([
+      enableNetwork(db),
+      new Promise((r) => setTimeout(r, 800)),
+    ])
+    await Promise.race([
+      getDocsFromServer(
+        query(collection(db, marketEventsCollection(marketId)), limit(1)),
+      ),
+      new Promise((r) => setTimeout(r, 1_500)),
+    ])
+  } catch { /* offline / not configured — press retry still runs */ }
 }
 
 function eventsFingerprint(events: readonly MarketEvent[]): string {

@@ -41,6 +41,7 @@ import {
   driftEvent,
   gapMarketEvent,
   getMarketEventsForAdminTap,
+  prewarmPressConnection,
   subscribeMarketEvents,
 } from '../../services/marketEvents'
 import { subscribeMarketSettings } from '../../services/marketSettings'
@@ -532,6 +533,18 @@ export default function CandleControls() {
   const pressWindow = pressWindowState(nowMs)
   const pressOpen = pressWindow.open
   const pressOpensInSec = Math.ceil(pressWindow.msUntilOpen / 1000)
+  // Pre-warm the press connection at ~0:20 left, once per candle
+  // (owner, 2026-12-30 21:23: press works once, mostly does not):
+  // the phone socket suspends between windows, so waking it
+  // before the window opens makes the 0:15 press write instant.
+  // Writes nothing and cannot move the candle early.
+  const prewarmedCloseRef = useRef(0)
+  useEffect(() => {
+    if (pressWindow.msUntilOpen > 5_000) return
+    if (prewarmedCloseRef.current === candleCloseMs) return
+    prewarmedCloseRef.current = candleCloseMs
+    void prewarmPressConnection(activeMarketId)
+  }, [pressWindow.msUntilOpen, candleCloseMs, activeMarketId])
   const candleOpenPrice = market
     ? runningCandleOpenPrice(market.symbol, market.basePrice, events, candleBucketStartMs)
     : null
@@ -772,9 +785,12 @@ export default function CandleControls() {
     const tapSequence = candleTapRef.current
     // Instant: button/status flip NOW, shared write in background.
     setOptimisticDrift({ direction: driftDirection, tapMs, marketId: activeMarketId })
+    // Honest status (owner screenshot 2026-12-30 21:23: banner
+    // claimed "registered" while the candle never moved): this
+    // is only the tap; "landed" shows after the server ack.
     setSuccess(
-      `Press ${driftDirection} registered for ${market.symbol} — ` +
-        'final candle move: reaching height size by the close.',
+      `Sending press ${driftDirection} for ${market.symbol} — ` +
+        'not landed yet, keep this panel open.',
     )
     try {
       await driftEvent({

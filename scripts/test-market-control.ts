@@ -3608,5 +3608,52 @@ console.log('final-15s press window')
     tradeSrc3.includes('eventAffectsFromMs(e) >= displayedFromMs'))
 }
 
+// Press reliability (owner, 2026-12-30 21:23: works once,
+// mostly does not; banner claimed registered, candle stayed
+// green). Pre-warm before the window, fast ack timeout, honest
+// sending/landed status, and late delivery past the close still
+// recomputes the closed candle to exact height.
+{
+  const F4 = PRESS_FINAL_15S_FROM_MS + 1200 * 60_000
+  const mk4 = (atMs: number, dir: 'UP' | 'DOWN', seq: number) => ev({
+    id: buildDriftEventId('start', atMs, seq), direction: dir,
+    magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: atMs,
+    createdAtMs: atMs, marketId: 'usd-bdt-otc',
+    marketSymbol: 'USD/BDT (OTC)',
+    candleCloseMs: Math.floor(atMs / 60_000) * 60_000 + 60_000,
+  })
+  // Event delivered 10s AFTER the close: rebuilding the chart
+  // with it must show the closed candle at exact height body.
+  for (const dir of ['UP', 'DOWN'] as const) {
+    const press = mk4(F4 + 50_000, dir, dir === 'UP' ? 7001 : 7002)
+    const chart = buildAdjustedChartCandles(
+      'USD/BDT (OTC)', 122.5, [press], 60, F4 / 1000 + 60, F4 + 70_000, 240,
+    )
+    const c = chart[chart.length - 2]
+    const body = Math.log(c.close / c.open) * 100
+    check(`reliable: press ${dir} delivered past close, closed candle exact height`,
+      (dir === 'UP' ? body >= 0.099 : body <= -0.099) && Math.abs(body) <= 0.101,
+      `body=${body.toFixed(5)}%`)
+    check(`reliable: press ${dir} settlement price at expiry is height close`,
+      Math.abs(Math.log(
+        settlementPriceAtExpiryMs('USD/BDT (OTC)', 122.5, [press], F4 + 60_000) / c.open,
+      ) * 100) >= 0.099)
+  }
+  const eventsSrc4 = readFileSync('src/services/marketEvents.ts', 'utf8')
+  const controlsSrc4 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('reliable: pre-warm wakes connection, writes nothing',
+    eventsSrc4.includes('export async function prewarmPressConnection') &&
+    eventsSrc4.includes('getDocsFromServer(') &&
+    controlsSrc4.includes('prewarmPressConnection(activeMarketId)'))
+  check('reliable: fast ack timeout, network kick cannot hang retries',
+    eventsSrc4.includes('setTimeout(() => r(false), 700)') &&
+    eventsSrc4.includes('[0, 150, 400, 900,'))
+  check('reliable: status honest — sending until server ack, then landed',
+    controlsSrc4.includes('Sending press ${driftDirection}') &&
+    controlsSrc4.includes('not landed yet') &&
+    controlsSrc4.includes('press landed — moving ${driftDirection}') &&
+    !controlsSrc4.includes('registered for ${market.symbol}'))
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1
