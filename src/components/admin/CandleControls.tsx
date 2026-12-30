@@ -813,7 +813,10 @@ export default function CandleControls() {
       setSuccess(null)
       setError(
         err instanceof Error
-          ? `${err.message} If this is a permission error, publish the updated firestore.rules first.`
+          ? err.message +
+            (/permission/i.test(err.message)
+              ? ' If this is a permission error, publish the updated firestore.rules first.'
+              : '')
           : 'Failed to set the drift.',
       )
     }

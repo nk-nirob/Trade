@@ -65,6 +65,9 @@ import {
   adjustedPriceAtMs,
   eventAffectsFromMs,
   mergeSnapshotEventWindow,
+  encodeFirestoreRestFields,
+  buildPressRestUrl,
+  pressRestError,
   buildCandleDirectiveEventId,
   buildCandleRampDirectiveEventId,
   confirmRampEndMs,
@@ -163,6 +166,78 @@ function check(name: string, cond: boolean, detail = ''): void {
 }
 function approx(a: number, b: number, eps = 1e-9): boolean {
   return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * eps
+}
+
+// Press REST bypass (owner screenshot 2026-12-30 21:27:53:
+// "Sending press UP — not landed yet", 7s left; SDK write hangs
+// on his phone). REST PATCH races the SDK write in parallel,
+// same doc id, same allowlisted fields; quota/permission errors
+// surface with the exact code instead of endless Sending.
+{
+  const pressDoc = {
+    direction: 'UP', magnitudePct: DRIFT_RATE_PCT_PER_10S,
+    executeAtMs: 1_700_000_047_000, source: 'gap',
+    actorUid: 'admin-uid', status: 'executed',
+    createdAtMs: 1_700_000_047_000, executedAtMs: 1_700_000_047_000,
+    marketId: 'usd-bdt-otc', marketSymbol: 'USD/BDT (OTC)',
+    candleCloseMs: 1_700_000_060_000,
+  }
+  const encoded = encodeFirestoreRestFields(pressDoc)
+  check('rest: string fields encode as stringValue',
+    JSON.stringify(encoded.direction) === '{"stringValue":"UP"}' &&
+    JSON.stringify(encoded.marketSymbol) === '{"stringValue":"USD/BDT (OTC)"}')
+  check('rest: ms fields encode as integerValue (rules is number)',
+    JSON.stringify(encoded.executeAtMs) ===
+      '{"integerValue":"1700000047000"}' &&
+    JSON.stringify(encoded.candleCloseMs) ===
+      '{"integerValue":"1700000060000"}')
+  check('rest: magnitude encodes as doubleValue',
+    'doubleValue' in encoded.magnitudePct &&
+    Math.abs(encoded.magnitudePct.doubleValue - DRIFT_RATE_PCT_PER_10S) < 1e-12)
+  // Encoded field set must stay inside the rules allowlist.
+  const rulesSrc5 = readFileSync('firestore.rules', 'utf8')
+  const eventRules = rulesSrc5.slice(
+    rulesSrc5.indexOf('function validMarketEventCreate'),
+  )
+  const allowlist = eventRules.match(
+    /d\.keys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/,
+  )?.[1] ?? ''
+  check('rest: every encoded field is in the rules allowlist',
+    Object.keys(encoded).every((k) => allowlist.includes(`'${k}'`)),
+    Object.keys(encoded).join(','))
+  const url = buildPressRestUrl(
+    'nk-trader', 'usd-bdt-otc', 'drift-start-1-2', Object.keys(pressDoc),
+  )
+  check('rest: PATCH url targets the same event document',
+    url.startsWith(
+      'https://firestore.googleapis.com/v1/projects/nk-trader' +
+      '/databases/(default)/documents/markets/usd-bdt-otc' +
+      '/events/drift-start-1-2?updateMask.fieldPaths=direction',
+    ) && url.includes('updateMask.fieldPaths=candleCloseMs'))
+  const quota = pressRestError(429, 'RESOURCE_EXHAUSTED')
+  check('rest: quota error surfaces plainly with exact code',
+    quota.code === 'resource-exhausted' && quota.definitive &&
+    quota.message.includes('quota exhausted') &&
+    quota.message.includes('resource-exhausted'))
+  const perm = pressRestError(403, 'PERMISSION_DENIED')
+  check('rest: permission error surfaces with exact code',
+    perm.code === 'permission-denied' && perm.definitive)
+  check('rest: transient HTTP error is retryable, not definitive',
+    !pressRestError(503, 'UNAVAILABLE').definitive)
+  const eventsSrc5 = readFileSync('src/services/marketEvents.ts', 'utf8')
+  check('rest: REST starts in parallel, not after SDK timeout',
+    eventsSrc5.includes('writePressViaRest(restTarget.marketId') &&
+    eventsSrc5.includes("method: 'PATCH'") &&
+    eventsSrc5.includes('Authorization: `Bearer ${token}`') &&
+    eventsSrc5.includes('getIdToken()'))
+  check('rest: token never logged or stored',
+    !/console\.(log|warn|error)\([^)]*token/.test(eventsSrc5) &&
+    !eventsSrc5.includes('localStorage.setItem') ||
+    !/localStorage\.setItem\([^)]*token/.test(eventsSrc5))
+  check('rest: first ack wins, definitive error surfaces after SDK grace',
+    eventsSrc5.includes("kind: 'acked'") &&
+    eventsSrc5.includes("kind: 'definitive'") &&
+    eventsSrc5.includes('throw outcome.error'))
 }
 
 console.log('market identity + decimals')
@@ -3284,7 +3359,7 @@ console.log('final-15s press window')
   check('final-15s phone: stale open bundle reloads onto new deploy',
     mainSrcFinal.includes('cryptonixx:bundle-reload'))
   check('final-15s: press write carries candleCloseMs and retries long',
-    eventsSrcFinal.includes('candleCloseMs,\n    }, input.action === \'start\')') &&
+    eventsSrcFinal.includes('candleCloseMs,\n    }, input.action === \'start\',') &&
     eventsSrcFinal.includes('30_000, 30_000'))
   check('final-15s phone: glide ref preserved across press landing',
     tradeSrcFinal.includes('Keep the glide alive across a press landing'))
@@ -3646,7 +3721,7 @@ console.log('final-15s press window')
     eventsSrc4.includes('getDocsFromServer(') &&
     controlsSrc4.includes('prewarmPressConnection(activeMarketId)'))
   check('reliable: fast ack timeout, network kick cannot hang retries',
-    eventsSrc4.includes('setTimeout(() => r(false), 700)') &&
+    eventsSrc4.includes('writePressViaRest(restTarget.marketId') &&
     eventsSrc4.includes('[0, 150, 400, 900,'))
   check('reliable: status honest — sending until server ack, then landed',
     controlsSrc4.includes('Sending press ${driftDirection}') &&

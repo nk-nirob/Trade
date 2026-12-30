@@ -38,7 +38,7 @@ import {
   updateDoc,
   type DocumentData,
 } from 'firebase/firestore'
-import { getFirebase } from '../config/firebase'
+import { firebaseConfig, getFirebase } from '../config/firebase'
 import type { Direction, MarketEvent } from '../types'
 import {
   CandleCommandGate,
@@ -55,6 +55,9 @@ import {
   parseAutoMajorityEventId,
   parseMarketEventsCache,
   serializeMarketEventsCache,
+  buildPressRestUrl,
+  encodeFirestoreRestFields,
+  pressRestError,
 } from './marketControl'
 import { serverNowMs } from './serverClock'
 
@@ -168,10 +171,81 @@ const commandGate = new CandleCommandGate()
  * press 2/3 times (owner, 2026-12-28). Permission errors are not
  * retried — they will not heal and the panel must show them fast.
  */
+/**
+ * Direct Firestore REST write of the press document, raced in
+ * parallel with the SDK write (owner screenshot 2026-12-30
+ * 21:27:53: "Sending press UP — not landed yet" with 7s left —
+ * the SDK websocket hangs on his phone despite pre-warm and
+ * fast retry). REST PATCH over plain HTTPS bypasses the hung
+ * socket entirely. Same document id, same allowlisted fields,
+ * signed-in Admin ID token from Auth at runtime (never logged
+ * or stored), project id from the existing env config. First
+ * ack of either path is "landed"; the loser overwrites itself
+ * idempotently. A definitive REST error (quota/permission)
+ * throws with the exact code so the banner says so plainly
+ * instead of endless Sending.
+ */
+async function writePressViaRest(
+  marketId: string,
+  eventId: string,
+  data: Record<string, unknown>,
+): Promise<void> {
+  const { auth } = getFirebase()
+  const user = auth.currentUser
+  if (!user || !firebaseConfig.projectId) {
+    throw new Error('Press REST delivery unavailable (no signed-in admin).')
+  }
+  const token = await Promise.race([
+    user.getIdToken(),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Press sign-in token timed out.')), 1_500)),
+  ])
+  const controller = new AbortController()
+  const abortTimer = setTimeout(() => controller.abort(), 2_500)
+  try {
+    const response = await fetch(
+      buildPressRestUrl(
+        firebaseConfig.projectId,
+        marketId,
+        eventId,
+        Object.keys(data),
+      ),
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ fields: encodeFirestoreRestFields(data) }),
+        signal: controller.signal,
+      },
+    )
+    if (response.ok) return
+    let restStatus = ''
+    try {
+      const body = (await response.json()) as {
+        error?: { status?: string }
+      }
+      restStatus = body.error?.status ?? ''
+    } catch { /* non-JSON error body — HTTP status still maps */ }
+    const mapped = pressRestError(response.status, restStatus)
+    const err = new Error(mapped.message) as Error & {
+      code?: string
+      definitive?: boolean
+    }
+    err.code = mapped.code
+    err.definitive = mapped.definitive
+    throw err
+  } finally {
+    clearTimeout(abortTimer)
+  }
+}
+
 async function writeEventWithRetry(
   ref: ReturnType<typeof doc>,
   data: Record<string, unknown>,
   longRetry = false,
+  restTarget?: { marketId: string; eventId: string },
 ): Promise<void> {
   // Press writes retry for ~90s (owner, 2026-12-30: candle moved
   // a little then went its own way): a transient quota/network
@@ -206,11 +280,72 @@ async function writeEventWithRetry(
       // never stacks a second move).
       const attempt = setDoc(ref, data)
       attempt.catch(() => { /* late failure of a timed-out attempt */ })
-      const acked = await Promise.race([
-        attempt.then(() => true),
-        new Promise<boolean>((r) => setTimeout(() => r(false), 700)),
-      ])
-      if (acked) return
+      // Parallel REST delivery starts IMMEDIATELY, not after the
+      // SDK timeout: on the owner's phone the SDK socket hangs
+      // for the whole window, so waiting even 700ms to start the
+      // bypass wastes the final seconds. Same doc id — first
+      // ack wins, the loser is an idempotent self-overwrite.
+      const restAttempt = restTarget
+        ? writePressViaRest(restTarget.marketId, restTarget.eventId, data)
+        : null
+      restAttempt?.catch(() => { /* handled by the race below */ })
+      type Outcome =
+        | { kind: 'acked' }
+        | { kind: 'definitive'; error: Error }
+        | { kind: 'pending' }
+      const sdkOutcome: Promise<Outcome> = attempt.then(
+        () => ({ kind: 'acked' as const }),
+        (err: unknown) => {
+          const code = (err as { code?: string } | null)?.code ?? ''
+          return code.includes('permission') ||
+            code.includes('unauthenticated') ||
+            code.includes('resource-exhausted')
+            ? { kind: 'definitive' as const, error: err as Error }
+            : { kind: 'pending' as const }
+        },
+      )
+      const restOutcome: Promise<Outcome> | null = restAttempt
+        ? restAttempt.then(
+            () => ({ kind: 'acked' as const }),
+            (err: unknown) =>
+              (err as { definitive?: boolean } | null)?.definitive
+                ? { kind: 'definitive' as const, error: err as Error }
+                : { kind: 'pending' as const },
+          )
+        : null
+      const roundDeadline = new Promise<Outcome>((r) =>
+        setTimeout(() => r({ kind: 'pending' }), 2_500),
+      )
+      const racers = restOutcome
+        ? [sdkOutcome, restOutcome, roundDeadline]
+        : [sdkOutcome, roundDeadline]
+      let outcome = await Promise.race(racers)
+      if (outcome.kind === 'pending' && restOutcome) {
+        // One path failed transiently/timed out at 700ms scale:
+        // give the parallel path the rest of the round before
+        // retrying, so a 1-2s REST ack still lands this round.
+        outcome = await Promise.race([
+          sdkOutcome,
+          restOutcome,
+          new Promise<Outcome>((r) =>
+            setTimeout(() => r({ kind: 'pending' }), 700),
+          ),
+        ])
+      }
+      if (outcome.kind === 'acked') return
+      if (outcome.kind === 'definitive') {
+        // A REST permission denial can also mean the SDK write
+        // already created the doc (PATCH then reads as update):
+        // give the SDK a short grace to ack before surfacing.
+        const grace = await Promise.race([
+          sdkOutcome,
+          new Promise<Outcome>((r) =>
+            setTimeout(() => r({ kind: 'pending' }), 700),
+          ),
+        ])
+        if (grace.kind === 'acked') return
+        throw outcome.error
+      }
       lastError = new Error('Press write timed out; retrying.')
       // Kick the connection, but never let the kick itself hang
       // the retry loop (owner, 2026-12-30 21:23: press banner
@@ -964,7 +1099,10 @@ export async function driftEvent(input: {
       marketId: input.marketId,
       marketSymbol: input.marketSymbol,
       candleCloseMs,
-    }, input.action === 'start')
+    }, input.action === 'start',
+    input.action === 'start'
+      ? { marketId: input.marketId, eventId }
+      : undefined)
   } catch (err) {
     channel.optimisticEvents.delete(eventId)
     publishChannelEvents(channel)

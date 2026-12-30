@@ -5884,3 +5884,98 @@ export function mergeAutoTradesPure(live: readonly LiveTradeDoc[], contributions
   for (const t of live) byId.set(t.id, t)
   return [...byId.values()]
 }
+
+/**
+ * Firestore REST encoding for the press delivery bypass (owner,
+ * 2026-12-30 21:27: banner stuck on "Sending press UP — not
+ * landed yet" with 7s left; the SDK websocket write hangs on his
+ * phone despite pre-warm/fast retry). The press races the SDK
+ * write against a direct REST PATCH of the SAME document id with
+ * the SAME allowlisted fields, so whichever lands first is the
+ * press and the other is an idempotent overwrite of itself.
+ * Integers stay integerValue (rules `is number` holds), the
+ * magnitude stays doubleValue, strings stay stringValue — the
+ * stored document is identical to the SDK-written one.
+ */
+export type FirestoreRestValue =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { booleanValue: boolean }
+
+export function encodeFirestoreRestFields(
+  data: Record<string, unknown>,
+): Record<string, FirestoreRestValue> {
+  const fields: Record<string, FirestoreRestValue> = {}
+  for (const [key, value] of Object.entries(data)) {
+    if (typeof value === 'string') fields[key] = { stringValue: value }
+    else if (typeof value === 'boolean') fields[key] = { booleanValue: value }
+    else if (typeof value === 'number' && Number.isInteger(value)) {
+      fields[key] = { integerValue: String(value) }
+    } else if (typeof value === 'number') fields[key] = { doubleValue: value }
+  }
+  return fields
+}
+
+export function buildPressRestUrl(
+  projectId: string,
+  marketId: string,
+  eventId: string,
+  fieldNames: readonly string[],
+): string {
+  const mask = fieldNames
+    .map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`)
+    .join('&')
+  return (
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+    `/databases/(default)/documents/markets/${encodeURIComponent(marketId)}` +
+    `/events/${encodeURIComponent(eventId)}?${mask}`
+  )
+}
+
+/**
+ * Map a Firestore REST error to a plain-English press failure with
+ * the exact code, so quota/permission failures surface in the
+ * banner immediately instead of endless "Sending".
+ */
+export function pressRestError(
+  httpStatus: number,
+  restStatus: string,
+): { code: string; message: string; definitive: boolean } {
+  if (httpStatus === 429 || restStatus === 'RESOURCE_EXHAUSTED') {
+    return {
+      code: 'resource-exhausted',
+      message:
+        'Press failed: Firestore daily quota exhausted ' +
+        '(resource-exhausted). The candle cannot be moved until ' +
+        'the quota resets or Blaze is enabled.',
+      definitive: true,
+    }
+  }
+  if (httpStatus === 403 || restStatus === 'PERMISSION_DENIED') {
+    return {
+      code: 'permission-denied',
+      message: 'Press failed: permission denied (permission-denied).',
+      definitive: true,
+    }
+  }
+  if (httpStatus === 401 || restStatus === 'UNAUTHENTICATED') {
+    return {
+      code: 'unauthenticated',
+      message: 'Press failed: sign-in expired (unauthenticated). Sign in again.',
+      definitive: true,
+    }
+  }
+  if (httpStatus === 400 || restStatus === 'INVALID_ARGUMENT') {
+    return {
+      code: 'invalid-argument',
+      message: 'Press failed: invalid press data (invalid-argument).',
+      definitive: true,
+    }
+  }
+  return {
+    code: 'unavailable',
+    message: `Press delivery retrying (HTTP ${httpStatus}).`,
+    definitive: false,
+  }
+}
