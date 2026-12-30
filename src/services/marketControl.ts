@@ -2986,6 +2986,20 @@ export function eventAffectsFromMs(event: MarketEvent): number {
   if (directive !== null) {
     return Math.min(event.executeAtMs, directive.candleCloseMs - 60_000)
   }
+  // Final-15s press (owner, 2026-12-30 21:04: pressed UP, candle
+  // stayed red and did not move): the press belongs to its declared
+  // candle and glides over that candle's final 15 seconds, even
+  // when a skewed Admin clock timestamps it at/after the close.
+  // Returning executeAtMs put such a press AFTER its bucket end,
+  // so the adjusted-candle cache signature excluded it and the
+  // chart kept serving the cached natural (red) candle while the
+  // price engine itself reached height. Affect from window open.
+  if (isDriftEvent(event) && event.candleCloseMs !== undefined) {
+    return Math.min(
+      event.executeAtMs,
+      event.candleCloseMs - PRESS_FINAL_WINDOW_MS,
+    )
+  }
   return event.executeAtMs
 }
 
@@ -3402,7 +3416,7 @@ function eventsSignatureBefore(
       .filter(isAppliedEvent)
       .map((e) => ({
         affects: eventAffectsFromMs(e),
-        part: `${e.id}:${e.executeAtMs}:${e.direction}:${e.magnitudePct}:${e.status}`,
+        part: `${e.id}:${e.executeAtMs}:${e.direction}:${e.magnitudePct}:${e.status}:${e.candleCloseMs ?? ''}`,
       }))
       .sort((a, b) => a.affects - b.affects || (a.part < b.part ? -1 : 1))
     entry = {

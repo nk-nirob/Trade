@@ -574,13 +574,15 @@ export default function CandleControls() {
   }, [events, nowMs, optimisticCloseMs, optimisticDrift, snapshotDrift])
 
   // Candle roll: stale press banners/Moving state from the
-  // previous candle must never carry into the next one.
+  // previous candle must never carry into the next one. The error
+  // is NOT cleared here: a press write that failed at the close
+  // must stay visible instead of vanishing at the roll, leaving
+  // the owner with a red candle and no explanation (2026-12-30).
   const prevCandleCloseRef = useRef(candleCloseMs)
   useEffect(() => {
     if (prevCandleCloseRef.current === candleCloseMs) return
     prevCandleCloseRef.current = candleCloseMs
     setSuccess(null)
-    setError(null)
     setHeightLimitMessage(null)
     setOptimisticDrift(null)
     setPressedDirection(null)
@@ -687,12 +689,20 @@ export default function CandleControls() {
   }
 
   async function handleDriftTap(driftDirection: Direction): Promise<void> {
-    // Final-15s rule: before the window a tap does nothing — no
-    // Moving animation, no event written.
-    if (!pressWindowState(serverNowMs()).open) {
+    // Final-15s rule: before the window a tap writes no event and
+    // shows no Moving animation — but it must never fail silently
+    // (owner, 2026-12-30 21:04: pressed UP, candle did not move).
+    // A 3s tolerance matches the engine/service clock-skew guard,
+    // so a tap at the window edge is never eaten by a recheck.
+    const tapCheckMs = serverNowMs()
+    const tapCloseMs = Math.floor(tapCheckMs / 60_000) * 60_000 + 60_000
+    if (!pressWindowState(tapCheckMs).open && tapCheckMs < tapCloseMs - 18_000) {
       setSuccess(null)
-      setError(null)
       setHeightLimitMessage(null)
+      setError(
+        'Candle control opens in the last 15 seconds — press ' +
+          `${driftDirection} again when the countdown reaches 0:15.`,
+      )
       return
     }
     setPressedDirection(driftDirection)
@@ -712,26 +722,17 @@ export default function CandleControls() {
       return
     }
     const tapMs = serverNowMs()
-    const tapEvents = getMarketEventsForAdminTap(activeMarketId)
-    const running =
-      drift ?? activeDrift(tapEvents.length > 0 ? tapEvents : events, tapMs)
-    // Press buttons are idempotent STARTS, never toggles (owner,
-    // 2026-12-28: DOWN press did not move, many presses, then a
-    // sudden down). The old same-direction-press = stop meant a
-    // second DOWN tap — pressed because the first move was not
-    // visible yet while the snapshot landed — stopped the move,
-    // the third restarted it late and compressed, so the candle
-    // suddenly dropped. Now pressing the running direction again
-    // does nothing (already moving that way); there is no STOP
-    // option (owner, 2026-12-28) — one opposite press reverses
-    // immediately with its Moving animation, no stop step needed.
-    if (displayDirection === driftDirection || running?.direction === driftDirection) {
-      setSuccess(
-        `${market.symbol} is already moving ${driftDirection} by your press. ` +
-          'Press the opposite direction to reverse.',
-      )
-      return
-    }
+    // Press buttons are idempotent STARTS, never toggles, and a
+    // same-direction tap ALWAYS writes a fresh press event (owner,
+    // 2026-12-30 21:04: pressed UP in the last 15 seconds, candle
+    // stayed red and did not move). The old "already moving, do
+    // nothing" return ate the retap exactly when the first press
+    // had not landed/applied on the chart — the owner pressed
+    // again because nothing moved, and the panel silently wrote
+    // nothing. A fresh segment supersedes the old one, glides
+    // from the current price to the same exact height by the
+    // close, and can never double the height. There is no STOP
+    // option — one opposite press reverses immediately.
     const action = 'start' as const
     // A press is NEVER height-limit blocked (owner screenshot
     // 2026-12-28: move ok, height candle not): an earlier GAP/push

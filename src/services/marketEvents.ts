@@ -199,7 +199,7 @@ async function writeEventWithRetry(
 
 function eventsFingerprint(events: readonly MarketEvent[]): string {
   return events
-    .map((e) => `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}|${e.createdAtMs}`)
+    .map((e) => `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}|${e.createdAtMs}|${e.candleCloseMs ?? ''}`)
     .join(';')
 }
 
@@ -826,8 +826,18 @@ export async function driftEvent(input: {
 }): Promise<number> {
   const now = input.executeAtMs ?? serverNowMs()
   // Final-15s rule (owner, 2026-12-30): no press event is ever
-  // written before the last 15 seconds of the candle.
-  if (input.action === 'start' && !isPressAllowedAt(now)) {
+  // written before the last 15 seconds of the candle. The same 3s
+  // clock-skew tolerance the engine applies: a tap the panel clock
+  // saw inside the window is never eaten by a recheck a few
+  // hundred ms later on a slightly different clock reading — the
+  // engine glide still starts at close-15s, so nothing moves or
+  // reaches height before the window.
+  const pressCloseMs = Math.floor(now / 60_000) * 60_000 + 60_000
+  if (
+    input.action === 'start' &&
+    !isPressAllowedAt(now) &&
+    now < pressCloseMs - 18_000
+  ) {
     throw new Error(
       'Candle control opens in the last 15 seconds of the candle.',
     )

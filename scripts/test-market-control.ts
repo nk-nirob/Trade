@@ -2809,7 +2809,7 @@ console.log('one command one candle + gradual movement (2026-12-27)')
     controlsSrc2.includes('onPointerDown'))
   check('panel: same-direction idempotent, no STOP option, opposite reverses',
     controlsSrc2.includes('Press buttons are idempotent STARTS, never toggles') &&
-    controlsSrc2.includes('is already moving') &&
+    controlsSrc2.includes('same-direction tap ALWAYS writes a fresh press event') &&
     !controlsSrc2.includes('STOP — stop directional movement') &&
     !controlsSrc2.includes('press to stop') &&
     !controlsSrc2.includes('Press STOP'))
@@ -3261,7 +3261,7 @@ console.log('final-15s press window')
   check('final-15s: buttons disabled before window with countdown status',
     controlsSrcFinal.includes('disabled={!market || !pressOpen}') &&
     controlsSrcFinal.includes('Candle control opens in the last 15 seconds — opens in') &&
-    controlsSrcFinal.includes('pressWindowState(serverNowMs()).open'))
+    controlsSrcFinal.includes('pressWindowState(tapCheckMs).open'))
   check('final-15s: service never writes an early press event',
     eventsSrcFinal.includes('isPressAllowedAt(now)'))
   // Phone-freeze guards (owner, 2026-12-30): press landing must
@@ -3332,6 +3332,76 @@ console.log('final-15s press window')
     check('final-15s history: new press never rewrites earlier minutes',
       JSON.stringify(afterOld) === JSON.stringify(beforeOld) &&
       adjustedPriceAtMs('USD/BDT (OTC)', 122.5, withPress, H - 90_000) === beforePrice)
+  }
+  // Pressed UP, candle stayed red, no move (owner, 2026-12-30
+  // 21:04): a press timestamped at/after the close by a skewed
+  // Admin clock (declared candleCloseMs = this candle) was
+  // excluded from the adjusted-candle cache signature because
+  // eventAffectsFromMs returned executeAtMs (after the bucket
+  // end), so the chart kept serving the cached natural red
+  // candle while the price engine reached height. Cache the
+  // natural candle first, then the skewed press must still
+  // turn it green at exact height — both directions, all
+  // built-in markets, real event shape (candleCloseMs carried).
+  {
+    const S = F + 300 * 60_000
+    const markets = [
+      ['USD/BDT (OTC)', 122.5, 'usd-bdt-otc'],
+      ['EUR/USD (OTC)', 1.085, 'eur-usd-otc'],
+      ['NKB', 100, 'nkb'],
+    ] as const
+    for (const [symbol, base, marketId] of markets) {
+      for (const dir of ['UP', 'DOWN'] as const) {
+        const bucket = S + (dir === 'UP' ? 0 : 60_000)
+        const natural = buildAdjustedChartCandles(
+          symbol, base, [], 60, bucket / 1000 + 60, bucket + 61_000, 10,
+        ).at(-2)!
+        const skewedPress: MarketEvent = {
+          ...mkPress(bucket + 62_000, dir, 5000),
+          marketId,
+          marketSymbol: symbol,
+          executedAtMs: bucket + 62_000,
+          candleCloseMs: bucket + 60_000,
+        }
+        const chart = buildAdjustedChartCandles(
+          symbol, base, [skewedPress], 60, bucket / 1000 + 60, bucket + 61_000, 10,
+        )
+        const c = chart.at(-2)!
+        const signedBody = Math.log(c.close / c.open) * 100
+        check(`final-15s red-candle: skewed press ${dir} ${symbol} turns candle, exact height`,
+          (dir === 'UP' ? signedBody >= 0.099 : signedBody <= -0.099) &&
+          Math.abs(signedBody) <= 0.101 &&
+          eventAffectsFromMs(skewedPress) === bucket + 45_000,
+          `natural=${JSON.stringify(natural)} body=${signedBody} ${JSON.stringify(c)}`)
+      }
+    }
+    // Real press doc shape vs published rules allowlist: every
+    // field driftEvent writes must be allowed by
+    // validMarketEventCreate in firestore.rules (== the
+    // FINAL-ban-fix-4 file), so no rules publish is needed.
+    const rulesSrc = readFileSync('firestore.rules', 'utf8')
+    const allowlist = /function validMarketEventCreate[\s\S]*?d\.keys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+      .exec(rulesSrc)?.[1]
+    const allowed = new Set(
+      [...(allowlist ?? '').matchAll(/'([A-Za-z]+)'/g)].map((m) => m[1]),
+    )
+    const pressDocFields = [
+      'direction', 'magnitudePct', 'executeAtMs', 'source',
+      'actorUid', 'status', 'createdAtMs', 'executedAtMs',
+      'marketId', 'marketSymbol', 'candleCloseMs',
+    ]
+    check('final-15s red-candle: press doc fields all allowed by published rules',
+      allowed.size > 0 && pressDocFields.every((f) => allowed.has(f)),
+      `allowed=${[...allowed].join(',')}`)
+    // A press tap is never silently eaten: same-direction retap
+    // writes a fresh event, window-closed tap explains itself,
+    // and a press failure error survives the candle roll.
+    check('final-15s red-candle: same-direction retap always writes fresh press',
+      !controlsSrcFinal.includes('is already moving') &&
+      controlsSrcFinal.includes('same-direction tap ALWAYS writes a fresh press event'))
+    check('final-15s red-candle: window-closed tap shows reason, error survives roll',
+      controlsSrcFinal.includes('again when the countdown reaches 0:15') &&
+      controlsSrcFinal.includes('must stay visible instead of vanishing at the roll'))
   }
 }
 
