@@ -499,8 +499,12 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       return onSnapshot(
         doc(db, 'users', userId, 'demoAccount', STATE_DOC_ID),
         (snap) => {
-          if (!snap.metadata.fromCache) onServerReady?.()
-          if (!snap.exists()) return
+          if (!snap.exists()) {
+            // No server state yet (fresh account): ready so the
+            // seed/profile reconcile can proceed.
+            if (!snap.metadata.fromCache) onServerReady?.()
+            return
+          }
           const account = validPersistedAccount(snap.data(), userId)
           if (!account) return
           // A cache snapshot is NOT server truth: never let it
@@ -513,7 +517,13 @@ export class FirestoreAccountPersistence implements AccountPersistence {
             // persisted backoff must not keep blocking trade fetch.
             clearSyncQuotaBackoff()
           }
+          // Adopt FIRST, ready second (2026-12-30): firing ready
+          // before onRemote consumed the caller's first-remote
+          // force-adopt flag, so a stale mirror balance survived
+          // login and later persisted over the exact server
+          // balance ($154.24 became $156.xx elsewhere).
           onRemote(account, snap.metadata.fromCache)
+          if (!snap.metadata.fromCache) onServerReady?.()
         },
         (err) => {
           recordSyncDiagnostic('account-subscribe-failed', {

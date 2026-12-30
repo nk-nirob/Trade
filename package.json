@@ -43,7 +43,8 @@
     "test:single-session": "node scripts/test-single-session.ts",
     "test:trade-outbox": "node scripts/test-trade-outbox.ts",
     "test:quota-diet": "node scripts/test-quota-diet.ts",
-    "test:trade-origin-visibility": "node scripts/test-trade-origin-visibility.ts"
+    "test:trade-origin-visibility": "node scripts/test-trade-origin-visibility.ts",
+    "test:balance-login-exact": "node_modules/.bin/tsc --ignoreConfig scripts/test-balance-login-exact.ts --outDir /tmp/nk-trader-test-balance-login-exact --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck --esModuleInterop && node /tmp/nk-trader-test-balance-login-exact/scripts/test-balance-login-exact.js"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

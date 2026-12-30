@@ -92,10 +92,32 @@ export function mergeConcurrentAccounts(
 ): PersistedAccount {
   const serverHistoryIds = new Set(server.history.map((h) => h.id))
   const serverPositionIds = new Set(server.positions.map((p) => p.id))
+  // Last-20 window guard (2026-12-30 exact-balance bug: $154.24
+  // became $156.xx on login elsewhere): a stale device mirror still
+  // holds old CLOSED trades that already fell out of the server
+  // last-20 history. Their P&L is already inside the server
+  // balance, so merging them as "incoming-only settlements"
+  // credited the same wins a second time and persisted the
+  // invented money. A closed record older than the oldest server
+  // closed record, when the server window is full, is trimmed
+  // history — never money again, never a history row again.
+  const serverClosed = server.history
+    .filter((h) => h.status === 'CLOSED')
+    .sort((a, b) => b.createdAt - a.createdAt)
+  const historyWindowFull = serverClosed.length >= SYNC_HISTORY_LIMIT
+  const oldestServerClosedAt = historyWindowFull
+    ? serverClosed[serverClosed.length - 1].createdAt
+    : null
+  const isTrimmedHistory = (record: TradeRecord): boolean =>
+    oldestServerClosedAt !== null &&
+    record.status === 'CLOSED' &&
+    !serverHistoryIds.has(record.id) &&
+    record.createdAt < oldestServerClosedAt
 
   const historyById = new Map<string, TradeRecord>()
   for (const record of server.history) historyById.set(record.id, record)
   for (const record of incoming.history) {
+    if (isTrimmedHistory(record)) continue
     const existing = historyById.get(record.id)
     // A closed record always wins over the open placeholder for the
     // same trade (history holds an OPEN record from placement).
@@ -113,6 +135,15 @@ export function mergeConcurrentAccounts(
     if (!closedIds.has(position.id)) positionsById.set(position.id, position)
   }
   for (const position of incoming.positions) {
+    // A stale OPEN position that expired before the server history
+    // window starts already settled and was trimmed: resurrecting
+    // it would settle and credit it a second time.
+    const expiredBeforeWindow =
+      oldestServerClosedAt !== null &&
+      !serverPositionIds.has(position.id) &&
+      !serverHistoryIds.has(position.id) &&
+      (position.expiresAt ?? position.createdAt) < oldestServerClosedAt
+    if (expiredBeforeWindow) continue
     if (!closedIds.has(position.id) && !positionsById.has(position.id)) {
       positionsById.set(position.id, position)
     }
@@ -129,6 +160,7 @@ export function mergeConcurrentAccounts(
   // Incoming-only open trades: their stakes were deducted on the
   // other device but not yet on the server balance.
   for (const position of incoming.positions) {
+    if (!positionsById.has(position.id)) continue
     if (!serverPositionIds.has(position.id) && !serverHistoryIds.has(position.id)) {
       apply(position.accountMode, -position.amountUsd)
     }
@@ -136,6 +168,9 @@ export function mergeConcurrentAccounts(
   // Incoming-only settlements.
   for (const record of incoming.history) {
     if (record.status !== 'CLOSED') continue
+    // Trimmed out of the server last-20 window: P&L already inside
+    // the server balance, never credit it again (2026-12-30).
+    if (isTrimmedHistory(record)) continue
     if (serverHistoryIds.has(record.id) && serverHistoryIds.size > 0) {
       const serverRecord = server.history.find((h) => h.id === record.id)
       if (serverRecord?.status === 'CLOSED') continue
@@ -176,10 +211,19 @@ export function mergeConcurrentAccounts(
   // server means it is already inside the server balance).
   const incomingAdjustmentId = incoming.demoBalanceAdjustmentId
   const incomingAdjustment = incoming.demoBalanceAdjustmentUsd
+  // Adjustment ids carry their edit time (`writer:ms:rand`): a stale
+  // device's older adjustment must never re-apply over a newer
+  // server adjustment (same invented-money shape as trimmed wins).
+  const adjustmentTime = (id: string | undefined): number => {
+    const ms = Number(id?.split(':')[1])
+    return Number.isFinite(ms) ? ms : 0
+  }
   const adjustmentApplied =
     typeof incomingAdjustmentId === 'string' &&
     incomingAdjustmentId.length > 0 &&
     incomingAdjustmentId !== server.demoBalanceAdjustmentId &&
+    adjustmentTime(incomingAdjustmentId) >
+      adjustmentTime(server.demoBalanceAdjustmentId) &&
     typeof incomingAdjustment === 'number' &&
     Number.isFinite(incomingAdjustment)
   if (adjustmentApplied) demoBalanceUsd += incomingAdjustment
@@ -517,6 +561,10 @@ export function mergeRemoteTradeRecords(
       continue
     }
     if (record.status !== 'OPEN') continue
+    // Closed wins forever: a stale OPEN doc (cached listener entry,
+    // outbox replay) arriving after settlement must never resurrect
+    // the position — it would settle and credit a second time.
+    if (existing?.status === 'CLOSED') continue
     if (existing || existingPosition) {
       // Already known: only repair a lost/mis-owned position (pill),
       // never re-deduct. Synthesize from the record when the doc

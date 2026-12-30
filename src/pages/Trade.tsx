@@ -1702,9 +1702,12 @@ export default function Trade({
     if (!user || isLocalGuest) return
     let cancelled = false
     let firstRemote = true
-    const readyTimer = window.setTimeout(() => {
-      if (!cancelled) setAccountSyncReadyUid(user.uid)
-    }, 3000)
+    // No ready timer (2026-12-30 exact-balance bug): declaring sync
+    // ready after 3s on a stale mirror let profile reconcile /
+    // tabs / mode persist the stale balance before the server
+    // snapshot landed, and the merge then invented money
+    // ($154.24 became $156.xx on login elsewhere). Ready means the
+    // server snapshot (or confirmed-missing doc) actually landed.
     const unsubscribe = persistence.subscribeAccount(
       user.uid,
       (remote, fromCache) => {
@@ -1715,7 +1718,6 @@ export default function Trade({
         const force = firstRemote || serverBehindLocal
         if (engine.applyRemoteAccount(remote, force)) void refresh()
         firstRemote = false
-        window.clearTimeout(readyTimer)
         setAccountSyncReadyUid(user.uid)
       },
       () => {
@@ -1725,8 +1727,9 @@ export default function Trade({
       },
       () => {
         if (cancelled) return
-        firstRemote = false
-        window.clearTimeout(readyTimer)
+        // Ready only; never consume firstRemote here — the first
+        // real server state must still force-adopt over a stale
+        // mirror whenever it lands.
         setAccountSyncReadyUid(user.uid)
       },
     )
@@ -1735,7 +1738,6 @@ export default function Trade({
     })
     return () => {
       cancelled = true
-      window.clearTimeout(readyTimer)
       unsubscribe()
       unsubscribeSaved()
     }

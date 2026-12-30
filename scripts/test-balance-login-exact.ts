@@ -1,0 +1,162 @@
+import assert from 'node:assert'
+import { readFileSync } from 'node:fs'
+import {
+  mergeConcurrentAccounts,
+  mergeRemoteTradeRecords,
+  reconcileAccountState,
+} from '../src/services/accountSync.ts'
+import { TradeEngine } from '../src/services/TradeEngine.ts'
+
+const store = new Map<string, string>()
+;(globalThis as Record<string, unknown>).localStorage = {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => void store.set(k, v),
+  removeItem: (k: string) => void store.delete(k),
+}
+
+const uid = 'user-155'
+const now = 1_800_000_000_000
+const openRecord = {
+  id: 't-current', userId: uid, symbol: 'USD/BDT (OTC)', side: 'BUY' as const,
+  direction: 'UP' as const, amountUsd: 1, priceUsd: 122.5,
+  status: 'OPEN' as const, createdAt: now - 10_000, payoutPercent: 94,
+  durationSeconds: 60, expiresAt: now + 50_000,
+  accountMode: 'real' as const, localTimeTrade: true,
+}
+const openPosition = {
+  id: 't-current', userId: uid, symbol: 'USD/BDT (OTC)',
+  direction: 'UP' as const, entryPriceUsd: 122.5, amountUsd: 1,
+  status: 'OPEN' as const, createdAt: now - 10_000,
+  durationSeconds: 60, expiresAt: now + 50_000, payoutPercent: 94,
+  accountMode: 'real' as const, localTimeTrade: true,
+}
+const closed = (id: string, createdAt: number, pnlUsd: number) => ({
+  id, userId: uid, symbol: 'USD/BDT (OTC)', side: 'BUY' as const,
+  direction: 'UP' as const, amountUsd: 1, priceUsd: 122.5,
+  status: 'CLOSED' as const, pnlUsd, createdAt, payoutPercent: 94,
+  durationSeconds: 60, expiresAt: createdAt + 60_000,
+  accountMode: 'real' as const, localTimeTrade: true,
+})
+const account = (partial: Record<string, unknown>) => ({
+  version: 1 as const, userId: uid, balanceUsd: 10_000,
+  demoBalanceUsd: 10_000, realBalanceUsd: 154.24,
+  profileRealBalanceUsd: 160, positions: [], history: [],
+  updatedAt: now, syncVersion: 11, baseSyncVersion: 11,
+  syncWriterId: 'origin', accountMode: 'real' as const,
+  ...partial,
+})
+
+// NIrob exact: $155.24 -> $1 trade -> $154.24. Per-trade OPEN doc
+// merging into the pre-trade server state deducts exactly once.
+const preTrade = account({ realBalanceUsd: 155.24, syncVersion: 10, baseSyncVersion: 10 })
+const deducted = mergeRemoteTradeRecords(preTrade as never, [
+  { record: openRecord, position: openPosition },
+])
+assert.equal(deducted.account.realBalanceUsd, 154.24, 'other device: 155.24-1=154.24')
+const deductedAgain = mergeRemoteTradeRecords(deducted.account, [
+  { record: openRecord, position: openPosition },
+])
+assert.equal(deductedAgain.account.realBalanceUsd, 154.24, 'duplicate OPEN hydrate: still 154.24')
+assert.equal(deductedAgain.changed, false, 'duplicate OPEN hydrate unchanged')
+
+// Server state after placement (stake already deducted) + OPEN doc.
+const server = account({
+  positions: [openPosition],
+  history: [
+    openRecord,
+    ...Array.from({ length: 20 }, (_, i) =>
+      closed(`recent-${i}`, now - 100_000 - i * 60_000, i % 2 ? -1 : 0.94)),
+  ],
+})
+const serverPlusDoc = mergeRemoteTradeRecords(server as never, [
+  { record: openRecord, position: openPosition },
+])
+assert.equal(serverPlusDoc.account.realBalanceUsd, 154.24, 'server+OPEN doc: 154.24, no invention')
+
+// Stale other-device mirror merging in (session edit before the
+// server snapshot landed): its old closed wins already fell out of
+// the server last-20 history, so their P&L is already inside the
+// $154.24 server balance and must never be credited again.
+const staleOther = account({
+  realBalanceUsd: 156.18, syncVersion: 99, baseSyncVersion: 90,
+  syncWriterId: 'other', updatedAt: now - 86_400_000,
+  positions: [openPosition],
+  history: [
+    openRecord,
+    closed('old-win-1', now - 10_000_000, 0.94),
+    closed('old-win-2', now - 11_000_000, 0.94),
+  ],
+})
+const mergedStale = mergeConcurrentAccounts(server as never, staleOther as never, now)
+assert.equal(mergedStale.realBalanceUsd, 154.24, 'stale trimmed wins never re-credit: 154.24')
+assert.equal(mergedStale.positions.length, 1, 'running trade survives stale merge')
+
+// Profile reconcile on the exact state: baseline == profile ledger,
+// so no delta is invented on login elsewhere or back at origin.
+const reconciled = reconcileAccountState(server as never, 160)
+assert.equal(reconciled.account.realBalanceUsd, 154.24, 'profile reconcile: 154.24 exact')
+const reconciledAgain = reconcileAccountState(reconciled.account, 160)
+assert.equal(reconciledAgain.account.realBalanceUsd, 154.24, 'duplicate profile reconcile: 154.24')
+
+// Loss at expiry: stays $154.24. Profit: $154.24 + $1.94 once.
+const loss = mergeRemoteTradeRecords(server as never, [
+  { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: -1, outcome: 'LOSS' as const } },
+])
+assert.equal(loss.account.realBalanceUsd, 154.24, 'loss: balance stays 154.24')
+const profit = mergeRemoteTradeRecords(server as never, [
+  { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: 0.94, outcome: 'WIN' as const } },
+])
+assert.equal(profit.account.realBalanceUsd, 156.18, 'profit: 154.24+1.94=156.18 once')
+const profitDup = mergeRemoteTradeRecords(profit.account, [
+  { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: 0.94, outcome: 'WIN' as const } },
+])
+assert.equal(profitDup.account.realBalanceUsd, 156.18, 'duplicate profit: no double credit')
+
+// A stale OPEN doc arriving after settlement must never resurrect
+// the position (it would settle and credit a second time).
+const resurrected = mergeRemoteTradeRecords(profit.account, [
+  { record: openRecord, position: openPosition },
+])
+assert.equal(resurrected.account.realBalanceUsd, 156.18, 'stale OPEN after CLOSED: balance unchanged')
+assert.equal(resurrected.account.positions.length, 0, 'stale OPEN after CLOSED: no position resurrection')
+
+// Engine at the other place: stale mirror counter/balance, first
+// server snapshot force-adopts the exact $154.24.
+class MemoryPersistence {
+  saved: unknown = null
+  loadAccount() { return this.saved }
+  saveAccount(a: unknown) { this.saved = a }
+  clearAccount() { this.saved = null }
+}
+const otherPersistence = new MemoryPersistence()
+otherPersistence.saved = staleOther
+const otherEngine = new TradeEngine(uid, otherPersistence as never)
+assert.equal(otherEngine.getRealBalance(), 156.18, 'stale mirror starts inflated (setup)')
+otherEngine.applyRemoteAccount(server as never, true)
+assert.equal(otherEngine.getRealBalance(), 154.24, 'force adopt server: exact 154.24')
+otherEngine.reconcileWithProfile(160)
+assert.equal(otherEngine.getRealBalance(), 154.24, 'reconcile after adopt: exact 154.24')
+void otherEngine.getSnapshot().then((otherSnap) => {
+  assert.equal(otherSnap.openPositions.length, 1, 'running trade internal state at other place')
+  assert.equal(
+    otherSnap.history.filter((h) => h.status === 'OPEN').length, 1,
+    'running trade OPEN history row at other place',
+  )
+})
+
+// Wiring: the first server snapshot must force-adopt BEFORE the
+// ready callback can consume the first-remote flag, and readiness
+// must not be declared by a timer while the mirror is still stale.
+const firestoreSrc = readFileSync('src/services/firestoreAccount.ts', 'utf8')
+const subscribeBody = firestoreSrc.slice(firestoreSrc.indexOf('(snap) => {', firestoreSrc.indexOf('subscribeAccount(')))
+assert.ok(
+  subscribeBody.indexOf('onRemote(account') <
+    subscribeBody.lastIndexOf('onServerReady?.()'),
+  'server snapshot adopted before ready callback fires',
+)
+const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
+assert.ok(!tradeSrc.includes('readyTimer'), 'no timer declares account sync ready on a stale mirror')
+const diag = readFileSync('src/services/syncDiagnostics.ts', 'utf8')
+assert.ok(diag.includes('sync-v8-2026-12-30'), 'diagnostic bundle v8')
+
+console.log('balance-login-exact: all checks passed')
