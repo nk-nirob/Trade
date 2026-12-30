@@ -3138,6 +3138,41 @@ console.log('final-15s press window')
     check('final-15s: after reversal press monotonic DOWN, zero opposite movement',
       opposite === 0, `oppositeSteps=${opposite}`)
   }
+  // Last-5-seconds press (owner, 2026-12-30): 3-4 big moves to
+  // height size by the close, monotonic, no teleport.
+  for (const off of [55, 57, 58]) {
+    for (const dir of ['UP', 'DOWN'] as const) {
+      const press = [mkPress(F + off * 1000, dir, 970 + off)]
+      const { body } = closedBody(press, F)
+      const startPrice = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, F + off * 1000)
+      const endPrice = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, F + 59_999)
+      const totalMove = Math.abs(Math.log(endPrice / startPrice))
+      // Quarter-span blocks each cover a big share (>=12%) of the
+      // total move: visibly 3-4 big moves, not a crawl + rush.
+      const glideEnd = off <= 58 ? F + 59_000 : F + 59_900
+      const span = glideEnd - (F + off * 1000)
+      let bigBlocks = 0
+      let prevBlock = startPrice
+      for (let q = 1; q <= 4; q++) {
+        const at = F + off * 1000 + (span * q) / 4
+        const price = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, at)
+        if (Math.abs(Math.log(price / prevBlock)) >= totalMove * 0.12) bigBlocks++
+        prevBlock = price
+      }
+      // No single 100ms step teleports (max step < 35% of total).
+      let maxStep = 0
+      let prevStep = startPrice
+      for (let t = off * 1000 + 100; t < 60_000; t += 100) {
+        const price = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, press, F + t)
+        maxStep = Math.max(maxStep, Math.abs(Math.log(price / prevStep)))
+        prevStep = price
+      }
+      check(`final-15s: last-5s press ${dir} at :${off} height by close in big moves, no teleport`,
+        body >= 0.099 && body <= 0.101 && bigBlocks >= 3 &&
+        maxStep < totalMove * 0.35,
+        `body=${body} bigBlocks=${bigBlocks} maxStepShare=${totalMove ? maxStep / totalMove : 0}`)
+    }
+  }
   // UI + service guards.
   const controlsSrcFinal = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   const eventsSrcFinal = readFileSync('src/services/marketEvents.ts', 'utf8')

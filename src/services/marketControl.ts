@@ -2007,7 +2007,12 @@ export function equalPinProgressAt(
  * from the press instant, full height at the glide end, held.
  */
 export function pressPinProgressAt(
-  pin: { startMs: number; endMs: number; heightHold?: boolean },
+  pin: {
+    startMs: number
+    endMs: number
+    heightHold?: boolean
+    finalWindowOnly?: boolean
+  },
   atMs: number,
 ): number {
   if (!pin.heightHold) return equalPinProgressAt(pin, atMs)
@@ -2015,7 +2020,23 @@ export function pressPinProgressAt(
   if (atMs >= pin.endMs) return 1
   const spanMs = pin.endMs - pin.startMs
   if (spanMs <= 0) return 1
-  return Math.min(1, (atMs - pin.startMs) / spanMs)
+  const raw = Math.min(1, (atMs - pin.startMs) / spanMs)
+  // Last-5-seconds press (owner, 2026-12-30): reach height size
+  // by the close in 3-4 big moves. Glide span <=4s means the
+  // press landed with <=5s left (glide ends 1s before close, or
+  // close-100ms inside the final 2s). Progress runs in 4 eased
+  // segments — each segment is one visible big move with a brief
+  // settle between, monotonic, never a one-frame teleport.
+  // Press with 6-15s left keeps the steady linear glide.
+  if (pin.finalWindowOnly && spanMs <= 4_000) {
+    const segments = 4
+    const scaled = raw * segments
+    const index = Math.min(segments - 1, Math.floor(scaled))
+    const frac = scaled - index
+    const eased = frac * frac * (3 - 2 * frac)
+    return Math.min(1, (index + eased) / segments)
+  }
+  return raw
 }
 
 /**
