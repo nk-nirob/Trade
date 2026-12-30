@@ -48,6 +48,7 @@ import { fetchPromoSettings, hashPromoCode } from './promoCode'
 import { evaluatePromo, type PromoEvaluationStatus } from './promoCodeRules'
 import { realLedgerStateWrite, validPersistedAccount } from './accountSync'
 import { serverNowMs } from './serverClock'
+import { pickLastDeposit } from './adminMoneyInfo'
 
 export type DepositCurrency = 'BDT' | 'USD'
 export type DepositStatus = 'pending' | 'approved' | 'rejected'
@@ -697,6 +698,37 @@ export async function listDepositRequestsForAdmin(
   return snap.docs
     .map((d) => toDepositRequest(d.id, d.data()))
     .filter((r): r is DepositRequest => r !== null)
+}
+
+/**
+ * Admin: each listed user's single most recent deposit (any
+ * status), for the Withdraw Request review boxes (2026-12-30).
+ * Bounded: one where(uid) query capped at 100 docs per distinct
+ * user, only when the Withdraw section loads — no polling.
+ */
+export async function fetchLastDepositsForAdmin(
+  adminUid: string,
+  uids: readonly string[],
+): Promise<Map<string, DepositRequest | null>> {
+  await requireAdmin(adminUid)
+  const { db } = getFirebase()
+  const distinct = [...new Set(uids.filter(Boolean))].slice(0, 100)
+  const entries = await Promise.all(
+    distinct.map(async (uid) => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'depositRequests'), where('uid', '==', uid), limit(100)),
+        )
+        const deposits = snap.docs
+          .map((d) => toDepositRequest(d.id, d.data()))
+          .filter((r): r is DepositRequest => r !== null)
+        return [uid, pickLastDeposit(deposits, uid)] as const
+      } catch {
+        return [uid, null] as const
+      }
+    }),
+  )
+  return new Map(entries)
 }
 
 /**

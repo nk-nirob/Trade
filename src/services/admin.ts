@@ -69,6 +69,9 @@ export const MAX_ADMIN_BALANCE_USD = 1_000_000
 
 export { isGuestProfileData, isRegisteredProfileData } from './adminProfileRules'
 import { isPermissionDenied, reconcileAccountState, validPersistedAccount } from './accountSync'
+import { selectAdminBalances, type AdminBalances } from './adminMoneyInfo'
+
+export type { AdminBalances }
 import {
   isGuestProfileData,
   isRegisteredProfileData,
@@ -99,6 +102,8 @@ export interface AdminUserRow {
   realBalanceUsd: number
   /** Profile ledger real balance (deposits/withdrawals/admin). */
   profileRealBalanceUsd: number
+  /** 'account-state' = exact user-panel balance; 'profile' = fallback (no state doc yet). */
+  balanceSource: 'account-state' | 'profile'
   role: 'user' | 'admin'
   isAnonymous: boolean
   /** 8-character public UID (stored claim, else deterministic derivation). */
@@ -177,7 +182,7 @@ export async function requireAdmin(adminUid: string): Promise<void> {
 function toAdminUserRow(
   uid: string,
   data: Record<string, unknown>,
-  tradingBalances: { demoBalanceUsd: number; realBalanceUsd: number } | null,
+  tradingBalances: AdminBalances | null,
   devices: DeviceSession[] = [],
 ): AdminUserRow {
   const profileRealBalanceUsd =
@@ -201,10 +206,12 @@ function toAdminUserRow(
         : typeof data.demoBalanceUsd === 'number' && Number.isFinite(data.demoBalanceUsd)
           ? data.demoBalanceUsd
           : 0,
-    // Admin view shows the SAME reconciled Real balance as the
-    // user panel, not the raw profile ledger (2026-12-28).
+    // Admin view shows the SAME exact Demo/Real balance as the
+    // user panel (account state), never the stale profile ledger
+    // alone (2026-12-30: profile Real $1,050 vs panel $1,049.87).
     realBalanceUsd: tradingBalances?.realBalanceUsd ?? profileRealBalanceUsd,
     profileRealBalanceUsd,
+    balanceSource: tradingBalances?.source ?? 'profile',
     role: data.role === 'admin' ? 'admin' : 'user',
     isAnonymous: data.isAnonymous === true,
     publicUid: displayPublicUid(uid, data.publicUid),
@@ -233,22 +240,38 @@ function toAdminUserRow(
 
 async function readTradingBalances(
   uid: string,
-  profileRealBalanceUsd: number,
-): Promise<{ demoBalanceUsd: number; realBalanceUsd: number } | null> {
+  profileData: Record<string, unknown>,
+): Promise<AdminBalances> {
   try {
     const { db } = getFirebase()
-    const snap = await getDoc(doc(db, 'users', uid, 'demoAccount', 'state'))
-    if (!snap.exists()) return null
-    const state = validPersistedAccount(snap.data(), uid)
-    if (!state) return null
-    const reconciled = reconcileAccountState(state, profileRealBalanceUsd).account
-    return {
-      demoBalanceUsd: reconciled.demoBalanceUsd ?? reconciled.balanceUsd,
-      realBalanceUsd: reconciled.realBalanceUsd ?? 0,
-    }
+    const ref = doc(db, 'users', uid, 'demoAccount', 'state')
+    // Server first: a cached state doc in the admin browser can be
+    // stale after the user trades on another device.
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref))
+    return selectAdminBalances(uid, profileData, snap.exists() ? snap.data() : null)
   } catch {
-    return null
+    return selectAdminBalances(uid, profileData, null)
   }
+}
+
+/**
+ * Exact Demo/Real balance for one user, freshly read from the
+ * server (admin-only, display only — never writes money). Used
+ * when the user detail opens so the shown balance and the Adjust
+ * forms match the user panel to the cent, not a stale list row
+ * or the profile ledger.
+ */
+export async function getAdminUserBalances(
+  adminUid: string,
+  uid: string,
+): Promise<AdminBalances | null> {
+  await requireAdmin(adminUid)
+  if (!uid) return null
+  const { db } = getFirebase()
+  const profileRef = doc(db, 'users', uid)
+  const profileSnap = await getDocFromServer(profileRef).catch(() => getDoc(profileRef))
+  if (!profileSnap.exists()) return null
+  return readTradingBalances(uid, profileSnap.data())
 }
 
 /**
@@ -358,6 +381,7 @@ function activeCreatorRow(email: string, attemptedAtMs: number, deviceLabel: str
     liveBalanceUsd: 10_000,
     realBalanceUsd: 0,
     profileRealBalanceUsd: 0,
+    balanceSource: 'profile',
     role: 'user',
     isAnonymous: false,
     publicUid: '',
@@ -394,12 +418,7 @@ export async function listUsers(adminUid: string): Promise<AdminUserRow[]> {
           toAdminUserRow(
             d.id,
             d.data(),
-            await readTradingBalances(
-              d.id,
-              typeof d.data().realBalanceUsd === 'number'
-                ? (d.data().realBalanceUsd as number)
-                : 0,
-            ),
+            await readTradingBalances(d.id, d.data()),
             await listUserDevices(d.id),
           ),
         ),
@@ -497,8 +516,8 @@ export async function getUserLiveBalance(adminUid: string, uid: string): Promise
   await requireAdmin(adminUid)
   if (!uid) throw new Error('Missing user id.')
   const { db } = getFirebase()
-  const live = (await readTradingBalances(uid, 0))?.demoBalanceUsd ?? null
-  if (live !== null) return live
+  const balances = await readTradingBalances(uid, {})
+  if (balances.source === 'account-state') return balances.demoBalanceUsd
   const profile = await getDoc(doc(db, 'users', uid))
   if (!profile.exists()) throw new Error('User not found.')
   const grant = profile.data().demoBalanceUsd

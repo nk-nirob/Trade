@@ -514,7 +514,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
     'running trade reconstructed from history on login/Admin view',
   )
   const adminSrc = readFileSync('src/services/admin.ts', 'utf8')
-  assert(adminSrc.includes('reconcileAccountState(state, profileRealBalanceUsd)'), 'Admin view shows reconciled Real balance')
+  assert(adminSrc.includes('selectAdminBalances(uid, profileData'), 'Admin view shows exact account-state balance')
   assert(adminSrc.includes('profileRealBalanceUsd: newBalance'), 'Admin real adjust sets state + baseline exactly')
 }
 

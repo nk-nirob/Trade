@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Ban, MonitorSmartphone, Users, Wallet, X } from 'lucide-react'
 import { formatUsd } from '../../lib/format'
 import {
   adjustRealBalance,
   adjustUserBalance,
+  getAdminUserBalances,
   setAccountBanned,
+  type AdminBalances,
   type AdminUserRow,
 } from '../../services/admin'
 import { isDeviceActive } from '../../services/deviceSessions'
@@ -38,15 +40,25 @@ export default function UserDetailPanel({
   const [balanceBusy, setBalanceBusy] = useState(false)
   const [balanceMsg, setBalanceMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
-  // Real balance (profile field, admin-only, never used for trading):
-  // same reason-required flow as the demo balance, separate form state.
-  const [realBalanceInput, setRealBalanceInput] = useState(String(user.profileRealBalanceUsd ?? user.realBalanceUsd))
+  // Real balance: exact user-panel balance (account state), never
+  // the stale profile ledger (2026-12-30). Same reason-required
+  // flow as the demo balance, separate form state.
+  const [realBalanceInput, setRealBalanceInput] = useState(String(user.realBalanceUsd))
   const [realReason, setRealReason] = useState('')
   const [confirmRealBalance, setConfirmRealBalance] = useState(false)
   const [realBalanceBusy, setRealBalanceBusy] = useState(false)
   const [realBalanceMsg, setRealBalanceMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null,
   )
+
+  // Fresh exact balances read from the server when the detail
+  // opens, so display + Adjust forms match the user panel to the
+  // cent instead of a stale list row. Display only.
+  const [exactBalances, setExactBalances] = useState<AdminBalances | null>(null)
+  const balanceEditedRef = useRef(false)
+  const realBalanceEditedRef = useRef(false)
+  const shownDemoBalanceUsd = exactBalances?.demoBalanceUsd ?? user.liveBalanceUsd
+  const shownRealBalanceUsd = exactBalances?.realBalanceUsd ?? user.realBalanceUsd
 
   const [banReason, setBanReason] = useState('')
   const [confirmBan, setConfirmBan] = useState(false)
@@ -98,14 +110,35 @@ export default function UserDetailPanel({
     setReason('')
     setConfirmBalance(false)
     setBalanceMsg(null)
-    setRealBalanceInput(String(user.profileRealBalanceUsd ?? user.realBalanceUsd))
+    setRealBalanceInput(String(user.realBalanceUsd))
     setRealReason('')
     setConfirmRealBalance(false)
     setRealBalanceMsg(null)
     setBanReason('')
     setConfirmBan(false)
     setBanMsg(null)
-  }, [user.uid, user.liveBalanceUsd, user.realBalanceUsd, user.profileRealBalanceUsd])
+    setExactBalances(null)
+    balanceEditedRef.current = false
+    realBalanceEditedRef.current = false
+  }, [user.uid, user.liveBalanceUsd, user.realBalanceUsd])
+
+  // Fresh server read of the exact balances for this user.
+  useEffect(() => {
+    let cancelled = false
+    getAdminUserBalances(adminUid, user.uid)
+      .then((balances) => {
+        if (cancelled || !balances) return
+        setExactBalances(balances)
+        if (!balanceEditedRef.current) setBalanceInput(String(balances.demoBalanceUsd))
+        if (!realBalanceEditedRef.current) setRealBalanceInput(String(balances.realBalanceUsd))
+      })
+      .catch(() => {
+        // Keep the list-row balances if the fresh read fails.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [adminUid, user.uid])
 
   const submitBalance = async () => {
     if (balanceBusy) return
@@ -270,11 +303,11 @@ export default function UserDetailPanel({
       <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
         <div className="rounded-xl bg-ink-950 p-3">
           <dt className="text-xs text-slate-400">Demo balance</dt>
-          <dd className="mt-1 font-mono font-bold text-white">{formatUsd(user.liveBalanceUsd)}</dd>
+          <dd className="mt-1 font-mono font-bold text-white">{formatUsd(shownDemoBalanceUsd)}</dd>
         </div>
         <div className="rounded-xl bg-ink-950 p-3">
           <dt className="text-xs text-slate-400">Real balance</dt>
-          <dd className="mt-1 font-mono font-bold text-white">{formatUsd(user.realBalanceUsd)}</dd>
+          <dd className="mt-1 font-mono font-bold text-white">{formatUsd(shownRealBalanceUsd)}</dd>
         </div>
         <div className="rounded-xl bg-ink-950 p-3">
           <dt className="text-xs text-slate-400">Total deposits</dt>
@@ -308,6 +341,9 @@ export default function UserDetailPanel({
         <p className="mt-1 text-xs text-slate-400">
           Sets the user&apos;s live demo balance. The change is recorded in the audit log below.
         </p>
+        <p className="mt-1 text-xs font-semibold text-slate-300">
+          Current demo balance: {formatUsd(shownDemoBalanceUsd)}
+        </p>
         <div className="mt-3 space-y-3">
           <div>
             <label htmlFor="admin-balance" className="mb-1 block text-xs font-semibold text-slate-300">
@@ -321,7 +357,7 @@ export default function UserDetailPanel({
               step="0.01"
               inputMode="decimal"
               value={balanceInput}
-              onChange={(e) => setBalanceInput(e.target.value)}
+              onChange={(e) => { balanceEditedRef.current = true; setBalanceInput(e.target.value) }}
               disabled={balanceBusy}
               className={inputClassName}
             />
@@ -377,14 +413,16 @@ export default function UserDetailPanel({
         </div>
       </div>
 
-      {/* Adjust real balance — profile field, admin-only. Never used
-          for trading: demo trading always uses the demo balance. */}
+      {/* Adjust real balance — exact Real balance on every device. */}
       <div className="mt-5 border-t border-ink-700 pt-4">
         <h4 className="flex items-center gap-2 text-sm font-bold text-white">
           <Wallet className="h-4 w-4 text-accent" /> Adjust real balance
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Sets the user&apos;s exact Real balance on every device. The change is recorded in the audit log below. The change is recorded in the audit log below.
+          Sets the user&apos;s exact Real balance on every device. The change is recorded in the audit log below.
+        </p>
+        <p className="mt-1 text-xs font-semibold text-slate-300">
+          Current real balance: {formatUsd(shownRealBalanceUsd)}
         </p>
         <div className="mt-3 space-y-3">
           <div>
@@ -402,7 +440,7 @@ export default function UserDetailPanel({
               step="0.01"
               inputMode="decimal"
               value={realBalanceInput}
-              onChange={(e) => setRealBalanceInput(e.target.value)}
+              onChange={(e) => { realBalanceEditedRef.current = true; setRealBalanceInput(e.target.value) }}
               disabled={realBalanceBusy}
               className={inputClassName}
             />

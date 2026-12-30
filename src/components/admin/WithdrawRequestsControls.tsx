@@ -16,9 +16,14 @@ import {
   type WithdrawRequest,
 } from '../../services/withdrawals'
 import { friendlyAdminError } from '../../services/firestoreErrors'
+import {
+  fetchLastDepositsForAdmin,
+  type DepositRequest,
+} from '../../services/deposits'
+import { pickPreviousWithdraw } from '../../services/adminMoneyInfo'
 import { formatExactTime, formatRelativeTime } from './format'
 
-function statusLabel(request: WithdrawRequest): string {
+function statusLabel(request: { status: string }): string {
   if (request.status === 'approved') return 'Approved'
   if (request.status === 'rejected') return 'Rejected'
   return 'Pending'
@@ -33,6 +38,10 @@ export default function WithdrawRequestsControls({
   onChanged: () => void
 }) {
   const [requests, setRequests] = useState<WithdrawRequest[]>([])
+  const [lastDeposits, setLastDeposits] = useState<Map<string, DepositRequest | null>>(
+    new Map(),
+  )
+  const [depositsLoaded, setDepositsLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<{
@@ -47,10 +56,30 @@ export default function WithdrawRequestsControls({
     [adminUid],
   )
 
+  const loadLastDeposits = useCallback(
+    async (loaded: WithdrawRequest[]) => {
+      try {
+        setLastDeposits(
+          await fetchLastDepositsForAdmin(
+            adminUid,
+            loaded.map((request) => request.uid),
+          ),
+        )
+      } catch {
+        setLastDeposits(new Map())
+      } finally {
+        setDepositsLoaded(true)
+      }
+    },
+    [adminUid],
+  )
+
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      setRequests(await loadRequests())
+      const loaded = await loadRequests()
+      setRequests(loaded)
+      void loadLastDeposits(loaded)
     } catch (err) {
       setError(
         friendlyAdminError(err, 'Failed to load withdraw requests.', 'Withdraw requests'),
@@ -58,13 +87,16 @@ export default function WithdrawRequestsControls({
     } finally {
       setLoading(false)
     }
-  }, [loadRequests])
+  }, [loadRequests, loadLastDeposits])
 
   useEffect(() => {
     let cancelled = false
     loadRequests()
       .then((next) => {
-        if (!cancelled) setRequests(next)
+        if (!cancelled) {
+          setRequests(next)
+          void loadLastDeposits(next)
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -79,7 +111,7 @@ export default function WithdrawRequestsControls({
     return () => {
       cancelled = true
     }
-  }, [loadRequests])
+  }, [loadRequests, loadLastDeposits])
 
   async function handleReview(
     request: WithdrawRequest,
@@ -163,6 +195,51 @@ export default function WithdrawRequestsControls({
           >
             {statusLabel(request)}
           </span>
+        </div>
+
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <div className="min-w-0 rounded-xl bg-ink-900 p-3">
+            <p className="text-xs font-semibold text-slate-400">Last deposit</p>
+            {!depositsLoaded ? (
+              <p className="mt-1 text-sm text-slate-400">Loading…</p>
+            ) : lastDeposits.get(request.uid) ? (
+              <>
+                <p className="mt-1 font-mono text-sm font-bold break-words text-up">
+                  {formatUsd(lastDeposits.get(request.uid)!.amountUsd)}
+                </p>
+                <p className="mt-0.5 text-xs break-words text-slate-400">
+                  {statusLabel(lastDeposits.get(request.uid)!)} ·{' '}
+                  {lastDeposits.get(request.uid)!.methodName}
+                </p>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {formatExactTime(lastDeposits.get(request.uid)!.createdAtMs)}
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-sm text-slate-400">No deposit yet</p>
+            )}
+          </div>
+          <div className="min-w-0 rounded-xl bg-ink-900 p-3">
+            <p className="text-xs font-semibold text-slate-400">Last withdraw</p>
+            {(() => {
+              const previous = pickPreviousWithdraw(requests, request)
+              return previous ? (
+                <>
+                  <p className="mt-1 font-mono text-sm font-bold break-words text-down">
+                    {formatUsd(previous.amountUsd)}
+                  </p>
+                  <p className="mt-0.5 text-xs break-words text-slate-400">
+                    {statusLabel(previous)} · {previous.methodName}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {formatExactTime(previous.createdAtMs)}
+                  </p>
+                </>
+              ) : (
+                <p className="mt-1 text-sm text-slate-400">No previous withdraw</p>
+              )
+            })()}
+          </div>
         </div>
 
         {withActions &&

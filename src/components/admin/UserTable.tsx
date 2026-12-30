@@ -73,12 +73,19 @@ function UserCard({
         </div>
         <StatusPill online={user.isOnline} />
       </div>
-      <div className="mt-3 flex items-center justify-between text-sm">
-        <span className="font-mono font-bold text-white">{formatUsd(user.liveBalanceUsd)}</span>
-        <span className="text-xs text-slate-400" title={formatExactTime(user.lastSeenMs)}>
-          {user.activeDeviceCount} active device{user.activeDeviceCount === 1 ? '' : 's'} ·
-          Last seen {formatRelativeTime(user.lastSeenMs)}
+      <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
+        <span>
+          <span className="block text-xs text-slate-400">Demo balance</span>
+          <span className="font-mono font-bold text-white">{formatUsd(user.liveBalanceUsd)}</span>
         </span>
+        <span>
+          <span className="block text-xs text-slate-400">Real balance</span>
+          <span className="font-mono font-bold text-white">{formatUsd(user.realBalanceUsd)}</span>
+        </span>
+      </div>
+      <div className="mt-2 text-xs text-slate-400" title={formatExactTime(user.lastSeenMs)}>
+        {user.activeDeviceCount} active device{user.activeDeviceCount === 1 ? '' : 's'} ·
+        Last seen {formatRelativeTime(user.lastSeenMs)}
       </div>
     </button>
   )
@@ -121,7 +128,8 @@ export default function UserTable({
           <thead>
             <tr className="border-b border-ink-700 text-xs tracking-wide text-slate-400 uppercase">
               <th className="px-4 py-3 font-semibold">User</th>
-              <th className="px-4 py-3 font-semibold">Balance</th>
+              <th className="px-4 py-3 font-semibold">Demo balance</th>
+              <th className="px-4 py-3 font-semibold">Real balance</th>
               <th className="px-4 py-3 font-semibold">Status</th>
               <th className="px-4 py-3 font-semibold">Last seen</th>
             </tr>
@@ -171,6 +179,9 @@ export default function UserTable({
                 </td>
                 <td className="px-4 py-3 font-mono font-bold text-white">
                   {formatUsd(user.liveBalanceUsd)}
+                </td>
+                <td className="px-4 py-3 font-mono font-bold text-white">
+                  {formatUsd(user.realBalanceUsd)}
                 </td>
                 <td className="px-4 py-3">
                   <StatusPill online={user.isOnline} />
