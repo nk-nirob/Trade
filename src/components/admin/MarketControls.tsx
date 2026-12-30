@@ -5,7 +5,9 @@
  *   they appear in every user's Trade picker and trade like built-ins.
  * - Edit payout / min / max and enable/disable ANY market (built-ins
  *   included; disabled = hidden from the picker, open trades still
- *   settle). Custom markets can also be deleted; built-ins cannot.
+ *   settle). ANY market can be deleted, built-ins included (owner,
+ *   2026-12-31); a deleted built-in is persisted as
+ *   overrides[id].deleted in settings/markets.
  * - Per-market Auto Mode: toggle + deciding gap % (any amount decides).
  *   From 19 seconds before every timeframe candle close (5s-1d),
  *   when the larger side's live total expiring there exceeds the
@@ -219,11 +221,22 @@ export default function MarketControls({
   function handleDeleteMarket(market: OtcPair): void {
     markDirty()
     const id = marketIdOf(market)
-    setSettings((prev) =>
-      prev
-        ? { ...prev, customMarkets: prev.customMarkets.filter((m) => m.id !== id) }
-        : prev,
-    )
+    setSettings((prev) => {
+      if (!prev) return prev
+      if (market.custom) {
+        return { ...prev, customMarkets: prev.customMarkets.filter((m) => m.id !== id) }
+      }
+      // Built-in: persist the deletion in its override so it stays
+      // deleted across devices/refresh after Save (same flow as a
+      // custom delete: row leaves now, Save publishes).
+      return {
+        ...prev,
+        overrides: {
+          ...prev.overrides,
+          [id]: { ...prev.overrides[id], deleted: true },
+        },
+      }
+    })
     setSuccess(
       `Market "${market.symbol}" will be deleted — click Save changes to apply. Open trades on it still settle.`,
     )
@@ -241,13 +254,21 @@ export default function MarketControls({
     for (const pair of OTC_PAIRS) {
       const id = marketIdForSymbol(pair.symbol)
       const edit = edits[id]
-      if (!edit) continue
+      const deleted = settings.overrides[id]?.deleted === true
+      if (!edit && !deleted) continue
       overrides[id] = {
-        payoutPercent: clampPayoutPercent(Number.parseFloat(edit.payout)),
-        payoutAuto: edit.payoutAuto,
-        minTradeUsd: Number.parseFloat(edit.min),
-        maxTradeUsd: Number.parseFloat(edit.max),
-        enabled: edit.enabled,
+        ...(edit
+          ? {
+              payoutPercent: clampPayoutPercent(Number.parseFloat(edit.payout)),
+              payoutAuto: edit.payoutAuto,
+              minTradeUsd: Number.parseFloat(edit.min),
+              maxTradeUsd: Number.parseFloat(edit.max),
+              enabled: edit.enabled,
+            }
+          : {}),
+        // A deleted built-in must stay deleted after Save, even
+        // though its row (and edit) is gone from the list.
+        ...(deleted ? { deleted: true } : {}),
       }
     }
     const customMarkets = settings.customMarkets.map((market) => {
@@ -434,15 +455,13 @@ export default function MarketControls({
                   >
                     {edit.enabled ? 'Enabled' : 'Disabled'}
                   </button>
-                  {market.custom && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteMarket(market)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-down/40 px-3 py-1.5 text-xs font-bold text-down hover:bg-down/10"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> Delete
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMarket(market)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-down/40 px-3 py-1.5 text-xs font-bold text-down hover:bg-down/10"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </button>
                 </span>
                 )}
               </div>

@@ -400,6 +400,46 @@ check(
     defaults[2].maxTradeUsd === 25000,
 )
 
+console.log('deleted built-in markets')
+// Owner 2026-12-31: built-ins get the same Delete as custom markets.
+const deletedSettings = {
+  customMarkets: [],
+  overrides: { nkb: { deleted: true } },
+  autoMode: {},
+}
+const afterDelete = mergeMarkets(deletedSettings)
+check(
+  'deleted built-in leaves merged list, others stay',
+  afterDelete.map((m) => m.symbol).join(',') === 'USD/BDT (OTC),EUR/USD (OTC)',
+)
+check(
+  'deleted built-in not tradable/pickable',
+  enabledMarkets(afterDelete).every((m) => m.symbol !== 'NKB'),
+)
+const roundTripped = normalizeMarketSettings(
+  JSON.parse(JSON.stringify(validateMarketSettings(deletedSettings))),
+)
+check(
+  'deleted flag persists validate+normalize round-trip',
+  roundTripped.overrides.nkb?.deleted === true &&
+    mergeMarkets(roundTripped).every((m) => m.symbol !== 'NKB'),
+)
+const allDeleted = mergeMarkets({
+  customMarkets: [],
+  overrides: {
+    'usd-bdt-otc': { deleted: true },
+    'eur-usd-otc': { deleted: true },
+    nkb: { deleted: true },
+  },
+  autoMode: {},
+})
+check('all markets deleted -> empty list, no crash', allDeleted.length === 0)
+check(
+  'non-deleted override untouched by delete support',
+  mergeMarkets({ customMarkets: [], overrides: { nkb: { payoutPercent: 88 } }, autoMode: {} })
+    .find((m) => m.symbol === 'NKB')?.payoutPercent === 88,
+)
+
 console.log('normalize + validate')
 const normalized = normalizeMarketSettings({
   customMarkets: [

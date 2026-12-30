@@ -100,6 +100,11 @@ export interface MarketOverride {
   minTradeUsd?: number
   maxTradeUsd?: number
   enabled?: boolean
+  /** Admin deleted this built-in market (owner, 2026-12-31: built-ins
+   *  get the same Delete option as custom markets). Stored inside the
+   *  overrides map so the published settings/markets rules envelope
+   *  (customMarkets/overrides/autoMode only) needs no change. */
+  deleted?: boolean
 }
 
 /** Per-market Auto Mode setting (keyed by market id). */
@@ -309,6 +314,7 @@ export function normalizeMarketSettings(data: unknown): MarketSettings {
     if (min !== null && min > 0) override.minTradeUsd = min
     if (max !== null && max > 0) override.maxTradeUsd = max
     if (typeof item.enabled === 'boolean') override.enabled = item.enabled
+    if (item.deleted === true) override.deleted = true
     if (Object.keys(override).length > 0) overrides[id] = override
   }
 
@@ -340,7 +346,14 @@ export function normalizeMarketSettings(data: unknown): MarketSettings {
  * keep ticking so open trades on a disabled market still settle.
  */
 export function mergeMarkets(settings: MarketSettings): OtcPair[] {
-  const builtins = OTC_PAIRS.map((pair) => {
+  const builtins = OTC_PAIRS.filter(
+    // Deleted built-ins leave every list (picker, tabs, Candle
+    // Control, totals selector, Admin Markets) exactly like a
+    // deleted custom market. Open trades still settle: the price
+    // provider and trade engine fall back to the hard-coded
+    // built-in base price for a symbol missing from this list.
+    (pair) => settings.overrides[marketIdForSymbol(pair.symbol)]?.deleted !== true,
+  ).map((pair) => {
     const id = marketIdForSymbol(pair.symbol)
     const override = settings.overrides[id]
     return {
@@ -453,6 +466,7 @@ export function validateMarketSettings(input: MarketSettings): MarketSettings {
     if (raw.minTradeUsd !== undefined) override.minTradeUsd = raw.minTradeUsd
     if (raw.maxTradeUsd !== undefined) override.maxTradeUsd = raw.maxTradeUsd
     if (raw.enabled !== undefined) override.enabled = raw.enabled
+    if (raw.deleted === true) override.deleted = true
     if (Object.keys(override).length > 0) overrides[id] = override
   }
 
