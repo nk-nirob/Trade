@@ -443,7 +443,7 @@ function pos(id: string, amountUsd: number, mode: 'demo' | 'real' = 'demo') {
   const rulesSrc = readFileSync('firestore.rules', 'utf8')
   const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
   assert(firestoreSrc.includes('Server-authoritative login'), 'hydrate is server-authoritative')
-  assert(firestoreSrc.includes('serverVersion !== baseVersion'), 'save merges whenever server moved from base')
+  assert(firestoreSrc.includes('accountSaveNeedsMerge(server, account)'), 'save merges whenever server moved from base or incoming is stale')
   assert(!firestoreSrc.includes('localVersion > serverVersion'), 'stale mirror can no longer refuse server state')
   assert(rulesSrc.includes('validOwnerAccountStateUpdate'), 'rules guard owner account writes')
   assert(

@@ -70,6 +70,124 @@ function realOf(account: PersistedAccount): number {
 }
 
 /**
+ * P&L of a closed record, derived from its outcome when the stored
+ * pnlUsd is missing. Defaulting a missing pnl to 0 treated a LOSS
+ * record as a tie and refunded the stake in merges — invented
+ * money. Unknown outcome + missing pnl returns null: no money
+ * moves for a record whose result cannot be proven.
+ */
+export function closedRecordPnl(record: TradeRecord): number | null {
+  if (typeof record.pnlUsd === 'number' && Number.isFinite(record.pnlUsd)) {
+    return record.pnlUsd
+  }
+  if (record.outcome === 'LOSS') return -roundCents(record.amountUsd)
+  if (record.outcome === 'WIN') {
+    return typeof record.payoutPercent === 'number' &&
+      Number.isFinite(record.payoutPercent)
+      ? roundCents((record.amountUsd * record.payoutPercent) / 100)
+      : null
+  }
+  if (record.outcome === 'TIE' || record.outcome === 'REFUND') return 0
+  return null
+}
+
+/**
+ * Must this account save MERGE into the server state instead of
+ * overwriting it? The old check merged only when the server
+ * version differed from the writer's base (or own-sequential
+ * saves overwrote). A stale device whose base had been advanced
+ * to the server version without adopting its balance (merged-save
+ * confirm) then overwrote the exact server balance with its stale
+ * one — $1049 after a loss became $1050 again on return to origin
+ * (2026-12-30). Merge whenever the incoming state is provably
+ * stale against the server state:
+ * - server version is not the writer's base (concurrent edit), or
+ * - incoming counter is not ahead of the server with different
+ *   content (stale counter), or
+ * - the profile baseline would move backwards (a later profile
+ *   reconcile would re-add the delta), or
+ * - the server holds a CLOSED trade the incoming state still
+ *   shows OPEN, or lacks inside its history window (settlement
+ *   resurrection / lost-stake refund).
+ * Legit sequential saves (built on the current server version,
+ * counter ahead, history a superset within the last-20 window)
+ * still overwrite directly.
+ */
+export function accountSaveNeedsMerge(
+  server: PersistedAccount | null,
+  incoming: PersistedAccount,
+): boolean {
+  if (!server) return false
+  const serverVersion = accountSyncVersion(server)
+  const baseVersion = accountBaseSyncVersion(incoming)
+  const ownSequential =
+    typeof incoming.syncWriterId === 'string' &&
+    server.syncWriterId === incoming.syncWriterId &&
+    accountSyncVersion(incoming) > serverVersion &&
+    baseVersion <= serverVersion
+  if (serverVersion !== baseVersion && !ownSequential) return true
+  if (
+    accountSyncVersion(incoming) <= serverVersion &&
+    accountContentFingerprint(incoming) !== accountContentFingerprint(server)
+  ) {
+    return true
+  }
+  const serverBaseline = server.profileRealBalanceUsd
+  const incomingBaseline = incoming.profileRealBalanceUsd
+  if (
+    typeof serverBaseline === 'number' &&
+    Number.isFinite(serverBaseline) &&
+    typeof incomingBaseline === 'number' &&
+    Number.isFinite(incomingBaseline) &&
+    incomingBaseline < serverBaseline
+  ) {
+    return true
+  }
+  // Same trades, same baseline, different balance: no legitimate
+  // engine save does that — placement/settlement change the trade
+  // set, profile adoption changes the baseline, the demo editor
+  // carries a new adjustment id. A balance-only difference is a
+  // stale engine resurrecting its old balance over the exact
+  // server balance; merge keeps the server balance.
+  const tradeSetKey = (a: PersistedAccount) =>
+    [
+      ...a.positions.map((p) => `p:${p.id}`),
+      ...a.history.map((h) => `h:${h.id}:${h.status}`),
+    ]
+      .sort()
+      .join('|')
+  if (
+    tradeSetKey(server) === tradeSetKey(incoming) &&
+    serverBaseline === incomingBaseline &&
+    incoming.demoBalanceAdjustmentId === server.demoBalanceAdjustmentId &&
+    (realOf(server) !== realOf(incoming) || demoOf(server) !== demoOf(incoming))
+  ) {
+    return true
+  }
+  const incomingHistoryIds = new Set(incoming.history.map((h) => h.id))
+  const incomingOpenIds = new Set([
+    ...incoming.positions.map((p) => p.id),
+    ...incoming.history.filter((h) => h.status === 'OPEN').map((h) => h.id),
+  ])
+  const incomingClosed = incoming.history.filter((h) => h.status === 'CLOSED')
+  const oldestIncomingClosedAt =
+    incomingClosed.length > 0
+      ? Math.min(...incomingClosed.map((h) => h.createdAt))
+      : null
+  for (const record of server.history) {
+    if (record.status !== 'CLOSED') continue
+    if (incomingOpenIds.has(record.id)) return true
+    if (
+      !incomingHistoryIds.has(record.id) &&
+      (oldestIncomingClosedAt === null || record.createdAt > oldestIncomingClosedAt)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
  * Merge a concurrent local edit (`incoming`, built on an older base)
  * into the newer server state without losing either device's trades
  * or double-counting money:
@@ -175,9 +293,9 @@ export function mergeConcurrentAccounts(
       const serverRecord = server.history.find((h) => h.id === record.id)
       if (serverRecord?.status === 'CLOSED') continue
     }
-    const pnl = typeof record.pnlUsd === 'number' && Number.isFinite(record.pnlUsd)
-      ? record.pnlUsd
-      : 0
+    const pnl = closedRecordPnl(record)
+    // Unprovable result: history still merges, money never moves.
+    if (pnl === null) continue
     if (serverPositionIds.has(record.id)) {
       // Server balance already deducted the stake: credit stake+P&L
       // (win/tie/refund), nothing on a loss (pnl = -stake).
@@ -409,7 +527,7 @@ export function reconcileAccountState(
   } else {
     const settledRealPnl = history
       .filter((h) => h.status === 'CLOSED' && h.accountMode === 'real')
-      .reduce((sum, h) => sum + (Number.isFinite(h.pnlUsd) ? (h.pnlUsd as number) : 0), 0)
+      .reduce((sum, h) => sum + (closedRecordPnl(h) ?? 0), 0)
     const openRealStakes = positions
       .filter((p) => p.accountMode === 'real')
       .reduce((sum, p) => sum + p.amountUsd, 0)
@@ -546,13 +664,12 @@ export function mergeRemoteTradeRecords(
         }
         continue
       }
-      const pnl =
-        typeof record.pnlUsd === 'number' && Number.isFinite(record.pnlUsd)
-          ? record.pnlUsd
-          : 0
-      if (existingPosition || existing?.status === 'OPEN') {
+      const pnl = closedRecordPnl(record)
+      // Unprovable result: close the row, move no money (a missing
+      // pnl must never default to a stake refund).
+      if (pnl !== null && (existingPosition || existing?.status === 'OPEN')) {
         apply(record.accountMode, Math.max(0, record.amountUsd + pnl))
-      } else {
+      } else if (pnl !== null) {
         apply(record.accountMode, pnl)
       }
       positionsById.delete(record.id)

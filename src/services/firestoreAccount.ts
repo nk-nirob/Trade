@@ -37,8 +37,8 @@ import { getFirebase } from '../config/firebase'
 import type { AccountPersistence, PersistedAccount } from './persistence'
 import { serverNowMs } from './serverClock'
 import {
-  accountBaseSyncVersion,
   accountContentFingerprint,
+  accountSaveNeedsMerge,
   accountPayloadBytes,
   accountSyncVersion,
   isPermissionDenied,
@@ -350,15 +350,12 @@ export class FirestoreAccountPersistence implements AccountPersistence {
           const server = snap.exists()
             ? validPersistedAccount(snap.data(), account.userId)
             : null
-          const baseVersion = accountBaseSyncVersion(account)
           const serverVersion = accountSyncVersion(server)
-          const ownSequential =
-            !!server &&
-            typeof account.syncWriterId === 'string' &&
-            server.syncWriterId === account.syncWriterId &&
-            accountSyncVersion(account) > serverVersion &&
-            baseVersion <= serverVersion
-          if (server && serverVersion !== baseVersion && !ownSequential) {
+          // Merge concurrent AND provably stale saves (closed-trade
+          // resurrection, baseline regression, stale counter): a
+          // stale $1050 must never overwrite the exact $1049 server
+          // balance after a loss (2026-12-30).
+          if (server && accountSaveNeedsMerge(server, account)) {
             const merged = mergeConcurrentAccounts(server, account, serverNowMs())
             tx.set(ref, firestorePayload(merged))
             return trimAccountForSync(merged)
@@ -436,16 +433,9 @@ export class FirestoreAccountPersistence implements AccountPersistence {
       const server = snap.exists()
         ? validPersistedAccount(snap.data(), account.userId)
         : null
-      const baseVersion = accountBaseSyncVersion(account)
       const serverVersion = accountSyncVersion(server)
-      const ownSequential =
-        !!server &&
-        typeof account.syncWriterId === 'string' &&
-        server.syncWriterId === account.syncWriterId &&
-        accountSyncVersion(account) > serverVersion &&
-        baseVersion <= serverVersion
       const merged =
-        server && serverVersion !== baseVersion && !ownSequential
+        server && accountSaveNeedsMerge(server, account)
           ? mergeConcurrentAccounts(server, account, serverNowMs())
           : account
       const version = Math.max(accountSyncVersion(merged), serverVersion + 1)

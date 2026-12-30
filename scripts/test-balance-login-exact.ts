@@ -1,6 +1,7 @@
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
 import {
+  accountSaveNeedsMerge,
   mergeConcurrentAccounts,
   mergeRemoteTradeRecords,
   reconcileAccountState,
@@ -157,6 +158,141 @@ assert.ok(
 const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
 assert.ok(!tradeSrc.includes('readyTimer'), 'no timer declares account sync ready on a stale mirror')
 const diag = readFileSync('src/services/syncDiagnostics.ts', 'utf8')
-assert.ok(diag.includes('sync-v8-2026-12-30'), 'diagnostic bundle v8')
+assert.ok(diag.includes('sync-v9-2026-12-30'), 'diagnostic bundle v9')
 
 console.log('balance-login-exact: all checks passed')
+
+// NIrob 2026-12-30 17:10 exact: Admin set Real $1050 -> desktop $1
+// trade -> $1049 -> phone login $1049 -> desktop back after LOSS
+// must stay $1049 (was $1050: lost stake came back), phone again
+// $1049. Admin-set fields: profile ledger AND state baseline $1050.
+const adminSet = account({
+  realBalanceUsd: 1050, profileRealBalanceUsd: 1050,
+  syncVersion: 20, baseSyncVersion: 20, syncWriterId: 'admin:x',
+  positions: [], history: [],
+})
+const desktopOpen = account({
+  realBalanceUsd: 1049, profileRealBalanceUsd: 1050,
+  syncVersion: 21, baseSyncVersion: 20, syncWriterId: 'desktop',
+  positions: [openPosition], history: [openRecord],
+})
+assert.equal(
+  mergeRemoteTradeRecords(adminSet as never, [
+    { record: openRecord, position: openPosition },
+  ]).account.realBalanceUsd,
+  1049,
+  'admin 1050 + OPEN doc on phone: 1049',
+)
+const phoneLoss = account({
+  realBalanceUsd: 1049, profileRealBalanceUsd: 1050,
+  syncVersion: 22, baseSyncVersion: 22, syncWriterId: 'phone',
+  positions: [],
+  history: [{ ...openRecord, status: 'CLOSED' as const, pnlUsd: -1, outcome: 'LOSS' as const }],
+})
+assert.equal(
+  reconcileAccountState(phoneLoss as never, 1050).account.realBalanceUsd,
+  1049,
+  'phone after loss + profile reconcile: 1049',
+)
+// Desktop return with a stale pre-loss mirror ($1050, trade closed
+// locally): its save merges into the phone server state ($1049).
+// The merged result must be ADOPTED by the desktop engine — before
+// the fix confirmAccountSaved only advanced the version, the
+// same-version snapshot was refused, and the next persist
+// overwrote the server back to $1050.
+const staleDesktop = account({
+  realBalanceUsd: 1050, profileRealBalanceUsd: 1050,
+  syncVersion: 21, baseSyncVersion: 21, syncWriterId: 'desktop-old',
+  positions: [],
+  history: [{ ...openRecord, status: 'CLOSED' as const, pnlUsd: -1, outcome: 'LOSS' as const }],
+})
+const desktopPersistence = new MemoryPersistence()
+desktopPersistence.saved = staleDesktop
+const desktopEngine = new TradeEngine(uid, desktopPersistence as never)
+desktopEngine.setAccountMode('real')
+const desktopIncoming = desktopPersistence.saved as never
+const mergedSave = mergeConcurrentAccounts(phoneLoss as never, desktopIncoming, now)
+assert.equal(mergedSave.realBalanceUsd, 1049, 'stale desktop save merges to 1049')
+desktopEngine.confirmAccountSaved(mergedSave)
+assert.equal(
+  desktopEngine.getRealBalance(), 1049,
+  'desktop adopts merged save result: 1049, lost stake never returns',
+)
+desktopEngine.applyRemoteAccount(mergedSave, false)
+assert.equal(desktopEngine.getRealBalance(), 1049, 'desktop snapshot after merge: 1049')
+desktopEngine.setActivePairSymbols(['USD/BDT (OTC)'])
+assert.equal(
+  (desktopPersistence.saved as { realBalanceUsd: number }).realBalanceUsd, 1049,
+  'next desktop persist writes 1049, never resurrects 1050',
+)
+desktopEngine.reconcileWithProfile(1050)
+assert.equal(desktopEngine.getRealBalance(), 1049, 'desktop profile reconcile: 1049')
+// Phone login again adopts the desktop-written state: still $1049.
+const phoneAgain = mergeConcurrentAccounts(
+  desktopPersistence.saved as never,
+  phoneLoss as never,
+  now,
+)
+assert.equal(phoneAgain.realBalanceUsd, 1049, 'phone again: 1049')
+console.log('admin-set loss scenario: all checks passed')
+
+// Save guard: a stale $1050 save whose base was advanced to the
+// server version must still MERGE, never overwrite $1049.
+const staleOverwrite = account({
+  realBalanceUsd: 1050, profileRealBalanceUsd: 1050,
+  syncVersion: 23, baseSyncVersion: 22, syncWriterId: 'desktop',
+  positions: [],
+  history: [{ ...openRecord, status: 'CLOSED' as const, pnlUsd: -1, outcome: 'LOSS' as const }],
+})
+assert.equal(
+  accountSaveNeedsMerge(phoneLoss as never, staleOverwrite as never), true,
+  'stale counter/content save merges instead of overwriting',
+)
+const staleOpenResurrect = account({
+  realBalanceUsd: 1050, profileRealBalanceUsd: 1050,
+  syncVersion: 24, baseSyncVersion: 22, syncWriterId: 'desktop',
+  positions: [openPosition], history: [openRecord],
+})
+assert.equal(
+  accountSaveNeedsMerge(phoneLoss as never, staleOpenResurrect as never), true,
+  'server-closed trade shown OPEN by stale save: merge, never resurrect',
+)
+const legitSequential = account({
+  realBalanceUsd: 1049, profileRealBalanceUsd: 1050,
+  syncVersion: 23, baseSyncVersion: 22, syncWriterId: 'phone',
+  positions: [],
+  history: [{ ...openRecord, status: 'CLOSED' as const, pnlUsd: -1, outcome: 'LOSS' as const }],
+})
+assert.equal(
+  accountSaveNeedsMerge(phoneLoss as never, legitSequential as never), false,
+  'legit sequential save still overwrites directly',
+)
+// Profit once / tie once from the admin-set deducted state.
+const profit1050 = mergeRemoteTradeRecords(desktopOpen as never, [
+  { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: 0.94, outcome: 'WIN' as const } },
+])
+assert.equal(profit1050.account.realBalanceUsd, 1050.94, 'profit: 1049+1.94=1050.94 once')
+assert.equal(
+  mergeRemoteTradeRecords(profit1050.account, [
+    { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: 0.94, outcome: 'WIN' as const } },
+  ]).account.realBalanceUsd,
+  1050.94,
+  'duplicate profit: still 1050.94',
+)
+const tie1050 = mergeRemoteTradeRecords(desktopOpen as never, [
+  { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: 0, outcome: 'TIE' as const } },
+])
+assert.equal(tie1050.account.realBalanceUsd, 1050, 'tie: stake refunded once to 1050')
+assert.equal(
+  mergeRemoteTradeRecords(tie1050.account, [
+    { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: 0, outcome: 'TIE' as const } },
+  ]).account.realBalanceUsd,
+  1050,
+  'duplicate tie: still 1050',
+)
+// Missing pnlUsd on a LOSS record must derive -stake, never refund.
+const lossNoPnl = mergeRemoteTradeRecords(desktopOpen as never, [
+  { record: { ...openRecord, status: 'CLOSED' as const, outcome: 'LOSS' as const } },
+])
+assert.equal(lossNoPnl.account.realBalanceUsd, 1049, 'loss record without pnl: stays 1049')
+console.log('save-guard + profit/tie once: all checks passed')

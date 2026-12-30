@@ -355,12 +355,30 @@ export class TradeEngine {
     this.persistence.saveAccount(this.buildAccount(this.syncVersion))
   }
 
-  /** Own account save landed: advance base only, never re-save echo. */
+  /**
+   * Own account save landed. Identical content: advance base only,
+   * never re-save echo. DIFFERENT content means the save transaction
+   * merged a concurrent server state into ours (e.g. the phone had
+   * already settled the trade at $1049 while this stale desktop
+   * still held $1050): the merged written state is the truth and
+   * MUST be adopted here. Only advancing the version left the
+   * engine at $1050 with base == server version, the same-version
+   * snapshot was then refused, and the next persist overwrote the
+   * server back to $1050 — the lost $1 stake came back on return
+   * to origin (2026-12-30). Newer local edits already queued past
+   * the written version are not clobbered: base advances only and
+   * their save merges/guards against the server state.
+   */
   confirmAccountSaved(written: PersistedAccount): void {
     if (written.userId !== this.userId) return
     const version = accountSyncVersion(written)
+    const mergedResult =
+      version >= this.syncVersion &&
+      accountContentFingerprint(written) !==
+        accountContentFingerprint(this.buildAccount(this.syncVersion))
     if (version > this.baseSyncVersion) this.baseSyncVersion = version
     if (version > this.syncVersion) this.syncVersion = version
+    if (mergedResult) this.applyRemoteAccount(written, false)
   }
 
   /** Current cross-device sync version (tests/diagnostics). */
@@ -425,12 +443,23 @@ export class TradeEngine {
       this.confirmAccountSaved(remote)
       return false
     }
+    // Our own save's MERGED result: same version, same writer, but
+    // different content — the transaction merged a concurrent
+    // server state (phone settled the loss at $1049) into this
+    // stale device's save ($1050). Adopt it exactly, never merge
+    // the stale local content back in and never refuse it as a
+    // same-version echo: refusing left $1050 in the engine with
+    // base == server version, and the next persist overwrote the
+    // server, resurrecting the lost stake (2026-12-30).
+    const serverMergeResult =
+      remote.syncWriterId === this.syncWriterId &&
+      accountSyncVersion(remote) === this.syncVersion
     // Login/first server snapshot is authoritative even when this
     // device's clean-looking mirror counter is higher than the
     // server version (2026-12-28 regression: desktop running trade
     // + exact balance did not show on the phone). Genuinely unsynced
     // local edits still merge below; nothing else changes.
-    if (!forceAdopt && !shouldAdoptRemoteAccount(remote, this.syncVersion, this.syncWriterId, this.baseSyncVersion)) {
+    if (!forceAdopt && !serverMergeResult && !shouldAdoptRemoteAccount(remote, this.syncVersion, this.syncWriterId, this.baseSyncVersion)) {
       // Still advance the edit base when the server confirms our
       // own latest version, so the next save is not a false conflict.
       if (accountSyncVersion(remote) >= this.syncVersion) {
@@ -443,7 +472,8 @@ export class TradeEngine {
     // NOT money: merging it changed the balance away from the exact
     // server balance on login (2026-12-28, same account, two
     // balances). Server state is the single source of truth.
-    const hasUnsyncedEdits = this.sessionEdits && this.syncVersion > this.baseSyncVersion
+    const hasUnsyncedEdits =
+      !serverMergeResult && this.sessionEdits && this.syncVersion > this.baseSyncVersion
     const reconciledRemote = reconcileAccountState(remote)
     const adopted = hasUnsyncedEdits
       ? reconcileAccountState(

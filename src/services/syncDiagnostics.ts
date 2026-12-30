@@ -7,7 +7,7 @@
  * a screenshot/console paste shows exactly where sync stopped.
  * Never records balances, emails or full uids.
  */
-export const SYNC_BUNDLE_VERSION = 'sync-v8-2026-12-30'
+export const SYNC_BUNDLE_VERSION = 'sync-v9-2026-12-30'
 
 export interface SyncDiagnosticEntry {
   at: number

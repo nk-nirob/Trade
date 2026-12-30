@@ -862,6 +862,16 @@ export default function Trade({
   const [accountSyncRetry, setAccountSyncRetry] = useState(0)
   const accountSyncReady =
     isLocalGuest || (user !== null && accountSyncReadyUid === user.uid)
+  // Settlement waits for the first SERVER account snapshot on
+  // login: settling an expired trade from a stale mirror before
+  // the server state lands persisted a stale balance as a session
+  // edit, which then fought the exact server balance (2026-12-30:
+  // $1049 after a loss became $1050 back at origin). The 250ms
+  // settle loop runs it the moment sync is ready.
+  const accountSyncReadyRef = useRef(accountSyncReady)
+  useEffect(() => {
+    accountSyncReadyRef.current = accountSyncReady
+  }, [accountSyncReady])
   /** Active market tabs — add with +, remove with the X on any tab, any time. */
   const [activePairs, setActivePairs] = useState<OtcPair[]>(() => {
     const saved = engine.getActivePairSymbols()
@@ -1683,6 +1693,7 @@ export default function Trade({
   useEffect(() => {
     void (async () => {
       await refresh()
+      if (!accountSyncReadyRef.current) return
       await engine.settleDue(
         serverNowMs(),
         settlementPriceForPosition,
@@ -1989,7 +2000,7 @@ export default function Trade({
       if (returnNeedsChartRebuild(gapMs)) {
         setReturnVersion((v) => v + 1)
       }
-      void engine
+      if (accountSyncReadyRef.current) void engine
         .settleDue(
           serverNowMs(),
           settlementPriceForPosition,
@@ -2058,6 +2069,7 @@ export default function Trade({
   // so their entry price becomes the live price at that moment.
   useEffect(() => {
     const settleOnce = () => {
+      if (!accountSyncReadyRef.current) return
       void engine.activateDue(serverNowMs(), (symbol) => priceMapRef.current.get(symbol))
       void engine
         .settleDue(
@@ -2941,7 +2953,7 @@ export default function Trade({
         // Directive included here too: without it this tick loop
         // could settle first (same 3s grace) by price alone and
         // the majority side profited despite the Auto marker.
-        void engine.settleDue(
+        if (accountSyncReadyRef.current) void engine.settleDue(
           serverNowMs(),
           settlementPriceForPosition,
           (symbol) => priceMapRef.current.get(symbol),

@@ -124,6 +124,6 @@ assert.ok(trade.includes('history={displayHistory}'), 'history modal shows OPEN 
 assert.ok(trade.includes('{historyOpenCount}'), 'briefcase badge matches history OPEN rows')
 assert.ok(trade.includes('openSymbolsKey'), 'hidden trades still tracked for settlement prices')
 const diag = readFileSync('src/services/syncDiagnostics.ts', 'utf8')
-assert.ok(diag.includes('sync-v8-2026-12-30'), 'diagnostic bundle v8')
+assert.ok(diag.includes('sync-v9-2026-12-30'), 'diagnostic bundle v9')
 
 console.log('trade-origin-visibility: all checks passed')
