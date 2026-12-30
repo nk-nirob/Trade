@@ -2226,12 +2226,20 @@ export default function Trade({
       let displayHa: Candle | undefined
       if (smooth.haExact) {
         const haClose = smooth.haExact.close + (displayed - exact.close) / 4
-        displayHa = {
-          ...smooth.haExact,
-          close: haClose,
-          high: Math.max(smooth.haExact.high, haClose),
-          low: Math.min(smooth.haExact.low, haClose),
-        }
+        // Wickless press candle in HA too (owner, 2026-12-30
+        // 21:36: wick showed on the worked candle): HA high/low
+        // were never capped, so the press bucket kept its wick.
+        displayHa = capPressCandleRange(
+          {
+            ...smooth.haExact,
+            close: haClose,
+            high: Math.max(smooth.haExact.high, haClose),
+            low: Math.min(smooth.haExact.low, haClose),
+          },
+          events,
+          smooth.bucketTime * 1000,
+          smooth.bucketSeconds,
+        )
       }
       if (seriesRef.current) {
         pushCandle(seriesRef.current, chartTypeRef.current, displayCandle, displayHa)
@@ -2315,7 +2323,7 @@ export default function Trade({
             ),
           )
         : computeHeikenAshi(candlesRef.current)
-    haCandlesRef.current = haCandles
+    haCandlesRef.current = haCandles.map((c) => capPressCandleRange(c, marketEvents, (c.time as number) * 1000, timeframeRef.current))
     setSessionOpen(candlesRef.current[0].open)
     setLastCandle(candlesRef.current[candlesRef.current.length - 1])
 
@@ -2970,7 +2978,7 @@ export default function Trade({
                   low: Math.min(updated.low, haOpen, haClose),
                   close: haClose,
                 }
-                ha.push(nextHa)
+                ha.push(capPressCandleRange(nextHa, marketEventsRef.current, (nextHa.time as number) * 1000, candleSeconds))
                 if (ha.length > SEED_CANDLES) ha.splice(0, ha.length - SEED_CANDLES)
                 return nextHa
               }
@@ -2983,8 +2991,9 @@ export default function Trade({
                 low: Math.min(updated.low, prevHa.open, haClose),
                 close: haClose,
               }
-              ha[ha.length - 1] = nextHa
-              return nextHa
+              const cappedHa = capPressCandleRange(nextHa, marketEventsRef.current, (nextHa.time as number) * 1000, candleSeconds)
+              ha[ha.length - 1] = cappedHa
+              return cappedHa
             }
             if (livePair !== null && lastTime === bucket) {
               // Same bucket: the live candle is recomputed from the

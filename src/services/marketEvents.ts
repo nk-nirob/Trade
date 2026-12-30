@@ -189,6 +189,7 @@ async function writePressViaRest(
   marketId: string,
   eventId: string,
   data: Record<string, unknown>,
+  forceTokenRefresh = false,
 ): Promise<void> {
   const { auth } = getFirebase()
   const user = auth.currentUser
@@ -196,7 +197,7 @@ async function writePressViaRest(
     throw new Error('Press REST delivery unavailable (no signed-in admin).')
   }
   const token = await Promise.race([
-    user.getIdToken(),
+    user.getIdToken(forceTokenRefresh),
     new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error('Press sign-in token timed out.')), 1_500)),
   ])
@@ -211,7 +212,12 @@ async function writePressViaRest(
         Object.keys(data),
       ),
       {
-        method: 'PATCH',
+        // POST create, never PATCH update: rules allow create for
+        // this exact shape, update is cancel/scheduler only, so a
+        // PATCH racing an SDK-created doc was denied on every
+        // retry (owner, 2026-12-30 21:36: first worked, then
+        // "not landed" always).
+        method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
@@ -221,6 +227,9 @@ async function writePressViaRest(
       },
     )
     if (response.ok) return
+    // 409: the racing SDK write already created this exact press
+    // document — the press is landed.
+    if (response.status === 409) return
     let restStatus = ''
     try {
       const body = (await response.json()) as {
@@ -241,11 +250,19 @@ async function writePressViaRest(
   }
 }
 
+export interface PressDeliveryProgress {
+  attempt: number
+  /** Exact last error code from either path, e.g. permission-denied. */
+  lastErrorCode: string | null
+  lastErrorMessage: string | null
+}
+
 async function writeEventWithRetry(
   ref: ReturnType<typeof doc>,
   data: Record<string, unknown>,
   longRetry = false,
   restTarget?: { marketId: string; eventId: string },
+  onProgress?: (progress: PressDeliveryProgress) => void,
 ): Promise<void> {
   // Press writes retry for ~90s (owner, 2026-12-30: candle moved
   // a little then went its own way): a transient quota/network
@@ -260,7 +277,9 @@ async function writeEventWithRetry(
     ? [0, 150, 400, 900, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000]
     : [0, 300, 800]
   let lastError: unknown = null
+  let attemptNumber = 0
   for (const delayMs of delaysMs) {
+    attemptNumber += 1
     if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
     try {
       if (!longRetry) {
@@ -286,13 +305,18 @@ async function writeEventWithRetry(
       // bypass wastes the final seconds. Same doc id — first
       // ack wins, the loser is an idempotent self-overwrite.
       const restAttempt = restTarget
-        ? writePressViaRest(restTarget.marketId, restTarget.eventId, data)
+        ? writePressViaRest(
+            restTarget.marketId,
+            restTarget.eventId,
+            data,
+            attemptNumber > 1,
+          )
         : null
       restAttempt?.catch(() => { /* handled by the race below */ })
       type Outcome =
         | { kind: 'acked' }
         | { kind: 'definitive'; error: Error }
-        | { kind: 'pending' }
+        | { kind: 'pending'; error?: Error }
       const sdkOutcome: Promise<Outcome> = attempt.then(
         () => ({ kind: 'acked' as const }),
         (err: unknown) => {
@@ -301,7 +325,7 @@ async function writeEventWithRetry(
             code.includes('unauthenticated') ||
             code.includes('resource-exhausted')
             ? { kind: 'definitive' as const, error: err as Error }
-            : { kind: 'pending' as const }
+            : { kind: 'pending' as const, error: err as Error }
         },
       )
       const restOutcome: Promise<Outcome> | null = restAttempt
@@ -310,7 +334,7 @@ async function writeEventWithRetry(
             (err: unknown) =>
               (err as { definitive?: boolean } | null)?.definitive
                 ? { kind: 'definitive' as const, error: err as Error }
-                : { kind: 'pending' as const },
+                : { kind: 'pending' as const, error: err as Error },
           )
         : null
       const roundDeadline = new Promise<Outcome>((r) =>
@@ -334,19 +358,44 @@ async function writeEventWithRetry(
       }
       if (outcome.kind === 'acked') return
       if (outcome.kind === 'definitive') {
-        // A REST permission denial can also mean the SDK write
-        // already created the doc (PATCH then reads as update):
-        // give the SDK a short grace to ack before surfacing.
+        // One path's definitive denial can mean the OTHER path
+        // already created the doc (SDK setDoc on an existing doc
+        // reads as update and is denied; REST create then 409s
+        // as landed). Wait for BOTH paths before surfacing, so a
+        // landed press is never reported failed and a real
+        // quota/permission failure surfaces with its exact code.
         const grace = await Promise.race([
           sdkOutcome,
+          ...(restOutcome ? [restOutcome] : []),
           new Promise<Outcome>((r) =>
-            setTimeout(() => r({ kind: 'pending' }), 700),
+            setTimeout(() => r({ kind: 'pending' }), 2_500),
           ),
         ])
         if (grace.kind === 'acked') return
+        onProgress?.({
+          attempt: attemptNumber,
+          lastErrorCode:
+            (outcome.error as { code?: string }).code ?? 'unknown',
+          lastErrorMessage: outcome.error.message,
+        })
         throw outcome.error
       }
-      lastError = new Error('Press write timed out; retrying.')
+      lastError =
+        outcome.error ?? new Error('Press write timed out; retrying.')
+      // Banner stage+code (owner, 2026-12-30 21:36: only "not
+      // landed" showed, no reason): report attempt + exact last
+      // error code so the panel can show it after 2s instead of
+      // endless silent Sending.
+      onProgress?.({
+        attempt: attemptNumber,
+        lastErrorCode:
+          (lastError as { code?: string }).code ??
+          (lastError instanceof Error && lastError.name === 'AbortError'
+            ? 'timeout'
+            : 'unavailable'),
+        lastErrorMessage:
+          lastError instanceof Error ? lastError.message : null,
+      })
       // Kick the connection, but never let the kick itself hang
       // the retry loop (owner, 2026-12-30 21:23: press banner
       // said registered while the candle never moved — a hung
@@ -1026,6 +1075,8 @@ export async function driftEvent(input: {
   actorUid: string
   /** Safety-margin gap close target beyond opposite entries. */
   safetyGapTargetLevel?: number | null
+  /** Delivery stage updates for the honest Sending banner. */
+  onProgress?: (progress: PressDeliveryProgress) => void
 }): Promise<number> {
   const now = input.executeAtMs ?? serverNowMs()
   // Final-15s rule (owner, 2026-12-30): no press event is ever
@@ -1102,7 +1153,8 @@ export async function driftEvent(input: {
     }, input.action === 'start',
     input.action === 'start'
       ? { marketId: input.marketId, eventId }
-      : undefined)
+      : undefined,
+    input.onProgress)
   } catch (err) {
     channel.optimisticEvents.delete(eventId)
     publishChannelEvents(channel)

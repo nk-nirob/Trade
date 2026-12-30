@@ -5923,13 +5923,20 @@ export function buildPressRestUrl(
   eventId: string,
   fieldNames: readonly string[],
 ): string {
-  const mask = fieldNames
-    .map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`)
-    .join('&')
+  // POST create semantics (owner, 2026-12-30 21:36: first press
+  // worked, then "not landed" every time). The old REST PATCH is
+  // an UPDATE in Firestore rules: `allow update` for market
+  // events is only cancel/scheduler, so once the racing SDK
+  // write created the doc (ack hung, write applied), every REST
+  // PATCH retry was permission-denied forever. POST with
+  // documentId is a CREATE — the exact shape validMarketEventCreate
+  // allows — and if the SDK already created it, REST returns
+  // 409 ALREADY_EXISTS, which means the press IS landed.
+  void fieldNames
   return (
     `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
     `/databases/(default)/documents/markets/${encodeURIComponent(marketId)}` +
-    `/events/${encodeURIComponent(eventId)}?${mask}`
+    `/events?documentId=${encodeURIComponent(eventId)}`
   )
 }
 
@@ -5942,6 +5949,15 @@ export function pressRestError(
   httpStatus: number,
   restStatus: string,
 ): { code: string; message: string; definitive: boolean } {
+  if (httpStatus === 409 || restStatus === 'ALREADY_EXISTS') {
+    // The racing SDK write already created this exact press doc:
+    // the press is landed, never an error.
+    return {
+      code: 'already-exists',
+      message: 'Press already landed (already-exists).',
+      definitive: false,
+    }
+  }
   if (httpStatus === 429 || restStatus === 'RESOURCE_EXHAUSTED') {
     return {
       code: 'resource-exhausted',

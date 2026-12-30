@@ -208,12 +208,22 @@ function approx(a: number, b: number, eps = 1e-9): boolean {
   const url = buildPressRestUrl(
     'nk-trader', 'usd-bdt-otc', 'drift-start-1-2', Object.keys(pressDoc),
   )
-  check('rest: PATCH url targets the same event document',
-    url.startsWith(
+  // POST create semantics: PATCH is an UPDATE in rules (only
+  // cancel/scheduler allowed), so racing an SDK-created doc made
+  // every REST retry permission-denied (owner 21:36: first press
+  // worked, then "not landed" always). Create + documentId is
+  // the allowed shape; ALREADY_EXISTS means landed.
+  check('rest: POST create url targets events collection with documentId',
+    url ===
       'https://firestore.googleapis.com/v1/projects/nk-trader' +
       '/databases/(default)/documents/markets/usd-bdt-otc' +
-      '/events/drift-start-1-2?updateMask.fieldPaths=direction',
-    ) && url.includes('updateMask.fieldPaths=candleCloseMs'))
+      '/events?documentId=drift-start-1-2')
+  const exists = pressRestError(409, 'ALREADY_EXISTS')
+  check('rest: ALREADY_EXISTS means press landed, not an error',
+    exists.code === 'already-exists' && !exists.definitive)
+  const updateRule = rulesSrc5.slice(rulesSrc5.indexOf('allow update: if (isAdmin() && validAdminEventCancel())'))
+  check('rest: rules update is cancel/scheduler only (PATCH would deny)',
+    updateRule.startsWith('allow update: if (isAdmin() && validAdminEventCancel())'))
   const quota = pressRestError(429, 'RESOURCE_EXHAUSTED')
   check('rest: quota error surfaces plainly with exact code',
     quota.code === 'resource-exhausted' && quota.definitive &&
@@ -226,15 +236,27 @@ function approx(a: number, b: number, eps = 1e-9): boolean {
     !pressRestError(503, 'UNAVAILABLE').definitive)
   const eventsSrc5 = readFileSync('src/services/marketEvents.ts', 'utf8')
   check('rest: REST starts in parallel, not after SDK timeout',
-    eventsSrc5.includes('writePressViaRest(restTarget.marketId') &&
-    eventsSrc5.includes("method: 'PATCH'") &&
+    eventsSrc5.includes('writePressViaRest(') &&
+    eventsSrc5.includes("method: 'POST'") &&
+    eventsSrc5.includes('response.status === 409') &&
+    eventsSrc5.includes('onProgress') &&
+    eventsSrc5.includes('lastErrorCode') &&
     eventsSrc5.includes('Authorization: `Bearer ${token}`') &&
-    eventsSrc5.includes('getIdToken()'))
+    eventsSrc5.includes('getIdToken(forceTokenRefresh)'))
   check('rest: token never logged or stored',
     !/console\.(log|warn|error)\([^)]*token/.test(eventsSrc5) &&
     !eventsSrc5.includes('localStorage.setItem') ||
     !/localStorage\.setItem\([^)]*token/.test(eventsSrc5))
-  check('rest: first ack wins, definitive error surfaces after SDK grace',
+  const controlsSrc5 = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('rest: banner shows attempt + exact code after 2s sending',
+    controlsSrc5.includes('last error:') &&
+    controlsSrc5.includes('attempt ${') &&
+    controlsSrc5.includes('2_000'))
+  const tradeSrc5 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('wickless: HA display capped on press bucket too',
+    tradeSrc5.includes('Wickless press candle in HA') &&
+    tradeSrc5.includes('capPressCandleRange(nextHa'))
+  check('rest: first ack wins, definitive error surfaces after both-path grace',
     eventsSrc5.includes("kind: 'acked'") &&
     eventsSrc5.includes("kind: 'definitive'") &&
     eventsSrc5.includes('throw outcome.error'))
@@ -3721,7 +3743,7 @@ console.log('final-15s press window')
     eventsSrc4.includes('getDocsFromServer(') &&
     controlsSrc4.includes('prewarmPressConnection(activeMarketId)'))
   check('reliable: fast ack timeout, network kick cannot hang retries',
-    eventsSrc4.includes('writePressViaRest(restTarget.marketId') &&
+    eventsSrc4.includes('writePressViaRest(') &&
     eventsSrc4.includes('[0, 150, 400, 900,'))
   check('reliable: status honest — sending until server ack, then landed',
     controlsSrc4.includes('Sending press ${driftDirection}') &&

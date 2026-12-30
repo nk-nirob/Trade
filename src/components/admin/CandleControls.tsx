@@ -792,6 +792,26 @@ export default function CandleControls() {
       `Sending press ${driftDirection} for ${market.symbol} — ` +
         'not landed yet, keep this panel open.',
     )
+    // Stage + exact code after 2s (owner, 2026-12-30 21:36:
+    // only "not landed" showed, no reason): if delivery is still
+    // pending, the banner names the attempt and last error code
+    // instead of endless silent Sending.
+    const pressStartedAtMs = Date.now()
+    let lastProgress: { attempt: number; lastErrorCode: string | null } = {
+      attempt: 1,
+      lastErrorCode: null,
+    }
+    const stageTimer = window.setTimeout(() => {
+      if (candleTapRef.current !== tapSequence) return
+      setSuccess(
+        `Sending press ${driftDirection} for ${market.symbol} — ` +
+          `not landed yet (attempt ${lastProgress.attempt}` +
+          (lastProgress.lastErrorCode
+            ? `, last error: ${lastProgress.lastErrorCode}`
+            : '') +
+          '), keep this panel open.',
+      )
+    }, 2_000)
     try {
       await driftEvent({
         marketId: activeMarketId,
@@ -800,7 +820,21 @@ export default function CandleControls() {
         action,
         executeAtMs: tapMs,
         actorUid: user.uid,
+        onProgress: (progress) => {
+          lastProgress = progress
+          if (Date.now() - pressStartedAtMs < 2_000) return
+          if (candleTapRef.current !== tapSequence) return
+          setSuccess(
+            `Sending press ${driftDirection} for ${market.symbol} — ` +
+              `not landed yet (attempt ${progress.attempt}` +
+              (progress.lastErrorCode
+                ? `, last error: ${progress.lastErrorCode}`
+                : '') +
+              '), keep this panel open.',
+          )
+        },
       })
+      window.clearTimeout(stageTimer)
       if (candleTapRef.current !== tapSequence) return
       setSuccess(
         `${market.symbol} press landed — moving ${driftDirection} to ` +
@@ -808,6 +842,7 @@ export default function CandleControls() {
           'and control opens again in its last 15 seconds.',
       )
     } catch (err) {
+      window.clearTimeout(stageTimer)
       if (candleTapRef.current !== tapSequence) return
       setOptimisticDrift(null)
       setSuccess(null)
