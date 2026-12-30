@@ -18,6 +18,7 @@ import {
   CANDLE_HEIGHT_LIMIT_PCT,
   LOCAL_TIME_CANDLE_SECONDS,
   activeDrift,
+  computeLiveTotals,
   adjustedPriceAtMs,
   candleHeightLimitState,
   computeEventMultiplier,
@@ -30,6 +31,7 @@ import {
   pressWindowState,
   runningCandleBucket,
   runningCandleOpenPrice,
+  type LiveTradeDoc,
   type MarketSettings,
 } from '../../services/marketControl'
 import {
@@ -42,6 +44,7 @@ import {
   subscribeMarketEvents,
 } from '../../services/marketEvents'
 import { subscribeMarketSettings } from '../../services/marketSettings'
+import { subscribeAllLiveTrades } from '../../services/liveTrades'
 import { CHART_TIMEFRAMES } from '../../services/otcPairs'
 import { formatCountdown } from '../../lib/format'
 import {
@@ -367,6 +370,8 @@ function MovingDots() {
   )
 }
 
+const EMPTY_EVENTS: MarketEvent[] = []
+
 export default function CandleControls() {
   const { user } = useAuth()
   const [markets, setMarkets] = useState<OtcPair[]>([])
@@ -386,7 +391,9 @@ export default function CandleControls() {
   // candle several normal bodies unless the admin explicitly picks
   // a larger size (2026-12-27 abnormal-movement fix).
   const [gapPct, setGapPct] = useState<number>(0.05)
-  const [events, setEvents] = useState<MarketEvent[]>([])
+  const [rawEvents, setRawEvents] = useState<MarketEvent[]>([])
+  const [eventsMarketId, setEventsMarketId] = useState<string | null>(null)
+  const [liveTrades, setLiveTrades] = useState<LiveTradeDoc[]>([])
   const [nowMs, setNowMs] = useState(() => serverNowMs())
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -427,9 +434,13 @@ export default function CandleControls() {
   const [optimisticDrift, setOptimisticDrift] = useState<{
     direction: Direction
     tapMs: number
+    marketId: string
   } | null>(null)
 
-  // Quota diet: live-totals listeners OFF.
+  // Live totals (restored 2026-12-30): listener ONLY while Candle
+  // Control is open, bounded query in the service. Information
+  // only — totals never decide the candle.
+  useEffect(() => subscribeAllLiveTrades(setLiveTrades), [])
 
   useEffect(() => {
     return subscribeMarketSettings((nextSettings, nextMarkets) => {
@@ -448,7 +459,23 @@ export default function CandleControls() {
   )
   const activeMarketId = market ? marketIdOf(market) : marketId
 
-  useEffect(() => subscribeMarketEvents(activeMarketId, setEvents), [activeMarketId])
+  useEffect(
+    () =>
+      subscribeMarketEvents(activeMarketId, (next) => {
+        setRawEvents(next)
+        setEventsMarketId(activeMarketId)
+      }),
+    [activeMarketId],
+  )
+  // Events from another market must never drive this market's
+  // price/Moving state while the new snapshot is in flight
+  // (owner screenshot 2026-12-30: USD/BDT selected, EUR/USD-level
+  // price + stale Moving DOWN banner).
+  const events = eventsMarketId === activeMarketId ? rawEvents : EMPTY_EVENTS
+  const liveTotals = useMemo(
+    () => computeLiveTotals(liveTrades, nowMs),
+    [liveTrades, nowMs],
+  )
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
@@ -524,7 +551,9 @@ export default function CandleControls() {
   // for every user.
   const drift = snapshotDrift
   const displayDirection: Direction | null =
-    optimisticDrift !== null && nowMs < optimisticCloseMs
+    optimisticDrift !== null &&
+    optimisticDrift.marketId === activeMarketId &&
+    nowMs < optimisticCloseMs
       ? optimisticDrift.direction
       : (snapshotDrift?.direction ?? null)
   const pressPending =
@@ -541,6 +570,19 @@ export default function CandleControls() {
       snapshotDrift.startMs >= optimisticDrift.tapMs - 1_000
     if (reflected || nowMs >= optimisticCloseMs) setOptimisticDrift(null)
   }, [events, nowMs, optimisticCloseMs, optimisticDrift, snapshotDrift])
+
+  // Candle roll: stale press banners/Moving state from the
+  // previous candle must never carry into the next one.
+  const prevCandleCloseRef = useRef(candleCloseMs)
+  useEffect(() => {
+    if (prevCandleCloseRef.current === candleCloseMs) return
+    prevCandleCloseRef.current = candleCloseMs
+    setSuccess(null)
+    setError(null)
+    setHeightLimitMessage(null)
+    setOptimisticDrift(null)
+    setPressedDirection(null)
+  }, [candleCloseMs])
 
   // Candle-height limit (the owner, 2026-12-26): however much he keeps
   // pushing one candle, it can be at most 0.10% tall from pushing.
@@ -699,7 +741,7 @@ export default function CandleControls() {
     candleTapRef.current += 1
     const tapSequence = candleTapRef.current
     // Instant: button/status flip NOW, shared write in background.
-    setOptimisticDrift({ direction: driftDirection, tapMs })
+    setOptimisticDrift({ direction: driftDirection, tapMs, marketId: activeMarketId })
     setSuccess(
       `Press ${driftDirection} registered for ${market.symbol} — ` +
         'final candle move: reaching height size by the close.',
@@ -762,6 +804,11 @@ export default function CandleControls() {
   )
 
   const handleSelectMarket = useCallback((value: string | number) => {
+    setSuccess(null)
+    setError(null)
+    setHeightLimitMessage(null)
+    setOptimisticDrift(null)
+    setPressedDirection(null)
     setMarketId(String(value))
     try {
       window.localStorage.setItem('cryptonixx:admin-candle-market', String(value))
@@ -783,8 +830,9 @@ export default function CandleControls() {
             15 seconds before the close — press UP or DOWN then and
             that direction becomes the height candle size. Before
             that, control is locked and height size never happens.
-            Live totals are paused to protect sync quota. Every user
-            sees the same candle at the same time.
+            Live totals below show running Real-account UP/DOWN
+            dollars (information only). Every user sees the same
+            candle at the same time.
           </p>
         </div>
         {market && currentPrice !== null && (
@@ -820,11 +868,36 @@ export default function CandleControls() {
       </p>
 
       <div className="mt-5 rounded-xl border border-ink-600 bg-ink-950 p-4">
-        <h4 className="text-sm font-bold text-white">Live totals paused</h4>
+        <h4 className="text-sm font-bold text-white">Live totals — Real account</h4>
         <p className="mt-1 text-xs text-slate-400">
-          Live totals are paused to protect sync quota, so running
-          trades and balances sync first.
+          Running local-time trades on Real accounts, all markets.
+          Demo trades never count. Information only — totals never
+          decide the candle.
         </p>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <div className="rounded-xl border border-up/40 bg-up/10 px-4 py-3">
+            <p className="text-[11px] font-bold tracking-wider text-up uppercase">
+              Total UP trades
+            </p>
+            <p className="text-2xl leading-tight font-extrabold text-white tabular-nums">
+              ${liveTotals.upUsd.toFixed(2)}
+            </p>
+            <p className="text-xs text-slate-400">
+              {liveTotals.upCount} running
+            </p>
+          </div>
+          <div className="rounded-xl border border-down/40 bg-down/10 px-4 py-3">
+            <p className="text-[11px] font-bold tracking-wider text-down uppercase">
+              Total DOWN trades
+            </p>
+            <p className="text-2xl leading-tight font-extrabold text-white tabular-nums">
+              ${liveTotals.downUsd.toFixed(2)}
+            </p>
+            <p className="text-xs text-slate-400">
+              {liveTotals.downCount} running
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* Market selector */}

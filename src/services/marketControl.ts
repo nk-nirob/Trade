@@ -959,14 +959,30 @@ export interface ActiveDrift {
   capped: boolean
 }
 
-/** The drift running at `nowMs`, or null when none is active. */
+/**
+ * The press drift running on the CURRENT 1m candle at `nowMs`, or
+ * null. Owner screenshot 2026-12-30: panel showed "Moving DOWN —
+ * height size reached" at 36s left with no press — the old
+ * first-match scan returned an ancient open-ended legacy segment
+ * (endMs null) forever. Only the latest segment, belonging to
+ * this candle (declared close == current close, or started inside
+ * this minute), may report Moving; previous-candle and legacy
+ * open-ended segments never do. No press this candle = no Moving.
+ */
 export function activeDrift(
   events: readonly MarketEvent[],
   nowMs: number,
 ): ActiveDrift | null {
-  for (const segment of driftSegments(events)) {
+  const bucketStartMs = Math.floor(nowMs / 60_000) * 60_000
+  const closeMs = bucketStartMs + 60_000
+  const segments = driftSegments(events)
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const segment = segments[i]
     if (segment.startMs > nowMs) continue
-    if (segment.endMs !== null && segment.endMs <= nowMs) continue
+    if (segment.endMs !== null && segment.endMs <= nowMs) return null
+    const belongsToThisCandle =
+      segment.closeMs === closeMs || segment.startMs >= bucketStartMs
+    if (!belongsToThisCandle) return null
     const driftedPct = driftSegmentPctAt(segment, nowMs)
     // Height-target press: "capped" means the glide has reached
     // the full height candle and is holding (see pressClosePins).
@@ -3667,6 +3683,42 @@ export interface LiveTradeDoc {
    * legacy docs — inferred from a candle-close-aligned expiry.
    */
   localTimeTrade?: boolean
+}
+
+export interface LiveTotals {
+  upUsd: number
+  downUsd: number
+  upCount: number
+  downCount: number
+}
+
+/**
+ * Admin Live totals (owner, restored 2026-12-30): total running
+ * Real-account local-time UP $ / DOWN $, information only — never
+ * decides the candle. Settled/expired docs never count, so a
+ * stale doc left by a disconnected client cannot inflate totals.
+ * Demo trades are never published, so they can never appear here.
+ */
+export function computeLiveTotals(
+  trades: readonly LiveTradeDoc[],
+  nowMs: number,
+): LiveTotals {
+  const totals: LiveTotals = { upUsd: 0, downUsd: 0, upCount: 0, downCount: 0 }
+  for (const trade of trades) {
+    if (trade.expiryMs <= nowMs) continue
+    if (trade.localTimeTrade === false) continue
+    if (!Number.isFinite(trade.amountUsd) || trade.amountUsd <= 0) continue
+    if (trade.direction === 'UP') {
+      totals.upUsd += trade.amountUsd
+      totals.upCount += 1
+    } else if (trade.direction === 'DOWN') {
+      totals.downUsd += trade.amountUsd
+      totals.downCount += 1
+    }
+  }
+  totals.upUsd = Math.round(totals.upUsd * 100) / 100
+  totals.downUsd = Math.round(totals.downUsd * 100) / 100
+  return totals
 }
 
 /**

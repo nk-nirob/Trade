@@ -2,7 +2,7 @@
  * Drastic Firestore quota diet (2026-12-29 console:
  * resource-exhausted again, OPEN trade publish + account save
  * failed). Non-essential periodic work is OFF: no presence/device
- * heartbeat writes, no fetch polling, no live-totals double-write,
+ * heartbeat writes, no fetch polling, live totals single-write only,
  * no retention-cleanup queries/deletes, no scheduler/signal
  * publisher, no duplicate own-trade listeners. Essential sync is
  * event-driven only: profile + single-session + account-state +
@@ -15,7 +15,7 @@ export const QUOTA_DIET = {
   presenceHeartbeatWritesPerHour: 0,
   deviceHeartbeatWritesPerHour: 0,
   fetchPollingReadsPerHour: 0,
-  liveTotalsWritesPerRealTrade: 0,
+  liveTotalsWritesPerRealTrade: 2,
   retentionCleanupQueriesPerSettlement: 0,
   ownTradeListeners: 1,
 } as const
@@ -38,3 +38,10 @@ export const IDLE_POLLING_DOC_READS_PER_USER_HOUR = {
 /** Per settled trade: placement + settlement, account + per-trade. */
 export const ESSENTIAL_WRITES_PER_TRADE = 4
 export const REMOVED_LIVE_TOTALS_WRITES_PER_REAL_TRADE = 3
+/**
+ * Live totals restored quota-aware (owner, 2026-12-30): one
+ * liveTrades write on Real placement + one delete on settlement
+ * = 2 writes per Real trade, no heartbeat/polling, Admin listener
+ * only while Candle Control is open (bounded limit 500).
+ */
+export const LIVE_TOTALS_WRITES_PER_REAL_TRADE = 2

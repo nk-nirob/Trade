@@ -19,14 +19,15 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
+  query,
   setDoc,
   type DocumentData,
 } from 'firebase/firestore'
 import { getFirebase } from '../config/firebase'
 import type { LiveTradeDoc } from './marketControl'
 import { serverNowMs } from './serverClock'
-import { publishAutoContribution } from './autoTotals'
 import { noteSyncQuotaError, syncQuotaBackoffRemainingMs } from './syncQuota'
 
 export const LIVE_TRADES_COLLECTION = 'liveTrades'
@@ -38,10 +39,10 @@ export const LIVE_TRADES_COLLECTION = 'liveTrades'
 export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
   // Global quota backoff: no live-total writes during the pause.
   if (syncQuotaBackoffRemainingMs() > 0) return false
-  // Both paths attempted and awaited: Admin merges liveTrades +
-  // autoTradeTotals deduped by trade id, so either landing shows
-  // the trade; fire-and-forget contribution failures were silent.
-  const contribution = publishAutoContribution(trade)
+  // Quota-aware (2026-12-30): ONE write per Real trade placement
+  // (+ one delete on settlement). The old autoTradeTotals
+  // double-write stays OFF — Auto Mode is removed and totals are
+  // information only.
   let liveLanded = false
   try {
     const { db } = getFirebase()
@@ -81,12 +82,7 @@ export async function publishLiveTrade(trade: LiveTradeDoc): Promise<boolean> {
   } catch {
     liveLanded = false
   }
-  // BOTH must land before the caller stops retrying: liveTrades
-  // success used to mask a denied autoTradeTotals contribution,
-  // so the shared totals every device derives the height-candle
-  // pin from never arrived and no height candle formed (owner,
-  // 2026-12-27 late). Both writes are idempotent, retry is safe.
-  return liveLanded && (await contribution)
+  return liveLanded
 }
 
 /** Remove one live trade doc (on settle). Best-effort, never throws. */
@@ -140,7 +136,7 @@ export function subscribeAllLiveTrades(
     try {
       const { db } = getFirebase()
       unsub = onSnapshot(
-        collection(db, LIVE_TRADES_COLLECTION),
+        query(collection(db, LIVE_TRADES_COLLECTION), limit(500)),
         (snapshot) => {
           const trades: LiveTradeDoc[] = []
           snapshot.forEach((d) => {

@@ -47,6 +47,7 @@ import {
   candleGrowthEnvelope,
   clampAdminGapPct,
   activeDrift,
+  computeLiveTotals,
   buildAutoEventId,
   buildDriftEventId,
   driftFactorAt,
@@ -1289,26 +1290,27 @@ console.log('live totals inside Candle Control (no Live Totals option)')
   check('nav has no Live Totals option', !adminSrc.includes("label: 'Live Totals'"))
   check('old #live-totals hash lands on Candle Control', adminSrc.includes("raw === 'live-totals') return 'candle'"))
   const candleSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
-  const totalsAt = candleSrc.indexOf('Live totals paused')
+  const totalsAt = candleSrc.indexOf('Live totals — Real account')
   const marketAt = candleSrc.indexOf('{/* Market selector */}')
-  check('live totals paused block renders above the market selector (quota diet)', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
+  check('live totals block renders above the market selector', totalsAt > -1 && marketAt > -1 && totalsAt < marketAt)
   check(
-    'live totals paused, no totals listener (quota diet)',
-    candleSrc.includes('Live totals are paused to protect sync quota') &&
-      !candleSrc.includes('subscribeAllLiveTrades'),
+    'live totals listener only in Candle Control (quota-aware)',
+    candleSrc.includes('subscribeAllLiveTrades(setLiveTrades)') &&
+      candleSrc.includes('Total UP trades') &&
+      candleSrc.includes('Total DOWN trades'),
   )
   // Same trade set, switching the selected market / timeframe
   // changes the totals exactly as the embedded block recomputes.
   // the owner: real means real live balance only — demo/fake never show.
   const tradeSrc = readFileSync('src/pages/Trade.tsx', 'utf8')
   check(
-    'no liveTrades publishing (quota diet)',
-    !tradeSrc.includes('publishLiveTrade'),
+    'liveTrades publish on Real placement, delete on settlement',
+    tradeSrc.includes('publishLiveTrade') && tradeSrc.includes('removeLiveTrade'),
   )
   check('published amount is the real trade amount', tradeSrc.includes('amountUsd: pos.amountUsd'))
   check(
-    'totals UI shows no fake $0 amounts while paused',
-    !candleSrc.includes('liveTotals.upUsd'),
+    'totals UI shows computed UP/DOWN amounts',
+    candleSrc.includes('liveTotals.upUsd') && candleSrc.includes('liveTotals.downUsd'),
   )
   const otherMarket = totalsForCandle(trades, 'gbp-usd', T, 60, now)
   check('switching market switches totals', otherMarket.downUsd === 999 && otherMarket.upUsd === 0)
@@ -1518,8 +1520,8 @@ console.log('slow drift (press = drift, press again = stop/reverse, no margin %)
     approx(driftFactorAt(cappedDrift, T + 300_000), 1.0010) &&
     approx(driftFactorAt(cappedDrift, T + 3_000_000), 1.0010) &&
     MAX_DRIFT_TOTAL_PCT === 0.10)
-  check('cap: active drift reports capped',
-    activeDrift(cappedDrift, T + 310_000)?.capped === true)
+  check('cap: legacy open-ended drift never reports Moving on a later candle',
+    activeDrift(cappedDrift, T + 310_000) === null)
 
   // Same price on a second device: event order in the list and
   // late joining cannot change the computed price/candle.
@@ -3331,6 +3333,73 @@ console.log('final-15s press window')
       JSON.stringify(afterOld) === JSON.stringify(beforeOld) &&
       adjustedPriceAtMs('USD/BDT (OTC)', 122.5, withPress, H - 90_000) === beforePrice)
   }
+}
+
+
+// Live totals restored + phantom Moving regression (owner
+// screenshots 2026-12-30 18:30: "Live totals paused", Moving DOWN
+// height-reached at 36s left with no press, USD/BDT selected but
+// EUR/USD-level price).
+{
+  const F2 = PRESS_FINAL_15S_FROM_MS + 120 * 60_000
+  const mk = (atMs: number, dir: 'UP' | 'DOWN', seq: number) => ev({
+    id: buildDriftEventId('start', atMs, seq), direction: dir,
+    magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: atMs,
+    createdAtMs: atMs, marketId: 'usd-bdt-otc',
+    candleCloseMs: Math.floor(atMs / 60_000) * 60_000 + 60_000,
+  })
+  // Previous-candle press: no Moving on the next candle, any time.
+  const prevPress = [mk(F2 - 10_000, 'DOWN', 4100)]
+  check('phantom: previous-candle press shows no Moving next candle',
+    activeDrift(prevPress, F2 + 24_000) === null &&
+    activeDrift(prevPress, F2 + 50_000) === null)
+  // Ancient open-ended legacy drift: never Moving again.
+  const ancient = [ev({
+    id: buildDriftEventId('start', F2 - 86_400_000, 4101), direction: 'DOWN',
+    magnitudePct: 0.5, executeAtMs: F2 - 86_400_000,
+    createdAtMs: F2 - 86_400_000, marketId: 'usd-bdt-otc',
+  })]
+  check('phantom: ancient open-ended drift never shows Moving',
+    activeDrift(ancient, F2 + 24_000) === null)
+  // No press this candle: natural/locked, no Moving before window.
+  check('phantom: no press this candle = no Moving',
+    activeDrift([], F2 + 24_000) === null &&
+    activeDrift(prevPress, F2 + 24_000) === null)
+  // Real press this candle inside window: Moving that direction.
+  const press = [mk(F2 + 50_000, 'DOWN', 4102)]
+  check('phantom: real final-15s press shows Moving DOWN',
+    activeDrift(press, F2 + 55_000)?.direction === 'DOWN')
+  check('phantom: press not Moving before its window opens',
+    activeDrift(press, F2 + 24_000) === null)
+  // Latest segment wins after reversal inside the window.
+  const reversed2 = [mk(F2 + 46_000, 'UP', 4103), mk(F2 + 52_000, 'DOWN', 4104)]
+  check('phantom: reversal shows latest direction only',
+    activeDrift(reversed2, F2 + 55_000)?.direction === 'DOWN')
+  // Live totals: running Real local-time only, settled excluded.
+  const lt = computeLiveTotals([
+    trade({ id: 'lt1', direction: 'UP', amountUsd: 10.5, expiryMs: F2 + 60_000, localTimeTrade: true }),
+    trade({ id: 'lt2', direction: 'UP', amountUsd: 2.25, expiryMs: F2 + 120_000, localTimeTrade: true }),
+    trade({ id: 'lt3', direction: 'DOWN', amountUsd: 7, expiryMs: F2 + 60_000, localTimeTrade: true }),
+    trade({ id: 'lt4', direction: 'DOWN', amountUsd: 999, expiryMs: F2 - 1, localTimeTrade: true }),
+    trade({ id: 'lt5', direction: 'UP', amountUsd: 999, expiryMs: F2 + 60_000, localTimeTrade: false }),
+  ], F2 + 30_000)
+  check('live totals: UP $12.75 / DOWN $7 running Real only',
+    lt.upUsd === 12.75 && lt.upCount === 2 && lt.downUsd === 7 && lt.downCount === 1,
+    JSON.stringify(lt))
+  const ltAfter = computeLiveTotals([
+    trade({ id: 'lt1', direction: 'UP', amountUsd: 10.5, expiryMs: F2 + 60_000, localTimeTrade: true }),
+  ], F2 + 60_001)
+  check('live totals: settled trade drops out, no stale amount',
+    ltAfter.upUsd === 0 && ltAfter.upCount === 0)
+  // Market switch wiring: events/price/Moving are market-scoped.
+  const candleSrc = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
+  check('phantom: candle panel scopes events to selected market',
+    candleSrc.includes('eventsMarketId === activeMarketId') &&
+    candleSrc.includes('optimisticDrift.marketId === activeMarketId'))
+  check('live totals: panel shows Total UP/DOWN, not paused',
+    candleSrc.includes('Total UP trades') &&
+    candleSrc.includes('Total DOWN trades') &&
+    !candleSrc.includes('Live totals paused'))
 }
 
 

@@ -150,6 +150,7 @@ import {
   enabledMarkets,
   findLatestMarket,
   hasAppliedEvents,
+  marketIdForSymbol,
   marketIdOf,
   settlementPriceAtExpiryMs,
 } from '../services/marketControl'
@@ -164,6 +165,7 @@ import {
   subscribeMarketSettings,
 } from '../services/marketSettings'
 import { processTradeOutbox, publishOwnTrade, subscribeOwnTrades } from '../services/ownTradeSync'
+import { publishLiveTrade, removeLiveTrade } from '../services/liveTrades'
 import { reportSettledRealTrades } from '../services/affiliate'
 import { displayPublicUid } from '../services/affiliateRules'
 import {
@@ -1858,8 +1860,10 @@ export default function Trade({
     })
   }, [user, isLocalGuest, isAnonymous, snapshot, profile])
 
-  // Quota diet: live-totals publishing is OFF (it cost 3 extra
-  // writes per Real trade). Essential per-trade sync below stays.
+  // Live totals restored quota-aware (owner, 2026-12-30): Real
+  // trades publish ONE liveTrades doc on placement and delete it
+  // on settlement (2 writes/Real trade, no heartbeat/polling,
+  // no autoTradeTotals double-write). Demo never publishes.
 
   // Per-trade cross-device sync (2026-12-28): every trade also
   // travels as its own owner-only doc, independent of the
@@ -1871,6 +1875,7 @@ export default function Trade({
   const ownTradeRetryAtRef = useRef(new Map<string, number>())
   const ownTradeTrackerRef = useRef<{ uid: string; tracker: TradePublishTracker } | null>(null)
   const ownTradeFallbackAtRef = useRef(0)
+  const liveTotalsKeysRef = useRef(new Set<string>())
   useEffect(() => {
     // Leftover anonymous sessions are being deleted: publishing as
     // them only earns permission-denied noise. Registered accounts
@@ -1916,6 +1921,34 @@ export default function Trade({
     // history is never republished (2026-12-28 console: last-20
     // closed republish storm exhausted the daily quota).
     const entries = tracker.observe(candidates)
+    // Live totals: publish running Real trades once (covers login
+    // elsewhere mid-trade), delete on settlement so totals never
+    // show settled amounts. Event-driven only, no polling.
+    for (const record of entries) {
+      if ((record.accountMode ?? 'demo') !== 'real') continue
+      if (record.status === 'OPEN') {
+        if (liveTotalsKeysRef.current.has(record.id)) continue
+        liveTotalsKeysRef.current.add(record.id)
+        void publishLiveTrade({
+          id: record.id,
+          uid: user.uid,
+          marketId: marketIdForSymbol(record.symbol),
+          symbol: record.symbol,
+          direction: record.direction ?? (record.side === 'BUY' ? 'UP' : 'DOWN'),
+          amountUsd: record.amountUsd,
+          entryPrice: record.priceUsd,
+          expiryMs: record.expiresAt ?? record.createdAt + (record.durationSeconds ?? 60) * 1000,
+          createdAtMs: record.createdAt,
+          timeframeSeconds: record.durationSeconds,
+          localTimeTrade: record.localTimeTrade ?? true,
+        }).then((landed) => {
+          if (!landed) liveTotalsKeysRef.current.delete(record.id)
+        })
+      } else if (record.status === 'CLOSED') {
+        liveTotalsKeysRef.current.delete(record.id)
+        void removeLiveTrade(record.id)
+      }
+    }
     const retryTimers: Array<ReturnType<typeof setTimeout>> = []
     const publishAll = () => {
       const nowMs = Date.now()
@@ -4332,6 +4365,23 @@ export default function Trade({
       // show here (and again on return here), never elsewhere.
       if (user && !isLocalGuest && !isAnonymous) {
         markOriginTrade(user.uid, placed.id)
+      }
+      // Admin Live totals: Real running trade only, one write.
+      if (user && !isLocalGuest && !isAnonymous && placed.accountMode === 'real') {
+        liveTotalsKeysRef.current.add(placed.id)
+        void publishLiveTrade({
+          id: placed.id,
+          uid: user.uid,
+          marketId: marketIdForSymbol(placed.symbol),
+          symbol: placed.symbol,
+          direction: placed.direction,
+          amountUsd: placed.amountUsd,
+          entryPrice: placed.entryPriceUsd,
+          expiryMs: placed.expiresAt ?? expiresAtMs,
+          createdAtMs: placed.createdAt,
+          timeframeSeconds: placed.durationSeconds,
+          localTimeTrade: true,
+        })
       }
       // Publish the running trade IMMEDIATELY on placement (not
       // only via the snapshot effect) so the exact deducted
