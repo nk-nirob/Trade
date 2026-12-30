@@ -4103,5 +4103,37 @@ console.log('final-15s press window')
     tradeSrc7.includes('if (!landed) liveTotalsKeysRef.current.delete(placed.id)'))
 }
 
+{
+  // Generic custom-market safety (owner 2026-12-31: "ami aro
+  // market add korle o jeno aigula problem na hoy"): arbitrary
+  // Admin-added market totals + pill entry price on series.
+  const bucketStart = Math.floor(Date.now() / 60_000) * 60_000
+  const custom = {
+    id: 'ct1', uid: 'u1', marketId: 'my-coin-x', symbol: 'My Coin/X',
+    direction: 'DOWN' as const, amountUsd: 7, entryPrice: 3.21,
+    expiryMs: bucketStart + 60_000, createdAtMs: bucketStart + 10_000,
+    timeframeSeconds: 60, localTimeTrade: true,
+  }
+  check('totals: custom market trade shows only in its totals',
+    computeLiveTotals([custom], bucketStart + 20_000, 'my-coin-x', 'My Coin/X').downUsd === 7 &&
+    computeLiveTotals([custom], bucketStart + 20_000, 'nkb', 'NKB').downUsd === 0)
+  const entry = adjustedPriceAtMs('My Coin/X', 3.21, [], bucketStart + 15_000)
+  const candle = adjustedLiveCandle('My Coin/X', 3.21, [], bucketStart / 1000, 60, bucketStart + 15_000)
+  check('pill: custom market entry price equals displayed candle close',
+    Math.abs(entry - candle.close) < 1e-9)
+  const tradeSrc8 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  const liveSrc2 = readFileSync('src/services/liveTrades.ts', 'utf8')
+  const providerSrc = readFileSync('src/services/DemoPriceProvider.ts', 'utf8')
+  check('generic: market switch clears previous market events',
+    tradeSrc8.includes('const seeded = getLatestMarketEvents(selectedMarketId)'))
+  check('generic: publish + provider use explicit market id',
+    tradeSrc8.includes('marketId: marketIdOf(livePair)') &&
+    providerSrc.includes('marketIdOf(mkt)'))
+  check('generic: entry price from displayed series',
+    tradeSrc8.includes('const seriesPrice = adjustedPriceAtMs('))
+  check('totals: Admin listener excludes stale expired docs',
+    liveSrc2.includes("where('expiryMs', '>', serverNowMs() - 60_000)"))
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

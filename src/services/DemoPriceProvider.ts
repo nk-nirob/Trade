@@ -28,7 +28,7 @@ import type { Asset, PriceTick } from '../types'
 import type { PriceProvider } from './PriceProvider'
 import { OTC_PAIRS } from './otcPairs'
 import { priceAtSecond } from './deterministicPrice'
-import { adjustedPriceAtMs, findLatestMarket, isDriftEvent, marketIdForSymbol } from './marketControl'
+import { adjustedPriceAtMs, findLatestMarket, isDriftEvent, marketIdForSymbol, marketIdOf } from './marketControl'
 import { getLatestMarketEvents, subscribeMarketEvents } from './marketEvents'
 import { subscribeMarketSettings } from './marketSettings'
 import { serverNowMs, subscribeServerClock } from './serverClock'
@@ -82,7 +82,8 @@ export class DemoPriceProvider implements PriceProvider {
       OTC_PAIRS.some((p) => p.symbol === symbol) ||
       this.baseOverrides.has(symbol)
     if (!isMarket) return priceAtSecond(symbol, base, Math.floor(nowMs / 1000))
-    const events = getLatestMarketEvents(marketIdForSymbol(symbol))
+    const mkt = findLatestMarket(symbol)
+    const events = getLatestMarketEvents(mkt ? marketIdOf(mkt) : marketIdForSymbol(symbol))
     return adjustedPriceAtMs(symbol, base, events, nowMs)
   }
 
@@ -114,7 +115,8 @@ export class DemoPriceProvider implements PriceProvider {
       OTC_PAIRS.some((p) => p.symbol === symbol) ||
       this.baseOverrides.has(symbol)
     if (!isMarket || this.eventUnsubs.has(symbol)) return
-    const unsub = subscribeMarketEvents(marketIdForSymbol(symbol), (events) => {
+    const mkt2 = findLatestMarket(symbol)
+    const unsub = subscribeMarketEvents(mkt2 ? marketIdOf(mkt2) : marketIdForSymbol(symbol), (events) => {
       // A final-15s press needs no extra tick: the Trade glide
       // reads the event ref and moves the candle every frame.
       // The duplicate tick forced a full page re-render +

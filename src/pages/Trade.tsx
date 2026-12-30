@@ -998,6 +998,12 @@ export default function Trade({
       setMarketEvents([])
       return
     }
+    // Market switch: never render the new market's candles with
+    // the previous market's events (owner 2026-12-31: NKB pills
+    // detached far above candles; same for any custom market).
+    const seeded = getLatestMarketEvents(selectedMarketId)
+    marketEventsRef.current = seeded
+    setMarketEvents(seeded)
     return subscribeMarketEvents(selectedMarketId, (events) => {
       // Ref first: the glide rAF reads it and the candle starts
       // moving this frame. The state update re-renders this whole
@@ -1947,7 +1953,7 @@ export default function Trade({
         void publishLiveTrade({
           id: record.id,
           uid: user.uid,
-          marketId: marketIdForSymbol(record.symbol),
+          marketId: (() => { const m = findLatestMarket(record.symbol); return m ? marketIdOf(m) : marketIdForSymbol(record.symbol) })(),
           symbol: record.symbol,
           direction: record.direction ?? (record.side === 'BUY' ? 'UP' : 'DOWN'),
           amountUsd: record.amountUsd,
@@ -4359,7 +4365,16 @@ export default function Trade({
       setError('Add a market first — tap + to pick a pair to trade.')
       return
     }
-    const entryPrice = priceMapRef.current.get(livePair.symbol)
+    // Entry price from the exact displayed series (same events +
+    // base as the candles), never a stale tick-map price from
+    // another market — pill must anchor on the entry candle for
+    // built-in and Admin-added custom markets alike.
+    const seriesPrice = adjustedPriceAtMs(
+      livePair.symbol, livePair.basePrice, marketEventsRef.current, serverNowMs(),
+    )
+    const entryPrice = Number.isFinite(seriesPrice) && seriesPrice > 0
+      ? seriesPrice
+      : priceMapRef.current.get(livePair.symbol)
     if (entryPrice === undefined) {
       setError('Waiting for the latest price — try again in a second.')
       return
@@ -4406,7 +4421,7 @@ export default function Trade({
         void publishLiveTrade({
           id: placed.id,
           uid: user.uid,
-          marketId: marketIdForSymbol(placed.symbol),
+          marketId: marketIdOf(livePair),
           symbol: placed.symbol,
           direction: placed.direction,
           amountUsd: placed.amountUsd,

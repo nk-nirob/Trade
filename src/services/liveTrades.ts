@@ -21,8 +21,10 @@ import {
   doc,
   limit,
   onSnapshot,
+  orderBy,
   query,
   setDoc,
+  where,
   type DocumentData,
 } from 'firebase/firestore'
 import { firebaseConfig, getFirebase } from '../config/firebase'
@@ -210,7 +212,15 @@ export function subscribeAllLiveTrades(
     try {
       const { db } = getFirebase()
       unsub = onSnapshot(
-        query(collection(db, LIVE_TRADES_COLLECTION), limit(500)),
+        query(
+          collection(db, LIVE_TRADES_COLLECTION),
+          // Only unexpired trades: stale docs left by hung deletes
+          // must never crowd a running trade out of the limit
+          // (owner 2026-12-31: NKB total missing, others showed).
+          where('expiryMs', '>', serverNowMs() - 60_000),
+          orderBy('expiryMs', 'asc'),
+          limit(500),
+        ),
         (snapshot) => {
           const trades: LiveTradeDoc[] = []
           snapshot.forEach((d) => {
