@@ -64,6 +64,7 @@ import {
   adjustedFiveSecondCandle,
   adjustedPriceAtMs,
   eventAffectsFromMs,
+  mergeSnapshotEventWindow,
   buildCandleDirectiveEventId,
   buildCandleRampDirectiveEventId,
   confirmRampEndMs,
@@ -3258,10 +3259,11 @@ console.log('final-15s press window')
   // UI + service guards.
   const controlsSrcFinal = readFileSync('src/components/admin/CandleControls.tsx', 'utf8')
   const eventsSrcFinal = readFileSync('src/services/marketEvents.ts', 'utf8')
-  check('final-15s: buttons disabled before window with countdown status',
-    controlsSrcFinal.includes('disabled={!market || !pressOpen}') &&
+  check('final-15s: buttons locked-looking before window, tap never eaten',
+    !controlsSrcFinal.includes('disabled={!market || !pressOpen}') &&
     controlsSrcFinal.includes('Candle control opens in the last 15 seconds — opens in') &&
-    controlsSrcFinal.includes('pressWindowState(tapCheckMs).open'))
+    controlsSrcFinal.includes('pressWindowState(tapCheckMs).open') &&
+    controlsSrcFinal.includes('armed — it fires the instant'))
   check('final-15s: service never writes an early press event',
     eventsSrcFinal.includes('isPressAllowedAt(now)'))
   // Phone-freeze guards (owner, 2026-12-30): press landing must
@@ -3521,6 +3523,90 @@ console.log('final-15s press window')
     JSON.stringify(ltNextEur))
 }
 
+
+// One tap must work, every candle (owner, 2026-12-30 21:14: both
+// times two taps were needed, one tap did not work; phone stuck).
+// First-tap eaters closed: hung first write after idle (ack
+// timeout + network kick + same-id retry), newest-100 snapshot
+// eviction invalidating every candle cache mid-glide, and the
+// window-disabled button eating an edge tap (now arms).
+{
+  const F3 = PRESS_FINAL_15S_FROM_MS + 900 * 60_000
+  const mk3 = (atMs: number, dir: 'UP' | 'DOWN', seq: number) => ev({
+    id: buildDriftEventId('start', atMs, seq), direction: dir,
+    magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: atMs,
+    createdAtMs: atMs, marketId: 'usd-bdt-otc',
+    marketSymbol: 'USD/BDT (OTC)',
+    candleCloseMs: Math.floor(atMs / 60_000) * 60_000 + 60_000,
+  })
+  // Realistic history filling the newest-100 listener window.
+  let history: MarketEvent[] = []
+  let seq3 = 6000
+  for (let m = 80; m >= 1; m--) {
+    const bucket = F3 - m * 60_000
+    history.push(mk3(bucket + 48_000, m % 2 ? 'UP' : 'DOWN', seq3++))
+    if (m % 4 === 0) history.push(mk3(bucket + 53_000, m % 2 ? 'DOWN' : 'UP', seq3++))
+  }
+  history = history.slice(-100)
+  // Eviction merge: a new press snapshot (newest 100) must keep
+  // the evicted oldest locally — no removal, no cache storm.
+  const pressN = mk3(F3 + 47_000, 'UP', seq3++)
+  const snapshotN = [...history, pressN].slice(-100)
+  const mergedN = mergeSnapshotEventWindow(history, snapshotN, 100)
+  check('one-tap: snapshot eviction keeps held history, press included',
+    mergedN.length === 101 &&
+    mergedN.some((e) => e.id === history[0].id) &&
+    mergedN.some((e) => e.id === pressN.id),
+    `merged=${mergedN.length}`)
+  // A deletion inside the window still propagates.
+  const deleted = snapshotN.filter((e) => e.id !== snapshotN[50].id)
+  const mergedDel = mergeSnapshotEventWindow(mergedN, deleted, 100)
+  check('one-tap: deletion inside snapshot window still propagates',
+    !mergedDel.some((e) => e.id === snapshotN[50].id))
+  // Complete (sub-limit) snapshot replaces wholesale.
+  check('one-tap: sub-limit snapshot is the complete set',
+    mergeSnapshotEventWindow(mergedN, [pressN], 100).length === 1)
+  // Single press on consecutive candles, same client, sampled
+  // monotonic movement + exact height each time.
+  let events3 = mergedN
+  const dirs3: Array<'UP' | 'DOWN'> = ['UP', 'DOWN', 'UP']
+  for (let k = 0; k < dirs3.length; k++) {
+    const bucket = F3 + k * 60_000
+    if (k > 0) {
+      const p = mk3(bucket + 47_000, dirs3[k], seq3++)
+      events3 = mergeSnapshotEventWindow(events3, [...events3, p].slice(-100), 100)
+    }
+    let prev = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, events3, bucket + 47_000)
+    let flat = 0
+    let opposite = 0
+    for (let t = bucket + 47_250; t < bucket + 59_000; t += 250) {
+      const price = adjustedPriceAtMs('USD/BDT (OTC)', 122.5, events3, t)
+      if (Math.abs(price - prev) < 1e-12) flat++
+      if (dirs3[k] === 'UP' ? price < prev - 1e-12 : price > prev + 1e-12) opposite++
+      prev = price
+    }
+    const chart = buildAdjustedChartCandles(
+      'USD/BDT (OTC)', 122.5, events3, 60, bucket / 1000 + 60, bucket + 61_000, 240,
+    )
+    const c = chart[chart.length - 2]
+    const body = Math.log(c.close / c.open) * 100
+    check(`one-tap: single press candle N+${k} ${dirs3[k]} monotonic exact height`,
+      flat === 0 && opposite === 0 &&
+      (dirs3[k] === 'UP' ? body >= 0.099 : body <= -0.099) &&
+      Math.abs(body) <= 0.101,
+      `flat=${flat} opposite=${opposite} body=${body.toFixed(5)}%`)
+  }
+  // Source guards for the three first-tap eaters.
+  const eventsSrc3 = readFileSync('src/services/marketEvents.ts', 'utf8')
+  const tradeSrc3 = readFileSync('src/pages/Trade.tsx', 'utf8')
+  check('one-tap: hung first write times out, kicks network, retries same id',
+    eventsSrc3.includes('Press write timed out; retrying.') &&
+    eventsSrc3.includes('enableNetwork(getFirebase().db)'))
+  check('one-tap: listener merges snapshot window without eviction',
+    eventsSrc3.includes('mergeSnapshotEventWindow('))
+  check('one-tap: ancient removal never recomputes displayed candles',
+    tradeSrc3.includes('eventAffectsFromMs(e) >= displayedFromMs'))
+}
 
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

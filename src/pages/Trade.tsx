@@ -2733,7 +2733,7 @@ export default function Trade({
     const candles = candlesRef.current
     if (candles.length === 0) return
     const fingerprint = (e: MarketEvent) =>
-      `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}`
+      `${e.id}|${e.status}|${e.direction}|${e.magnitudePct}|${e.executeAtMs}|${e.candleCloseMs ?? ''}`
     const prevById = new Map(prev.map((e) => [e.id, fingerprint(e)]))
     const nextIds = new Set(marketEvents.map((e) => e.id))
     let earliestChangedMs = Number.POSITIVE_INFINITY
@@ -2746,8 +2746,13 @@ export default function Trade({
         earliestChangedMs = Math.min(earliestChangedMs, eventAffectsFromMs(e))
       }
     }
+    // A removed event older than the displayed window (listener
+    // window eviction) must not recompute every displayed candle
+    // mid-glide — that froze phones and made the press look eaten
+    // (owner, 2026-12-30 21:14: two taps needed, phone stuck).
+    const displayedFromMs = (candles[0].time as number) * 1000
     for (const e of prev) {
-      if (!nextIds.has(e.id)) {
+      if (!nextIds.has(e.id) && eventAffectsFromMs(e) >= displayedFromMs) {
         earliestChangedMs = Math.min(earliestChangedMs, eventAffectsFromMs(e))
       }
     }

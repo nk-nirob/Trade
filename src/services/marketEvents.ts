@@ -28,6 +28,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   limit,
   onSnapshot,
   orderBy,
@@ -48,6 +49,7 @@ import {
   clampAdminGapPct,
   isDriftEvent,
   isPressAllowedAt,
+  mergeSnapshotEventWindow,
   parseAutoEqualEventId,
   parseAutoMajorityEventId,
   parseMarketEventsCache,
@@ -186,8 +188,32 @@ async function writeEventWithRetry(
   for (const delayMs of delaysMs) {
     if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
     try {
-      await setDoc(ref, data)
-      return
+      if (!longRetry) {
+        await setDoc(ref, data)
+        return
+      }
+      // First tap eaten (owner, 2026-12-30 21:14: both times two
+      // taps were needed, one tap did not work): after ~45s idle
+      // between press windows the phone browser has suspended the
+      // Firestore connection, so the first setDoc neither resolves
+      // nor rejects — it hangs, the retry loop above never fires,
+      // and no other device ever sees the press. The second tap
+      // worked because the first attempt had woken the connection.
+      // Race each attempt against a 2s ack timeout: on timeout,
+      // kick the network back on and retry the SAME document id
+      // (idempotent — a late-landing original overwrites itself,
+      // never stacks a second move).
+      const attempt = setDoc(ref, data)
+      attempt.catch(() => { /* late failure of a timed-out attempt */ })
+      const acked = await Promise.race([
+        attempt.then(() => true),
+        new Promise<boolean>((r) => setTimeout(() => r(false), 2_000)),
+      ])
+      if (acked) return
+      lastError = new Error('Press write timed out; retrying.')
+      try {
+        await enableNetwork(getFirebase().db)
+      } catch { /* already online / unavailable — retry still runs */ }
     } catch (err) {
       lastError = err
       const code = (err as { code?: string } | null)?.code ?? ''
@@ -515,7 +541,15 @@ function startChannelListener(marketId: string, channel: MarketEventChannel): vo
           if (parsed !== null && parsed.actorUid !== 'local-auto') next.push(parsed)
         })
         next.sort((a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs)
-        channel.snapshotEvents = next
+        // Never let the newest-100 window evict history this
+        // client already holds: eviction read as a removal and
+        // invalidated every candle cache mid-glide (phone stuck,
+        // press looked eaten — owner, 2026-12-30 21:14).
+        channel.snapshotEvents = mergeSnapshotEventWindow(
+          channel.snapshotEvents,
+          next,
+          100,
+        )
         for (const event of next) channel.optimisticEvents.delete(event.id)
         // A cache snapshot can be stale (missing recent Admin events
         // another device already sees). It still renders, but only a

@@ -705,6 +705,33 @@ export default function CandleControls() {
       )
       return
     }
+    // One tap must work (owner, 2026-12-30 21:14: both times two
+    // taps were needed). A tap landing just before the window
+    // opens — anticipating the 0:15 countdown, or the button's
+    // 200ms tick not having enabled it yet — was eaten silently
+    // by the disabled button. The button is never window-disabled
+    // now; a tap within 3s before the open arms and fires at
+    // exactly close-15s, so the candle still cannot move or
+    // reach height before the final 15 seconds. A newer tap
+    // supersedes an armed one.
+    if (!pressWindowState(tapCheckMs).open) {
+      candleTapRef.current += 1
+      const armSequence = candleTapRef.current
+      setPressedDirection(driftDirection)
+      setSuccess(null)
+      setError(null)
+      setHeightLimitMessage(
+        `Press ${driftDirection} armed — it fires the instant the ` +
+          'countdown reaches 0:15.',
+      )
+      const waitMs = Math.max(0, tapCloseMs - 15_000 - serverNowMs())
+      window.setTimeout(() => {
+        if (candleTapRef.current !== armSequence) return
+        setHeightLimitMessage(null)
+        void handleDriftTap(driftDirection)
+      }, waitMs)
+      return
+    }
     setPressedDirection(driftDirection)
     window.setTimeout(() => setPressedDirection((d) => (d === driftDirection ? null : d)), 900)
     // No duplicate-press guard on Press: pointerdown fires once
@@ -1002,9 +1029,9 @@ export default function CandleControls() {
             type="button"
             onPointerDown={(e) => { e.preventDefault(); void handleDriftTap('UP') }}
             onClick={(e) => { if (e.detail === 0) void handleDriftTap('UP') }}
-            disabled={!market || !pressOpen}
+            disabled={!market}
             aria-pressed={displayDirection === 'UP'}
-            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${!pressOpen ? 'opacity-60' : ''} ${
               displayDirection === 'UP' || pressedDirection === 'UP'
                 ? 'border-up bg-up text-ink-950 ring-4 ring-up/40 animate-pulse'
                 : 'border-up/50 bg-up/15 text-up'
@@ -1024,9 +1051,9 @@ export default function CandleControls() {
             type="button"
             onPointerDown={(e) => { e.preventDefault(); void handleDriftTap('DOWN') }}
             onClick={(e) => { if (e.detail === 0) void handleDriftTap('DOWN') }}
-            disabled={!market || !pressOpen}
+            disabled={!market}
             aria-pressed={displayDirection === 'DOWN'}
-            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`inline-flex touch-manipulation items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold select-none transition hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${!pressOpen ? 'opacity-60' : ''} ${
               displayDirection === 'DOWN' || pressedDirection === 'DOWN'
                 ? 'border-down bg-down text-ink-950 ring-4 ring-down/40 animate-pulse'
                 : 'border-down/50 bg-down/15 text-down'

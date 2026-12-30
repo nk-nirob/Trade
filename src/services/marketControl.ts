@@ -3004,6 +3004,40 @@ export function eventAffectsFromMs(event: MarketEvent): number {
 }
 
 /**
+ * Merge a newest-N listener snapshot into the events this client
+ * already holds, WITHOUT dropping the events the snapshot window
+ * evicted (owner, 2026-12-30 21:14: first press worked, second
+ * press on the next candle did not make height and the phone
+ * stuck again). With a limit(100) listener every new press evicts
+ * the oldest event from the snapshot; treating that eviction as a
+ * removal invalidated every minute chain and adjusted-candle
+ * cache (the removed event predates all of them), so the phone
+ * recomputed thousands of candles mid-glide and froze — the press
+ * looked eaten until a second tap landed after the thaw. Events
+ * older than the snapshot window are kept locally (they are still
+ * real history); events inside the window that vanished were
+ * deleted and are dropped. A snapshot smaller than the limit is
+ * the complete set and replaces wholesale. Local growth is capped
+ * at the newest 2000, far beyond a session's press count.
+ */
+export function mergeSnapshotEventWindow(
+  previous: readonly MarketEvent[],
+  next: readonly MarketEvent[],
+  limit: number,
+): MarketEvent[] {
+  if (next.length < limit || previous.length === 0) return [...next]
+  const windowStartMs = Math.min(...next.map((e) => e.executeAtMs))
+  const nextIds = new Set(next.map((e) => e.id))
+  const kept = previous.filter(
+    (e) => e.executeAtMs < windowStartMs && !nextIds.has(e.id),
+  )
+  const merged = [...kept, ...next].sort(
+    (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
+  )
+  return merged.slice(-2000)
+}
+
+/**
  * THE running-candle open price, shared by the Trade chart candle,
  * Admin candle control and the hold scheduler: the adjusted price at
  * the exact bucket start. One computation, so an Admin UP/DOWN tap
