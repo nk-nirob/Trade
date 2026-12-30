@@ -5984,11 +5984,90 @@ export function pressRestError(
       definitive: true,
     }
   }
+  // Never generic "unavailable" (owner screenshot 2026-12-30
+  // 22:13:51: attempt 5, last error: unavailable — candle then
+  // closed RED despite Press UP). An HTTP answer is a definitive
+  // fact about that attempt: surface its exact status so quota
+  // (429 above), permission (403 above) and server errors can
+  // never hide behind the SDK's network code.
   return {
-    code: 'unavailable',
-    message: `Press delivery retrying (HTTP ${httpStatus}).`,
+    code: `http-${httpStatus}`,
+    message:
+      `Press delivery retrying (HTTP ${httpStatus}` +
+      `${restStatus ? ` ${restStatus}` : ''}).`,
     definitive: false,
   }
+}
+
+/**
+ * Exact press-delivery error code with its source path, e.g.
+ * `sdk:unavailable`, `rest:network`, `rest:http-503`,
+ * `signal:resource-exhausted`. The banner must never show a bare
+ * generic "unavailable" that masks which path failed or what a
+ * definitive REST answer said (owner, 2026-12-30 22:13:51).
+ */
+export function pressDeliveryErrorCode(
+  source: 'sdk' | 'rest' | 'signal',
+  err: unknown,
+): string {
+  const e = err as { code?: unknown; name?: unknown } | null
+  const code = typeof e?.code === 'string' && e.code ? e.code : null
+  if (code) return `${source}:${code.replace(/^firestore\//, '')}`
+  if (e?.name === 'AbortError') return `${source}:timeout`
+  if (e?.name === 'TypeError') return `${source}:network`
+  return `${source}:${typeof e?.name === 'string' && e.name ? e.name : 'error'}`
+}
+
+/**
+ * Third parallel press-delivery path (owner, 2026-12-30 22:13:51:
+ * attempt 5 "unavailable", candle closed opposite the press).
+ * The press signal is written into `settings/indicators` — rules:
+ * public read, admin write, no shape validation, and every Trade
+ * client already listens to that document — as ONE JSON string
+ * field via REST PATCH updateMask (update semantics, other fields
+ * preserved). User clients parse it into the identical MarketEvent
+ * (deduped by press id against the events snapshot), so whichever
+ * of SDK / REST-create / signal lands first moves every candle.
+ * No rules publish needed.
+ */
+export function buildPressSignalRestUrl(projectId: string): string {
+  return (
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+    '/databases/(default)/documents/settings/indicators' +
+    '?updateMask.fieldPaths=pressSignalJson'
+  )
+}
+
+export function encodePressSignalFields(
+  data: Record<string, unknown>,
+  eventId: string,
+  marketId: string,
+): Record<string, FirestoreRestValue> {
+  return {
+    pressSignalJson: {
+      stringValue: JSON.stringify({ ...data, id: eventId, marketId }),
+    },
+  }
+}
+
+/** Parse a stored pressSignalJson; null when unusable. */
+export function parsePressSignalJson(
+  json: unknown,
+): { id: string; marketId: string; data: Record<string, unknown> } | null {
+  if (typeof json !== 'string' || !json) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(json)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const data = parsed as Record<string, unknown>
+  if (typeof data.id !== 'string' || !data.id) return null
+  if (typeof data.marketId !== 'string' ||
+      !/^[a-z0-9][a-z0-9-]{0,63}$/.test(data.marketId)) return null
+  if (data.direction !== 'UP' && data.direction !== 'DOWN') return null
+  return { id: data.id, marketId: data.marketId, data }
 }
 
 /**

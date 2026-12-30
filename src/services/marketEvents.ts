@@ -56,10 +56,15 @@ import {
   parseMarketEventsCache,
   serializeMarketEventsCache,
   buildPressRestUrl,
+  buildPressSignalRestUrl,
   encodeFirestoreRestFields,
+  encodePressSignalFields,
+  parsePressSignalJson,
+  pressDeliveryErrorCode,
   pressRestError,
 } from './marketControl'
 import { serverNowMs } from './serverClock'
+import { subscribeSharedDoc } from './sharedDocSubscription'
 
 /** Firestore collection holding one market's candle-control events. */
 export function marketEventsCollection(marketId: string): string {
@@ -129,6 +134,9 @@ interface MarketEventChannel {
    * fails (the candle then honestly reverts and the panel errors).
    */
   optimisticEvents: Map<string, MarketEvent>
+  /** Press events delivered via the settings/indicators signal
+   * field (third delivery path), deduped by id vs the snapshot. */
+  signalEvents: Map<string, MarketEvent>
   /** Local Auto pins: SETTLEMENT-ONLY, never published to chart
    * listeners (same-candle-every-device, 2026-12-27). A pin derived
    * from totals only this device can see (own trades / admin
@@ -197,28 +205,42 @@ function getPressToken(forceRefresh = false): Promise<string> {
   return pressTokenPromise
 }
 
-async function writePressViaRest(
-  marketId: string,
-  eventId: string,
-  data: Record<string, unknown>,
-  forceTokenRefresh = false,
+async function fetchPressRest(
+  url: string,
+  method: 'POST' | 'PATCH',
+  fields: Record<string, unknown>,
+  forceTokenRefresh: boolean,
 ): Promise<void> {
   const { auth } = getFirebase()
   const user = auth.currentUser
   if (!user || !firebaseConfig.projectId) {
-    throw new Error('Press REST delivery unavailable (no signed-in admin).')
+    const err = new Error(
+      'Press REST delivery unavailable (no signed-in admin).',
+    ) as Error & { code?: string; definitive?: boolean }
+    err.code = 'unauthenticated'
+    err.definitive = true
+    throw err
   }
   // A hung cached token promise must not poison every attempt
   // (owner, 2026-12-30 22:09: candle moved, banner stayed
   // "not landed", 5-6 taps needed): if the cached promise does
-  // not settle fast, drop it and fetch a fresh token once.
+  // not settle fast, drop it and fetch a fresh token once. The
+  // timeout carries an exact code — never generic "unavailable"
+  // (owner, 2026-12-30 22:13:51: attempt 5, last error:
+  // unavailable, candle closed opposite the press).
   const tokenWithTimeout = async (force: boolean): Promise<string> => {
     const pending = getPressToken(force)
     try {
       return await Promise.race([
         pending,
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Press sign-in token timed out.')), 800)),
+          setTimeout(() => {
+            const err = new Error('Press sign-in token timed out.') as Error & {
+              code?: string
+            }
+            err.code = 'token-timeout'
+            reject(err)
+          }, 800)),
       ])
     } catch (err) {
       if (pressTokenPromise === pending) pressTokenPromise = null
@@ -233,51 +255,96 @@ async function writePressViaRest(
   }
   const controller = new AbortController()
   const abortTimer = setTimeout(() => controller.abort(), 2_500)
+  let response: Response
   try {
-    const response = await fetch(
-      buildPressRestUrl(
-        firebaseConfig.projectId,
-        marketId,
-        eventId,
-        Object.keys(data),
-      ),
-      {
-        // POST create, never PATCH update: rules allow create for
-        // this exact shape, update is cancel/scheduler only, so a
-        // PATCH racing an SDK-created doc was denied on every
-        // retry (owner, 2026-12-30 21:36: first worked, then
-        // "not landed" always).
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ fields: encodeFirestoreRestFields(data) }),
-        signal: controller.signal,
+    response = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
       },
-    )
-    if (response.ok) return
-    // 409: the racing SDK write already created this exact press
-    // document — the press is landed.
-    if (response.status === 409) return
-    let restStatus = ''
-    try {
-      const body = (await response.json()) as {
-        error?: { status?: string }
-      }
-      restStatus = body.error?.status ?? ''
-    } catch { /* non-JSON error body — HTTP status still maps */ }
-    const mapped = pressRestError(response.status, restStatus)
-    const err = new Error(mapped.message) as Error & {
-      code?: string
-      definitive?: boolean
-    }
-    err.code = mapped.code
-    err.definitive = mapped.definitive
-    throw err
+      body: JSON.stringify({ fields }),
+      signal: controller.signal,
+    })
+  } catch (err) {
+    // Network/abort failures carry an exact code, never a bare
+    // "unavailable" masking which path failed.
+    const wrapped = new Error(
+      err instanceof Error && err.name === 'AbortError'
+        ? 'Press delivery timed out (timeout).'
+        : 'Press delivery network failure (network).',
+    ) as Error & { code?: string }
+    wrapped.code =
+      err instanceof Error && err.name === 'AbortError' ? 'timeout' : 'network'
+    throw wrapped
   } finally {
     clearTimeout(abortTimer)
   }
+  if (response.ok) return
+  // 409: the racing SDK write already created this exact press
+  // document — the press is landed.
+  if (response.status === 409) return
+  let restStatus = ''
+  try {
+    const body = (await response.json()) as {
+      error?: { status?: string }
+    }
+    restStatus = body.error?.status ?? ''
+  } catch { /* non-JSON error body — HTTP status still maps */ }
+  const mapped = pressRestError(response.status, restStatus)
+  const err = new Error(mapped.message) as Error & {
+    code?: string
+    definitive?: boolean
+  }
+  err.code = mapped.code
+  err.definitive = mapped.definitive
+  throw err
+}
+
+async function writePressViaRest(
+  marketId: string,
+  eventId: string,
+  data: Record<string, unknown>,
+  forceTokenRefresh = false,
+): Promise<void> {
+  // POST create, never PATCH update: rules allow create for
+  // this exact shape, update is cancel/scheduler only, so a
+  // PATCH racing an SDK-created doc was denied on every
+  // retry (owner, 2026-12-30 21:36: first press
+  // worked, then "not landed" always).
+  await fetchPressRest(
+    buildPressRestUrl(
+      firebaseConfig.projectId ?? '',
+      marketId,
+      eventId,
+      Object.keys(data),
+    ),
+    'POST',
+    encodeFirestoreRestFields(data),
+    forceTokenRefresh,
+  )
+}
+
+/**
+ * Third parallel path: press signal into settings/indicators
+ * (public read, admin write, no shape validation in rules;
+ * every Trade client already listens to that document). PATCH
+ * updateMask preserves the indicator list. Whichever path acks
+ * first is "landed"; user clients apply the signal event
+ * identically, deduped by press id.
+ */
+async function writePressSignalViaRest(
+  marketId: string,
+  eventId: string,
+  data: Record<string, unknown>,
+  forceTokenRefresh = false,
+): Promise<void> {
+  await fetchPressRest(
+    buildPressSignalRestUrl(firebaseConfig.projectId ?? ''),
+    'PATCH',
+    encodePressSignalFields(data, eventId, marketId),
+    forceTokenRefresh,
+  )
 }
 
 export interface PressDeliveryProgress {
@@ -325,6 +392,12 @@ async function writeEventWithRetry(
     let settled = false
     let launched = 0
     let lastError: Error = new Error('Press write timed out; retrying.')
+    let lastErrorCode = 'sending'
+    // A definitive answer (quota/permission) is sticky in the
+    // banner: a later SDK "unavailable" must never mask it
+    // (owner, 2026-12-30 22:13:51).
+    let definitiveError: Error | null = null
+    let definitiveCode: string | null = null
     const timers: ReturnType<typeof setTimeout>[] = []
     const finish = (err?: Error) => {
       if (settled) return
@@ -335,22 +408,28 @@ async function writeEventWithRetry(
     }
     const report = () => onProgress?.({
       attempt: Math.max(1, launched),
-      lastErrorCode:
-        (lastError as { code?: string }).code ??
-        (lastError.name === 'AbortError' ? 'timeout' : 'unavailable'),
-      lastErrorMessage: lastError.message,
+      lastErrorCode: definitiveCode ?? lastErrorCode,
+      lastErrorMessage: (definitiveError ?? lastError).message,
     })
     const onAck = () => finish()
-    const onFailure = (err: unknown) => {
+    const onFailure = (
+      err: unknown,
+      source: 'sdk' | 'rest' | 'signal',
+    ) => {
       if (settled) return
       const error = err instanceof Error ? err : new Error(String(err))
       lastError = error
-      report()
+      lastErrorCode = pressDeliveryErrorCode(source, error)
       const code = (error as { code?: string }).code ?? ''
       const definitive =
         (error as { definitive?: boolean }).definitive === true ||
         code.includes('permission') ||
         code.includes('resource-exhausted')
+      if (definitive && definitiveError === null) {
+        definitiveError = error
+        definitiveCode = lastErrorCode
+      }
+      report()
       if (definitive) {
         // Grace for a parallel attempt to ack / 409 (doc already
         // created by the other path) before surfacing the error.
@@ -363,7 +442,7 @@ async function writeEventWithRetry(
         launched = index + 1
         report()
         const sdkAttempt = setDoc(ref, data)
-        sdkAttempt.then(onAck, onFailure)
+        sdkAttempt.then(onAck, (err) => onFailure(err, 'sdk'))
         if (restTarget) {
           const restAttempt = writePressViaRest(
             restTarget.marketId,
@@ -371,7 +450,15 @@ async function writeEventWithRetry(
             data,
             index >= 4,
           )
-          restAttempt.then(onAck, onFailure)
+          restAttempt.then(onAck, (err) => onFailure(err, 'rest'))
+          // Third path in parallel: settings/indicators signal.
+          const signalAttempt = writePressSignalViaRest(
+            restTarget.marketId,
+            restTarget.eventId,
+            data,
+            index >= 4,
+          )
+          signalAttempt.then(onAck, (err) => onFailure(err, 'signal'))
         }
         if (index === 1) {
           // Kick a suspended socket once, never blocking delivery.
@@ -519,6 +606,7 @@ function channelFor(marketId: string): MarketEventChannel {
       events: seeded,
       snapshotEvents: cached,
       optimisticEvents: new Map(),
+      signalEvents: new Map(),
       localAutoEvents: [],
       derivedAutoEvents: [], // Auto Mode removed 2026-12-28
       listeners: new Set(),
@@ -622,6 +710,15 @@ function publishChannelEvents(channel: MarketEventChannel): void {
         isDriftEvent(event) &&
         !channel.snapshotEvents.some((shared) => shared.id === event.id),
     ),
+    // Press signal delivered via settings/indicators (third
+    // path): identical event, deduped by press id against the
+    // snapshot and this client's optimistic tap.
+    ...[...channel.signalEvents.values()].filter(
+      (event) =>
+        isDriftEvent(event) &&
+        !channel.snapshotEvents.some((shared) => shared.id === event.id) &&
+        !channel.optimisticEvents.has(event.id),
+    ),
   ]
   merged.sort(
     (a, b) => a.executeAtMs - b.executeAtMs || a.createdAtMs - b.createdAtMs,
@@ -715,7 +812,27 @@ export function getMarketEventsForAdminTap(marketId: string): MarketEvent[] {
  * A failed listener keeps the last known events and stays silent —
  * prices keep working on the deterministic base series.
  */
+let pressSignalSubscribed = false
+function startPressSignalSubscription(): void {
+  if (pressSignalSubscribed) return
+  pressSignalSubscribed = true
+  try {
+    subscribeSharedDoc(['settings', 'indicators'], (data) => {
+      const signal = parsePressSignalJson(data?.pressSignalJson)
+      if (!signal) return
+      const event = parseMarketEvent(signal.id, signal.marketId, signal.data)
+      if (!event || !isDriftEvent(event)) return
+      const channel = channelFor(signal.marketId)
+      if (channel.signalEvents.get(event.id)?.executeAtMs === event.executeAtMs) return
+      channel.signalEvents.set(event.id, event)
+      channel.optimisticEvents.delete(event.id)
+      publishChannelEvents(channel)
+    })
+  } catch { /* signal path unavailable — snapshot path still works */ }
+}
+
 function startChannelListener(marketId: string, channel: MarketEventChannel): void {
+  startPressSignalSubscription()
   if (channel.unsub !== null) return
   try {
     const { db } = getFirebase()

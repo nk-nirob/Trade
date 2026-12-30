@@ -67,6 +67,10 @@ import {
   mergeSnapshotEventWindow,
   encodeFirestoreRestFields,
   buildPressRestUrl,
+  buildPressSignalRestUrl,
+  encodePressSignalFields,
+  parsePressSignalJson,
+  pressDeliveryErrorCode,
   pressRestError,
   pressBannerMatches,
   pressBannerAcceptsProgress,
@@ -236,6 +240,68 @@ function approx(a: number, b: number, eps = 1e-9): boolean {
     perm.code === 'permission-denied' && perm.definitive)
   check('rest: transient HTTP error is retryable, not definitive',
     !pressRestError(503, 'UNAVAILABLE').definitive)
+  // Owner screenshot 2026-12-30 22:13:51: attempt 5, last error
+  // "unavailable", candle closed RED despite Press UP. Bare
+  // "unavailable" masked which path failed and any definitive
+  // REST answer. Exact source+code everywhere now.
+  check('unavailable: HTTP answer surfaces exact status, never generic',
+    pressRestError(503, 'UNAVAILABLE').code === 'http-503' &&
+    pressRestError(500, '').code === 'http-500' &&
+    pressRestError(429, 'RESOURCE_EXHAUSTED').code === 'resource-exhausted')
+  check('unavailable: error code carries source path exactly',
+    pressDeliveryErrorCode('sdk', { code: 'unavailable' }) === 'sdk:unavailable' &&
+    pressDeliveryErrorCode('rest', { code: 'http-503' }) === 'rest:http-503' &&
+    pressDeliveryErrorCode('signal', { code: 'resource-exhausted' }) ===
+      'signal:resource-exhausted' &&
+    pressDeliveryErrorCode('rest', { name: 'TypeError' }) === 'rest:network' &&
+    pressDeliveryErrorCode('rest', { name: 'AbortError' }) === 'rest:timeout' &&
+    pressDeliveryErrorCode('rest', { code: 'token-timeout' }) ===
+      'rest:token-timeout')
+  // Third path: settings/indicators signal (public read, admin
+  // write, no shape validation in rules — no publish needed).
+  const signalUrl = buildPressSignalRestUrl('nk-trader')
+  check('signal: PATCH url targets settings/indicators updateMask only',
+    signalUrl ===
+      'https://firestore.googleapis.com/v1/projects/nk-trader' +
+      '/databases/(default)/documents/settings/indicators' +
+      '?updateMask.fieldPaths=pressSignalJson')
+  const signalFields = encodePressSignalFields(
+    pressDoc, 'drift-1700000047000-1', 'usd-bdt-otc')
+  const roundTrip = parsePressSignalJson(
+    (signalFields.pressSignalJson as { stringValue: string }).stringValue)
+  check('signal: encode/parse round-trips press id, market, direction',
+    roundTrip?.id === 'drift-1700000047000-1' &&
+    roundTrip?.marketId === 'usd-bdt-otc' &&
+    roundTrip?.data.direction === 'UP' &&
+    roundTrip?.data.candleCloseMs === 1_700_000_060_000)
+  check('signal: garbage signal rejected',
+    parsePressSignalJson('nope') === null &&
+    parsePressSignalJson('{"id":"x","marketId":"BAD ID","direction":"UP"}') === null &&
+    parsePressSignalJson(null) === null)
+  const indicatorsRule = rulesSrc5.slice(
+    rulesSrc5.indexOf('match /settings/indicators'))
+  check('signal: rules allow public read + admin write, no shape check',
+    indicatorsRule.startsWith(
+      'match /settings/indicators {\n      allow read: if true;\n' +
+      '      allow write: if isAdmin();'))
+  // One-tap UP delivered ONLY via signal closes GREEN height,
+  // never red (owner: "candle red hoise" despite Press UP).
+  {
+    const closeMs = 1_798_396_860_000
+    const signalEvent: MarketEvent = {
+      id: 'drift-1798396847000-1', direction: 'UP',
+      magnitudePct: DRIFT_RATE_PCT_PER_10S,
+      executeAtMs: closeMs - 13_000, createdAtMs: closeMs - 13_000,
+      executedAtMs: closeMs - 13_000, source: 'gap', actorUid: 'admin-uid',
+      status: 'executed', marketId: 'nkb', candleCloseMs: closeMs,
+    }
+    const closed = adjustedClosedCandle(
+      'NKB', 100, [signalEvent], (closeMs - 60_000) / 1000, 60)
+    const bodyPct = ((closed.close - closed.open) / closed.open) * 100
+    check('signal: UP press closes green exact height body, not red',
+      closed.close > closed.open && bodyPct > 0.099 && bodyPct <= 0.1001,
+      `open=${closed.open} close=${closed.close} body=${bodyPct}%`)
+  }
   const eventsSrc5 = readFileSync('src/services/marketEvents.ts', 'utf8')
   check('rest: REST starts in parallel, not after SDK timeout',
     eventsSrc5.includes('writePressViaRest(') &&
@@ -245,6 +311,13 @@ function approx(a: number, b: number, eps = 1e-9): boolean {
     eventsSrc5.includes('lastErrorCode') &&
     eventsSrc5.includes('Authorization: `Bearer ${token}`') &&
     eventsSrc5.includes('tokenWithTimeout(forceTokenRefresh)'))
+  check('signal: third path races in parallel, deduped by press id',
+    eventsSrc5.includes('writePressSignalViaRest(') &&
+    eventsSrc5.includes("onFailure(err, 'signal')") &&
+    eventsSrc5.includes('signalEvents') &&
+    eventsSrc5.includes('parsePressSignalJson(data?.pressSignalJson)') &&
+    eventsSrc5.includes('definitiveCode ?? lastErrorCode') &&
+    !eventsSrc5.includes("'unavailable')"))
   check('rest: token never logged or stored',
     !/console\.(log|warn|error)\([^)]*token/.test(eventsSrc5) &&
     !eventsSrc5.includes('localStorage.setItem') ||
