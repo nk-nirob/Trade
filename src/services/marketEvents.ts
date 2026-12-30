@@ -1078,7 +1078,12 @@ export async function driftEvent(input: {
   /** Delivery stage updates for the honest Sending banner. */
   onProgress?: (progress: PressDeliveryProgress) => void
 }): Promise<number> {
-  const now = input.executeAtMs ?? serverNowMs()
+  // Integer ms only (owner screenshot 2026-12-30 21:40:58: press
+  // landed, candle never moved). serverNowMs() is fractional
+  // after clock sync; a fractional tap instant produced the id
+  // `drift-{fractional}-{seq}`, which the drift-id parser
+  // rejected, so the landed press formed no segment anywhere.
+  const now = Math.floor(input.executeAtMs ?? serverNowMs())
   // Final-15s rule (owner, 2026-12-30): no press event is ever
   // written before the last 15 seconds of the candle. The same 3s
   // clock-skew tolerance the engine applies: a tap the panel clock

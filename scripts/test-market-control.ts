@@ -3752,5 +3752,70 @@ console.log('final-15s press window')
     !controlsSrc4.includes('registered for ${market.symbol}'))
 }
 
+// Landed press never applied (owner screenshot 2026-12-30
+// 21:40:58: banner "press landed", Moving DOWN, candle still UP
+// green open 122.33 price 122.34 at 00:02, status line back to
+// "press UP or DOWN now" = activeDrift null). Root cause:
+// serverNowMs() is fractional after clock sync, so the press id
+// landed as `drift-1798645245000.456-1`; the integer-only drift
+// id regex rejected it, isDriftEvent was false, no segment/pin
+// formed anywhere. Integer Date.now() before sync is why it
+// worked once and mostly did not.
+{
+  const F5 = PRESS_FINAL_15S_FROM_MS + 2400 * 60_000
+  const SYM5 = 'USD/BDT (OTC)'
+  // Legacy landed doc exactly as REST/SDK stored it: fractional
+  // id + fractional timestamps, double magnitude.
+  const legacy = (closeMs: number, dir: 'UP' | 'DOWN', seq: number) => {
+    const tapMs = closeMs - 15_000 + 0.456
+    return ev({
+      id: `drift-${tapMs}-${seq}`, direction: dir,
+      magnitudePct: DRIFT_RATE_PCT_PER_10S, executeAtMs: tapMs,
+      createdAtMs: tapMs, marketId: 'usd-bdt-otc',
+      marketSymbol: SYM5, candleCloseMs: closeMs,
+    })
+  }
+  check('landed: fractional drift id parses as press',
+    parseDriftEventId('drift-1798645245000.456-1')?.action === 'start' &&
+    parseDriftEventId('drift-stop-1798645245000.456-2')?.action === 'stop')
+  check('landed: new drift ids are integer ms',
+    buildDriftEventId('start', F5 + 45_000.789, 7) ===
+      `drift-${F5 + 45_000}-7`)
+  // Consecutive candles, one fractional landed press each:
+  // sampled Admin-header price (adjustedPriceAtMs) must move
+  // monotonic in the pressed direction, turn that colour, and
+  // close at exact height body.
+  const landedEvents = [
+    legacy(F5 + 60_000, 'DOWN', 8001),
+    legacy(F5 + 120_000, 'UP', 8002),
+    legacy(F5 + 180_000, 'DOWN', 8003),
+  ]
+  for (let i = 0; i < landedEvents.length; i++) {
+    const closeMs = F5 + (i + 1) * 60_000
+    const dir = landedEvents[i].direction
+    const open = adjustedPriceAtMs(SYM5, 122.5, landedEvents, closeMs - 60_000)
+    let prev = adjustedPriceAtMs(SYM5, 122.5, landedEvents, closeMs - 15_000)
+    let monotonic = true
+    for (let t = closeMs - 14_750; t < closeMs; t += 250) {
+      const p = adjustedPriceAtMs(SYM5, 122.5, landedEvents, t)
+      if (dir === 'DOWN' ? p > prev + 1e-9 : p < prev - 1e-9) monotonic = false
+      prev = p
+    }
+    const close = adjustedPriceAtMs(SYM5, 122.5, landedEvents, closeMs - 1)
+    const body = Math.log(close / open) * 100
+    check(`landed: fractional press ${dir} candle ${i + 1} monotonic to exact height`,
+      monotonic &&
+      (dir === 'UP' ? body >= 0.099 : body <= -0.099) &&
+      Math.abs(body) <= 0.101,
+      `body=${body.toFixed(5)}% monotonic=${monotonic}`)
+    check(`landed: activeDrift ${dir} candle ${i + 1} at 00:02 (status line)`,
+      activeDrift(landedEvents, closeMs - 2_000)?.direction === dir)
+  }
+  const eventsSrc5 = readFileSync('src/services/marketEvents.ts', 'utf8')
+  check('landed: press write floors tap instant to integer ms',
+    eventsSrc5.includes(
+      'const now = Math.floor(input.executeAtMs ?? serverNowMs())'))
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

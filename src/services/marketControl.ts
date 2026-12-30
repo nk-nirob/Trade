@@ -585,8 +585,18 @@ export function clampCandleHeightFactor(
 /** Total drift cap per segment (%) — the Admin candle-size limit. */
 export const MAX_DRIFT_TOTAL_PCT = MAX_ADMIN_CANDLE_MOVE_PCT
 
-const DRIFT_START_ID_RE = /^drift-(\d+)-(\d+)$/
-const DRIFT_STOP_ID_RE = /^drift-stop-(\d+)-(\d+)$/
+// Fractional timestamps MUST parse (owner screenshot 2026-12-30
+// 21:40:58: banner "press landed", Moving DOWN, candle still UP
+// green at 00:02). serverNowMs() is fractional once the server
+// clock syncs (performance.now based), so press ids landed as
+// `drift-1798645245000.456-1` — the old integer-only regex
+// rejected them, isDriftEvent was false, no segment/pin ever
+// formed, and the landed press never moved the candle. Before
+// clock sync Date.now() is integer, which is why it worked
+// once and mostly did not. Accept fractional ids already in
+// Firestore; new ids are floored to integer ms below.
+const DRIFT_START_ID_RE = /^drift-(\d+(?:\.\d+)?)-(\d+)$/
+const DRIFT_STOP_ID_RE = /^drift-stop-(\d+(?:\.\d+)?)-(\d+)$/
 
 /** Deterministic id for a drift start/stop directive event. */
 export function buildDriftEventId(
@@ -594,9 +604,10 @@ export function buildDriftEventId(
   createdAtMs: number,
   sequence: number,
 ): string {
+  const createdMs = Math.floor(createdAtMs)
   return action === 'start'
-    ? `drift-${createdAtMs}-${sequence}`
-    : `drift-stop-${createdAtMs}-${sequence}`
+    ? `drift-${createdMs}-${sequence}`
+    : `drift-stop-${createdMs}-${sequence}`
 }
 
 /** Parse a drift event id; null when it is not a drift directive. */
