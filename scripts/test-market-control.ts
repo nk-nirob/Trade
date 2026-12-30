@@ -3383,8 +3383,10 @@ console.log('final-15s press window')
     trade({ id: 'lt4', direction: 'DOWN', amountUsd: 999, expiryMs: F2 - 1, localTimeTrade: true }),
     trade({ id: 'lt5', direction: 'UP', amountUsd: 999, expiryMs: F2 + 60_000, localTimeTrade: false }),
   ], F2 + 30_000)
-  check('live totals: UP $12.75 / DOWN $7 running Real only',
-    lt.upUsd === 12.75 && lt.upCount === 2 && lt.downUsd === 7 && lt.downCount === 1,
+  // Bucketing (owner 2026-12-30 19:38): lt2 expires at the NEXT
+  // close, so it belongs to the next candle and is hidden now.
+  check('live totals: UP $10.50 / DOWN $7 this candle Real only',
+    lt.upUsd === 10.5 && lt.upCount === 1 && lt.downUsd === 7 && lt.downCount === 1,
     JSON.stringify(lt))
   const ltAfter = computeLiveTotals([
     trade({ id: 'lt1', direction: 'UP', amountUsd: 10.5, expiryMs: F2 + 60_000, localTimeTrade: true }),
@@ -3423,6 +3425,30 @@ console.log('final-15s press window')
     !candleSrc.includes('Live totals paused'))
   check('live totals: panel filters totals by selected market',
     candleSrc.includes('computeLiveTotals(liveTrades, nowMs, activeMarketId'))
+  // Candle bucketing (owner confirmed 2026-12-30 19:38): current
+  // candle [F2, F2+60s). Placed with 45s/30s left -> expires this
+  // close -> shows now. Placed with 29s/10s left -> expires next
+  // close -> hidden now, appears next candle in its direction.
+  const ltBucket = [
+    trade({ id: 'b45', marketId: 'usd-bdt-otc', symbol: 'USD/BDT (OTC)', direction: 'UP', amountUsd: 4, createdAtMs: F2 + 15_000, expiryMs: F2 + 60_000, localTimeTrade: true }),
+    trade({ id: 'b30', marketId: 'usd-bdt-otc', symbol: 'USD/BDT (OTC)', direction: 'DOWN', amountUsd: 6, createdAtMs: F2 + 30_000, expiryMs: F2 + 60_000, localTimeTrade: true }),
+    trade({ id: 'b29', marketId: 'usd-bdt-otc', symbol: 'USD/BDT (OTC)', direction: 'UP', amountUsd: 8, createdAtMs: F2 + 31_000, expiryMs: F2 + 120_000, localTimeTrade: true }),
+    trade({ id: 'b10', marketId: 'usd-bdt-otc', symbol: 'USD/BDT (OTC)', direction: 'DOWN', amountUsd: 9, createdAtMs: F2 + 50_000, expiryMs: F2 + 120_000, localTimeTrade: true }),
+    trade({ id: 'bDemo', marketId: 'usd-bdt-otc', symbol: 'USD/BDT (OTC)', direction: 'UP', amountUsd: 999, createdAtMs: F2 + 15_000, expiryMs: F2 + 60_000, localTimeTrade: false }),
+    trade({ id: 'bEur', marketId: 'eur-usd-otc', symbol: 'EUR/USD (OTC)', direction: 'UP', amountUsd: 777, createdAtMs: F2 + 15_000, expiryMs: F2 + 60_000, localTimeTrade: true }),
+  ]
+  const ltNow = computeLiveTotals(ltBucket, F2 + 55_000, 'usd-bdt-otc', 'USD/BDT (OTC)')
+  check('live totals bucket: 45s/30s-left trades show this candle, last-30s hidden',
+    ltNow.upUsd === 4 && ltNow.upCount === 1 && ltNow.downUsd === 6 && ltNow.downCount === 1,
+    JSON.stringify(ltNow))
+  const ltNext = computeLiveTotals(ltBucket, F2 + 65_000, 'usd-bdt-otc', 'USD/BDT (OTC)')
+  check('live totals bucket: last-30s trades join next candle UP/DOWN, settled drop',
+    ltNext.upUsd === 8 && ltNext.upCount === 1 && ltNext.downUsd === 9 && ltNext.downCount === 1,
+    JSON.stringify(ltNext))
+  const ltNextEur = computeLiveTotals(ltBucket, F2 + 65_000, 'eur-usd-otc', 'EUR/USD (OTC)')
+  check('live totals bucket: other market never leaks into bucket',
+    ltNextEur.upUsd === 0 && ltNextEur.downUsd === 0,
+    JSON.stringify(ltNextEur))
 }
 
 

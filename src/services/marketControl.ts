@@ -3703,6 +3703,18 @@ export interface LiveTotals {
  * appear here. Symbol match is accepted alongside marketId
  * because live docs publish the slug id while a custom market's
  * admin id can differ.
+ *
+ * Candle bucketing (owner confirmed 2026-12-30 19:38): the
+ * running 1m candle's totals show only trades taken from candle
+ * start until before the last 30 seconds. Trades taken in the
+ * last 30 seconds appear in the NEXT candle's totals (UP with
+ * UP, DOWN with DOWN). This is exactly bucketing by expiry
+ * candle under the local-time rule (1m: >=30s left expires this
+ * close, <=29s left expires next close), so a trade counts only
+ * during the minute at whose close it expires — never in two
+ * candles. Longer-timeframe trades likewise show only in their
+ * expiry minute. Rollover is automatic: the panel re-renders
+ * with a fresh nowMs every 200ms.
  */
 export function computeLiveTotals(
   trades: readonly LiveTradeDoc[],
@@ -3711,6 +3723,7 @@ export function computeLiveTotals(
   symbol?: string,
 ): LiveTotals {
   const totals: LiveTotals = { upUsd: 0, downUsd: 0, upCount: 0, downCount: 0 }
+  const currentBucketStartMs = Math.floor(nowMs / 60_000) * 60_000
   for (const trade of trades) {
     if (
       marketId &&
@@ -3720,6 +3733,12 @@ export function computeLiveTotals(
       continue
     }
     if (trade.expiryMs <= nowMs) continue
+    // Bucket = the minute at whose close the trade expires.
+    // Expiry exactly on a minute boundary belongs to the minute
+    // ending there; expiry inside a minute belongs to that minute.
+    const bucketStartMs =
+      Math.floor((trade.expiryMs - 1) / 60_000) * 60_000
+    if (bucketStartMs !== currentBucketStartMs) continue
     if (trade.localTimeTrade === false) continue
     if (!Number.isFinite(trade.amountUsd) || trade.amountUsd <= 0) continue
     if (trade.direction === 'UP') {

@@ -874,8 +874,10 @@ export default function CandleControls() {
           Live totals{market ? ` — ${market.symbol}` : ''} · Real account
         </h4>
         <p className="mt-1 text-xs text-slate-400">
-          Running local-time trades on Real accounts in{' '}
-          {market ? market.symbol : 'the selected market'} only.
+          This candle&apos;s Real-account trades in{' '}
+          {market ? market.symbol : 'the selected market'} only,
+          taken before the last 30 seconds. Trades taken in the
+          last 30 seconds join the next candle&apos;s totals.
           Demo trades never count. Information only — totals never
           decide the candle.
         </p>
