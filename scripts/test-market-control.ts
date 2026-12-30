@@ -4045,5 +4045,25 @@ console.log('final-15s press window')
     tradeSrc6.includes('i < deduped.length - 1'))
 }
 
+{
+  // Same-origin proxy delivery (owner screenshot 2026-12-30
+  // 22:29:58: attempt 7, last error "sending", candle closed
+  // RED despite Press UP). Direct phone -> Firestore hangs;
+  // /api/press forwards server-side with the Admin token.
+  const eventsSrc7 = readFileSync('src/services/marketEvents.ts', 'utf8')
+  const proxySrc = readFileSync('api/press.js', 'utf8')
+  check('proxy: client races /api/press in parallel with exact code',
+    eventsSrc7.includes("fetch('/api/press'") &&
+    eventsSrc7.includes("onFailure(err, 'proxy')") &&
+    eventsSrc7.includes('let lastErrorCode: string | null = null') &&
+    !eventsSrc7.includes("lastErrorCode = 'sending'"))
+  check('proxy: server validates shape, forwards only to Firestore env project',
+    proxySrc.includes('validatePressProxyBody') &&
+    proxySrc.includes('https://firestore.googleapis.com/v1/projects/') &&
+    proxySrc.includes('VITE_FIREBASE_PROJECT_ID') &&
+    proxySrc.includes('pressSignalJson') &&
+    !proxySrc.includes('console.log'))
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`)
 if (failures > 0) process.exitCode = 1

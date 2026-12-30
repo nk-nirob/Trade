@@ -45,7 +45,8 @@
     "test:quota-diet": "node scripts/test-quota-diet.ts",
     "test:trade-origin-visibility": "node scripts/test-trade-origin-visibility.ts",
     "test:balance-login-exact": "node_modules/.bin/tsc --ignoreConfig scripts/test-balance-login-exact.ts --outDir /tmp/nk-trader-test-balance-login-exact --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck --esModuleInterop && node /tmp/nk-trader-test-balance-login-exact/scripts/test-balance-login-exact.js",
-    "test:admin-money-info": "node_modules/.bin/tsc --ignoreConfig scripts/test-admin-money-info.ts --outDir /tmp/nk-trader-test-admin-money-info --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck --esModuleInterop && node /tmp/nk-trader-test-admin-money-info/scripts/test-admin-money-info.js"
+    "test:admin-money-info": "node_modules/.bin/tsc --ignoreConfig scripts/test-admin-money-info.ts --outDir /tmp/nk-trader-test-admin-money-info --module commonjs --target es2022 --moduleResolution bundler --allowImportingTsExtensions --rewriteRelativeImportExtensions --types node --skipLibCheck --esModuleInterop && node /tmp/nk-trader-test-admin-money-info/scripts/test-admin-money-info.js",
+    "test:press-proxy": "node scripts/test-press-proxy.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

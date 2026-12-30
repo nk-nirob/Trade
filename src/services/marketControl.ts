@@ -6007,7 +6007,7 @@ export function pressRestError(
  * definitive REST answer said (owner, 2026-12-30 22:13:51).
  */
 export function pressDeliveryErrorCode(
-  source: 'sdk' | 'rest' | 'signal',
+  source: 'sdk' | 'rest' | 'signal' | 'proxy',
   err: unknown,
 ): string {
   const e = err as { code?: unknown; name?: unknown } | null

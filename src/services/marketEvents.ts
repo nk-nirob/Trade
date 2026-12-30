@@ -347,6 +347,90 @@ async function writePressSignalViaRest(
   )
 }
 
+/**
+ * Fourth parallel path: same-origin Vercel proxy (owner
+ * screenshot 2026-12-30 22:29:58: attempt 7, last error
+ * "sending", candle closed RED despite Press UP). Direct
+ * phone -> Firestore delivery keeps hanging on his device;
+ * the phone only needs to reach its own Vercel domain (the
+ * app loaded from there) and /api/press forwards server-side
+ * to Firestore REST with the same Admin ID token, so rules
+ * still validate the admin. Exact proxy/Firestore code
+ * surfaces in the banner, never "sending" as a last error.
+ */
+async function writePressViaProxy(
+  marketId: string,
+  eventId: string,
+  data: Record<string, unknown>,
+  forceTokenRefresh = false,
+): Promise<void> {
+  const { auth } = getFirebase()
+  if (!auth.currentUser) {
+    const err = new Error(
+      'Press proxy delivery unavailable (no signed-in admin).',
+    ) as Error & { code?: string; definitive?: boolean }
+    err.code = 'unauthenticated'
+    err.definitive = true
+    throw err
+  }
+  let token: string
+  try {
+    token = await Promise.race([
+      getPressToken(forceTokenRefresh),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => {
+          const err = new Error('Press sign-in token timed out.') as Error & {
+            code?: string
+          }
+          err.code = 'token-timeout'
+          reject(err)
+        }, 800)),
+    ])
+  } catch {
+    token = await getPressToken(true)
+  }
+  const controller = new AbortController()
+  const abortTimer = setTimeout(() => controller.abort(), 2_500)
+  let response: Response
+  try {
+    response = await fetch('/api/press', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ marketId, eventId, data }),
+      signal: controller.signal,
+    })
+  } catch (err) {
+    const wrapped = new Error(
+      err instanceof Error && err.name === 'AbortError'
+        ? 'Press proxy delivery timed out (timeout).'
+        : 'Press proxy delivery network failure (network).',
+    ) as Error & { code?: string }
+    wrapped.code =
+      err instanceof Error && err.name === 'AbortError' ? 'timeout' : 'network'
+    throw wrapped
+  } finally {
+    clearTimeout(abortTimer)
+  }
+  if (response.ok) return
+  let code = `http-${response.status}`
+  try {
+    const parsed = (await response.json()) as { code?: string }
+    if (parsed.code) code = parsed.code
+  } catch { /* HTTP status still maps */ }
+  const mapped = pressRestError(response.status, '')
+  const err = new Error(
+    mapped.definitive
+      ? mapped.message
+      : `Press proxy delivery retrying (${code}).`,
+  ) as Error & { code?: string; definitive?: boolean }
+  err.code = code
+  err.definitive = mapped.definitive
+  throw err
+}
+
 export interface PressDeliveryProgress {
   attempt: number
   /** Exact last error code from either path, e.g. permission-denied. */
@@ -392,7 +476,9 @@ async function writeEventWithRetry(
     let settled = false
     let launched = 0
     let lastError: Error = new Error('Press write timed out; retrying.')
-    let lastErrorCode = 'sending'
+    // Never "sending" as a last error (owner screenshot
+    // 2026-12-30 22:29:58): null until a real failure lands.
+    let lastErrorCode: string | null = null
     // A definitive answer (quota/permission) is sticky in the
     // banner: a later SDK "unavailable" must never mask it
     // (owner, 2026-12-30 22:13:51).
@@ -414,7 +500,7 @@ async function writeEventWithRetry(
     const onAck = () => finish()
     const onFailure = (
       err: unknown,
-      source: 'sdk' | 'rest' | 'signal',
+      source: 'sdk' | 'rest' | 'signal' | 'proxy',
     ) => {
       if (settled) return
       const error = err instanceof Error ? err : new Error(String(err))
@@ -459,6 +545,15 @@ async function writeEventWithRetry(
             index >= 4,
           )
           signalAttempt.then(onAck, (err) => onFailure(err, 'signal'))
+          // Fourth path in parallel: same-origin /api/press proxy
+          // (phone -> own Vercel domain -> Firestore server-side).
+          const proxyAttempt = writePressViaProxy(
+            restTarget.marketId,
+            restTarget.eventId,
+            data,
+            index >= 4,
+          )
+          proxyAttempt.then(onAck, (err) => onFailure(err, 'proxy'))
         }
         if (index === 1) {
           // Kick a suspended socket once, never blocking delivery.
@@ -495,6 +590,9 @@ export async function prewarmPressConnection(marketId: string): Promise<void> {
     void getPressToken(false).catch(() => { /* press retry still runs */ })
     void fetch('https://firestore.googleapis.com/', { mode: 'no-cors' })
       .catch(() => { /* warm-up only */ })
+    // Warm the same-origin press proxy function too (GET = 405,
+    // no write, no token) so the press POST pays no cold start.
+    void fetch('/api/press', { method: 'GET' }).catch(() => { /* warm-up */ })
     await Promise.race([
       getDocsFromServer(
         query(collection(db, marketEventsCollection(marketId)), limit(1)),
