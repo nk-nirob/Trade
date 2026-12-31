@@ -296,3 +296,43 @@ const lossNoPnl = mergeRemoteTradeRecords(desktopOpen as never, [
 ])
 assert.equal(lossNoPnl.account.realBalanceUsd, 1049, 'loss record without pnl: stays 1049')
 console.log('save-guard + profit/tie once: all checks passed')
+
+// NIrob 2026-12-31: desktop LIVE $1,040.15 with $1 Real UP running
+// (stake already deducted there); login on phone while running
+// must show exactly $1,040.15 + running trade, login back origin
+// same, settlement once. Pre-trade server state was $1,041.15.
+const pre1040 = account({ realBalanceUsd: 1041.15, profileRealBalanceUsd: 1041.15 })
+const phone1040 = mergeRemoteTradeRecords(pre1040 as never, [
+  { record: openRecord, position: openPosition },
+])
+assert.equal(phone1040.account.realBalanceUsd, 1040.15, 'phone login running: 1041.15-1=1040.15')
+assert.equal(phone1040.account.positions.length, 1, 'running trade present on phone')
+assert.equal(
+  mergeRemoteTradeRecords(phone1040.account, [
+    { record: openRecord, position: openPosition },
+  ]).account.realBalanceUsd,
+  1040.15,
+  'origin return duplicate OPEN: still 1040.15',
+)
+const loss1040 = mergeRemoteTradeRecords(phone1040.account, [
+  { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: -1, outcome: 'LOSS' as const } },
+])
+assert.equal(loss1040.account.realBalanceUsd, 1040.15, 'loss settles once: stays 1040.15')
+const win1040 = mergeRemoteTradeRecords(phone1040.account, [
+  { record: { ...openRecord, status: 'CLOSED' as const, pnlUsd: 0.93, outcome: 'WIN' as const } },
+])
+assert.equal(win1040.account.realBalanceUsd, 1042.08, 'win settles once: 1040.15+1.93=1042.08')
+// No running trade: login balance unchanged.
+assert.equal(
+  mergeRemoteTradeRecords(pre1040 as never, []).account.realBalanceUsd,
+  1041.15,
+  'no running trade login: balance unchanged',
+)
+// Delivery guards: essential publish/save never gated by stale
+// persisted backoff; proxy race exists (direct socket hangs).
+const ownSyncSrc = readFileSync('src/services/ownTradeSync.ts', 'utf8')
+assert.ok(ownSyncSrc.includes("fetch('/api/own-trade'"), 'own-trade proxy publish present')
+assert.ok(!ownSyncSrc.includes('if (!options.force && syncQuotaBackoffRemainingMs()'), 'publish not backoff-gated')
+const acctSrc = readFileSync('src/services/firestoreAccount.ts', 'utf8')
+assert.ok(!acctSrc.includes('syncQuotaBackoffRemainingMs()'), 'account save not delayed by global backoff')
+console.log('1040.15 running-login exact: all checks passed')

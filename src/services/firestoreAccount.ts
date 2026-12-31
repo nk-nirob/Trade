@@ -52,7 +52,6 @@ import { recordSyncDiagnostic, syncErrorCode, uidTail } from './syncDiagnostics'
 import {
   clearSyncQuotaBackoff,
   noteSyncQuotaError,
-  syncQuotaBackoffRemainingMs,
 } from './syncQuota'
 import { readTradeOutbox } from '../lib/tradeOutbox'
 
@@ -283,10 +282,11 @@ export class FirestoreAccountPersistence implements AccountPersistence {
     const existingTimer = this.saveTimers.get(userId)
     if (existingTimer) clearTimeout(existingTimer)
     const waited = Date.now() - (this.pendingSince.get(userId) ?? Date.now())
-    const backoff = Math.max(
-      this.saveBackoffMs.get(userId) ?? 0,
-      syncQuotaBackoffRemainingMs(),
-    )
+    // Essential balance save: never delayed by the persisted
+    // global sync backoff (stale transient pause kept the
+    // deducted balance from the new login place, owner
+    // 2026-12-31). Own save backoff still caps retries.
+    const backoff = Math.min(this.saveBackoffMs.get(userId) ?? 0, 15_000)
     const delay = Math.max(backoff, Math.min(700, Math.max(0, 3000 - waited)))
     const timer = setTimeout(() => {
       this.saveTimers.delete(userId)

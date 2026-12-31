@@ -230,8 +230,13 @@ async function publishToChannel(
         )
       }
     }
-    // Quota/transient: ONE global pause for every sync path.
-    noteSyncQuotaError(errorCode(err))
+    // Only a real quota exhaustion pauses sync. A transient
+    // 'unavailable' from the hung direct socket must not poison
+    // the global backoff and block the balance/trade save for
+    // minutes (owner 2026-12-31: login balance differed).
+    if (errorCode(err) === 'resource-exhausted') {
+      noteSyncQuotaError(errorCode(err))
+    }
     console.warn(
       `[cryptonixx] trade sync publish failed (${errorCode(err)}), whole-account fallback carries it:`,
       err,
@@ -240,6 +245,42 @@ async function publishToChannel(
   }
   }
   return 'failed'
+}
+
+/** Same-origin proxy publish: direct Firestore writes hang on
+ * the owner's device, so the trade doc also travels through
+ * /api/own-trade server-side with the user's ID token. */
+async function publishViaProxy(
+  uid: string,
+  record: TradeRecord,
+  position?: Position,
+): Promise<boolean> {
+  try {
+    const user = getFirebase().auth.currentUser
+    if (!user || user.uid !== uid) return false
+    const token = await Promise.race([
+      user.getIdToken(),
+      new Promise<string>((_, reject) =>
+        setTimeout(() => reject(new Error('token-timeout')), 800),
+      ),
+    ])
+    const res = await fetch('/api/own-trade', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        uid,
+        tradeId: record.id,
+        data: minimalTradePayload(uid, record, position),
+      }),
+      signal: AbortSignal.timeout(3_000),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
 }
 
 /** Publish to the primary owner channel (fallback only if denied). */
@@ -259,10 +300,11 @@ export async function publishOwnTrade(
   // only on landing. A login elsewhere / return-login hydrate can
   // no longer erase a running trade whose write was in flight.
   enqueueTradeOutbox(uid, record, position, serverNowMs())
-  if (!options.force && syncQuotaBackoffRemainingMs() > 0) {
-    markTradeOutboxFailed(uid, record.id, record.status, serverNowMs(), syncQuotaBackoffRemainingMs())
-    return false
-  }
+  // Never gate this essential publish on the persisted sync
+  // backoff: a stale transient pause kept the running trade +
+  // deducted stake from the new login place, so its balance
+  // differed (owner 2026-12-31). Real quota fails per attempt.
+  void options
   if (!authMatches(uid, 'trade-publish')) {
     markTradeOutboxFailed(uid, record.id, record.status, serverNowMs())
     return false
@@ -275,7 +317,36 @@ export async function publishOwnTrade(
   const inFlight = inFlightPublishKeys.get(key)
   if (inFlight) return inFlight
   const run = (async (): Promise<boolean> => {
-    const primary = await publishToChannel(PRIMARY_CHANNEL, uid, record, position)
+    // Race proxy vs direct channel; first landed wins. The
+    // direct transaction has no timeout and can hang forever
+    // on the owner's device, eating the running trade.
+    const proxyPromise = publishViaProxy(uid, record, position)
+    const primaryPromise = publishToChannel(PRIMARY_CHANNEL, uid, record, position)
+    const first = await Promise.race([
+      proxyPromise.then((ok) => (ok ? 'landed' as const : null)),
+      primaryPromise,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_500)),
+    ])
+    if (first === 'landed') {
+      landedPublishKeys.add(key)
+      removeTradeOutboxEntry(uid, record.id, record.status)
+      clearSyncQuotaBackoff()
+      recordSyncDiagnostic('trade-publish-landed', {
+        uidTail: uidTail(uid),
+        detail: `${record.id} ${record.status} channel=proxy-or-primary`,
+      })
+      return true
+    }
+    const primary = first ?? await Promise.race([
+      primaryPromise,
+      new Promise<'failed'>((resolve) => setTimeout(() => resolve('failed'), 3_500)),
+    ])
+    if (await proxyPromise) {
+      landedPublishKeys.add(key)
+      removeTradeOutboxEntry(uid, record.id, record.status)
+      clearSyncQuotaBackoff()
+      return true
+    }
     let landed = primary === 'landed'
     let channel = PRIMARY_CHANNEL
     if (primary === 'denied') {
